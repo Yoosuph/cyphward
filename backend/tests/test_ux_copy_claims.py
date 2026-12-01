@@ -23,6 +23,7 @@ FILES = (
     "pages/compliance/shared.tsx",
     # Evidence files: the upload drop zone, its states and the preview dialog (docs/evidence-preview-2026-11-07).
     "pages/compliance/EvidenceFiles.tsx",
+    "pages/compliance/EvidencePdfPreview.tsx",
     "pages/compliance/EvidencePreview.tsx",
     "pages/compliance/evidenceUpload.ts",
     "pages/Reports.tsx",

@@ -384,8 +384,8 @@ NEW_FILES = ["backend/app/compliance/evidence_files.py", "backend/app/compliance
              "backend/app/storage/base.py", "backend/app/storage/memory.py", "backend/app/storage/supabase.py",
              "backend/app/storage/__init__.py", "supabase/migrations/20261019100000_compliance_evidence_files.sql",
              "backend/scripts/reconcile_evidence_files.py", "backend/tests/evidence_samples.py",
-             "frontend/src/pages/compliance/EvidenceFiles.tsx", "frontend/src/pages/compliance/EvidencePreview.tsx",
-             "frontend/src/pages/compliance/evidenceUpload.ts"]
+             "frontend/src/pages/compliance/EvidenceFiles.tsx", "frontend/src/pages/compliance/EvidencePdfPreview.tsx",
+             "frontend/src/pages/compliance/EvidencePreview.tsx", "frontend/src/pages/compliance/evidenceUpload.ts"]
 
 
 def _evidence_api_section() -> str:
