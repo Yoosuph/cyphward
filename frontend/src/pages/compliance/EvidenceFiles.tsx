@@ -76,6 +76,7 @@ export default function EvidenceFiles({ questionKey, info, zone, canEdit, onChan
   const abort = useRef<AbortController | null>(null);
   const focusNext = useRef<FocusTarget>(null);
   const lastPreviewId = useRef<string | null>(null);
+  const previewSeq = useRef(0);
   const [upload, setUpload] = useState<Upload>({ stage: 'idle' });
   const [dragOver, setDragOver] = useState(false);
   const [announce, setAnnounce] = useState('');
@@ -220,7 +221,12 @@ export default function EvidenceFiles({ questionKey, info, zone, canEdit, onChan
 
   const zoneState = uploading ? 'uploading' : dragOver ? 'dragover' : upload.stage === 'done' ? 'done' : 'idle';
   const percent = uploading ? Math.round(upload.progress * 100) : 0;
-  const openPreview = (f: EvidenceFile) => { lastPreviewId.current = f.id; setRowError(null); setPreviewKey(f.id); setPreviewing(f); };
+  const openPreview = (f: EvidenceFile) => {
+    lastPreviewId.current = f.id;
+    setRowError(null);
+    setPreviewKey(`${f.id}:${++previewSeq.current}`);
+    setPreviewing(f);
+  };
   const previewButton = () => (lastPreviewId.current
     ? root.current?.querySelector<HTMLElement>(`[data-preview-for="${lastPreviewId.current}"]`) ?? null : null);
 

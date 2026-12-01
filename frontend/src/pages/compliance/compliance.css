@@ -86,12 +86,14 @@
 .evf-pdf-fit { justify-content: center; padding: 6px 10px; min-height: 34px; }
 .evf-pdf-btn:disabled, .evf-pdf-fit:disabled { opacity: 0.45; cursor: not-allowed; }
 .evf-pdf-status { font-size: 11px; color: var(--soft); white-space: nowrap; font-variant-numeric: tabular-nums; padding: 0 2px; }
-.evf-pdf-viewport { overflow: auto; max-height: 60vh; max-height: 60dvh; padding: 12px; background: var(--inset); overscroll-behavior: contain; }
+.evf-pdf-viewport { overflow: auto; scrollbar-gutter: stable; max-height: 60vh; max-height: 60dvh; padding: 12px; background: var(--inset); overscroll-behavior: contain; }
 .evf-pdf-canvas { display: block; margin: 0 auto; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12); border-radius: 2px; }
-@media (max-width: 640px) {
- .evf-preview-image img { max-height: none; }
+@media (max-width: 900px) {
  .evf-pdf-btn { min-width: 44px; min-height: 44px; padding: 8px; }
  .evf-pdf-fit { min-height: 44px; min-width: 44px; padding: 8px 10px; }
+}
+@media (max-width: 640px) {
+ .evf-preview-image img { max-height: none; }
  .evf-pdf-viewport { max-height: calc(100dvh - 300px); min-height: 240px; }
  .evf-drop-button { min-height: 60px; }
  .evf-drop-reserve { height: 62px; }

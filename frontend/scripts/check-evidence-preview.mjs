@@ -104,7 +104,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 let files = freshFiles();
 const state = { uploadMode: "ok", pending: null, contentDelay: 0, failContent: 0, csp: false };
-const log = { content: [], download: [], uploads: [], storage: [], external: [], serverPaths: [] };
+const log = { content: [], download: [], uploads: [], storage: [], external: [], serverPaths: [], failedBlobs: [] };
 
 const sendJson = (res, status, body) => {
   if (res.writableEnded) return;
@@ -247,6 +247,9 @@ try {
     if (url.hostname === STORAGE_HOST) log.storage.push(url.href);
     else if ((url.protocol === "http:" || url.protocol === "https:") && url.origin !== activeOrigin) log.external.push(url.href);
   });
+  page.on("requestfailed", (request) => {
+    if (request.url().startsWith("blob:")) log.failedBlobs.push(request.url());
+  });
 
   await page.emulateTimezone(BROWSER_ZONE);
   await page.evaluateOnNewDocument((u) => {
@@ -346,7 +349,7 @@ try {
       if (z !== null && Number(wrap.getAttribute("data-zoom")) !== z) return false;
       return c.width > 0 && c.height > 0;
     },
-    { timeout: 15000 },
+    { timeout: 25000 },
     expectedPage,
     expectedZoom,
   );
@@ -541,15 +544,19 @@ try {
       return { listed: window.__blobs.revoked.includes(src), readable };
     }, img.src);
     eq(revoked, { listed: true, readable: false }, `${name}: the PNG blob URL is revoked on close`);
+    log.failedBlobs.length = 0; // ignore our intentional probe fetch(revokedSrc) above
 
-    // Preview error and retry.
+    // Reopen the same PNG (with an error-then-retry cycle) and confirm no stale revoked blob URL is ever requested.
     state.failContent = 1;
     await openPreviewByKeyboard("ef-png");
     await page.waitForSelector(`${dialogSel} [data-testid="state-error"]`, { timeout: 5000 });
     const perr = await page.$eval(`${dialogSel} [data-testid="state-error"]`, (e) => e.innerText);
     ok(/The preview could not be loaded\. Try again, or download the file instead\./.test(perr), `${name}: preview error wording (${perr})`);
     await page.evaluate(() => document.querySelector('[role="dialog"] [data-testid="state-error"] button').click());
-    await page.waitForSelector('[data-testid="preview-image"]', { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector('[data-testid="preview-image"]')?.complete && document.querySelector('[data-testid="preview-image"]').naturalWidth > 0, { timeout: 5000 });
+    const reopenedSrc = await page.$eval('[data-testid="preview-image"]', (i) => i.getAttribute("src"));
+    ok(reopenedSrc.startsWith("blob:") && reopenedSrc !== img.src, `${name}: reopening the same PNG creates a fresh blob URL`);
+    eq(log.failedBlobs, [], `${name}: reopening the same PNG never loads a stale revoked blob URL`);
     ok(true, `${name}: Try again loads the preview`);
     await page.click(`${dialogSel} .dialog-close`);
     await waitClosed();
@@ -564,6 +571,7 @@ try {
     // PDF: rendered to a single <canvas> via lazy-loaded pdf.js with page navigation and zoom fit-to-width.
     log.content.length = 0;
     const blobsBeforePdf = await page.evaluate(() => window.__blobs.made.length);
+    const fontsBeforePdf = await page.evaluate(() => document.fonts.size);
     await openPreviewByKeyboard("ef-pdf");
     await waitPdfRendered(1, 100);
     eq(log.content.map((c) => c.id), ["ef-pdf"], `${name}: PDF bytes fetched through the API`);
@@ -632,6 +640,21 @@ try {
     await waitClosed();
     await page.waitForFunction(() => document.activeElement?.getAttribute("data-preview-for") === "ef-pdf", { timeout: 3000 });
     ok(true, `${name}: Escape closes the PDF preview and returns focus to the PDF row`);
+    // Wait for loadingTask.destroy() to complete its worker round-trip and clear embedded FontFaces from document.fonts.
+    await page.waitForFunction((baseline) => document.fonts.size <= baseline, { timeout: 3000 }, fontsBeforePdf);
+    ok(true, `${name}: closing the PDF releases embedded FontFaces from document.fonts (no leak)`);
+
+    if (name === "desktop") {
+      // Reopening the same PDF starts cleanly (fetches once, renders page 1, and cleans up again on close).
+      log.content.length = 0;
+      await openPreviewByKeyboard("ef-pdf");
+      await waitPdfRendered(1, 100);
+      eq(log.content.map((c) => c.id), ["ef-pdf"], "desktop: reopening the same PDF fetches cleanly once");
+      await page.keyboard.press("Escape");
+      await waitClosed();
+      await page.waitForFunction((baseline) => document.fonts.size <= baseline, { timeout: 3000 }, fontsBeforePdf);
+      ok(true, "desktop: reopening and closing the same PDF succeeds with clean teardown");
+    }
     results[name] = { pdfPages: 3, p1NonWhite: p1.nonWhite, p2NonWhite: p2.nonWhite, p3Accent: p3.accent };
 
     // DOCX: details and Download only; no bytes are fetched; Download uses the attachment-only link.

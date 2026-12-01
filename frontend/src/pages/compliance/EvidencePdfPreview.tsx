@@ -10,26 +10,29 @@ import {
   version as PDFJS_VERSION,
   type PDFDocumentProxy,
   type RenderTask,
-} from 'pdfjs-dist';
-import PdfWorkerCtor from 'pdfjs-dist/build/pdf.worker.min.mjs?worker';
+} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import PdfWorkerCtor from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?worker';
 import { SkBlock, SkLine, SkeletonRegion } from '../../components/ui/Skeleton';
 
 /**
  * Lazy-loaded PDF canvas viewer for attached evidence files.
  *
  * Security and CSP:
- *  - Bundled locally from pinned `pdfjs-dist` with a Vite ES module worker served from our own origin (no CDN).
+ *  - Bundled locally from pinned `pdfjs-dist` (legacy build for broad browser support) with a Vite ES module worker
+ *    served from our own origin (no CDN).
  *  - Receives the file bytes in memory (`Uint8Array`) fetched through the authenticated API; never touches a storage URL
  *    or creates a blob URL.
  *  - Disables XFA, WebAssembly (`useWasm: false`), worker network fetches, range/stream/auto-fetch, and any external font
  *    or CMap URLs. Fallback JS decoders for JPEG 2000 and JBIG2 are served from `/pdfjs/<version>/` on our own origin.
- *  - Renders one page at a time to a bounded canvas; cancels in-flight renders and destroys the document and worker on close.
+ *  - Renders one page at a time to a bounded canvas; cancels in-flight renders and lets `loadingTask.destroy()` finish
+ *    releasing embedded fonts and transport state before terminating the worker (with a hard-kill fallback timer).
  */
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5] as const;
 const DEFAULT_ZOOM_INDEX = 2; // 100% (fit to stage width)
 const MAX_CANVAS_PIXELS = 4_000_000; // ~16 MB RGBA backing store cap
 const STAGE_HORIZONTAL_PAD = 24;
+const WORKER_TEARDOWN_MS = 1000;
 
 type PdfFailure = { title: string; body: string };
 
@@ -63,7 +66,6 @@ export default function EvidencePdfPreview({ fileName, data }: { fileName: strin
   // Parse the PDF in a dedicated same-origin module worker and tear down completely when unmounted or replaced.
   useEffect(() => {
     let live = true;
-    let loadedDoc: PDFDocumentProxy | null = null;
     setDoc(null);
     setNumPages(0);
     setPageNum(1);
@@ -71,8 +73,16 @@ export default function EvidencePdfPreview({ fileName, data }: { fileName: strin
     setRenderedKey('');
     setFailure(null);
 
-    const rawWorker = new PdfWorkerCtor();
-    const pdfWorker = PDFWorker.create({ port: rawWorker, verbosity: VerbosityLevel.ERRORS });
+    let rawWorker: Worker;
+    let pdfWorker: PDFWorker;
+    try {
+      rawWorker = new PdfWorkerCtor();
+      pdfWorker = PDFWorker.create({ port: rawWorker, verbosity: VerbosityLevel.ERRORS });
+    } catch (err) {
+      setFailure(mapPdfError(err));
+      return;
+    }
+
     const wasmUrl = new URL(`/pdfjs/${PDFJS_VERSION}/`, window.location.origin).href;
     // Slice before handing to pdf.js because transferring the buffer to the worker detaches it.
     const loadingTask = getDocument({
@@ -93,16 +103,11 @@ export default function EvidencePdfPreview({ fileName, data }: { fileName: strin
 
     loadingTask.promise
       .then(pdf => {
-        if (!live) {
-          void pdf.cleanup(false).catch(() => {});
-          return;
-        }
+        if (!live) return;
         if (pdf.numPages < 1) {
-          void pdf.cleanup(false).catch(() => {});
           setFailure(mapPdfError(new Error('empty')));
           return;
         }
-        loadedDoc = pdf;
         setNumPages(pdf.numPages);
         setDoc(pdf);
       })
@@ -118,10 +123,18 @@ export default function EvidencePdfPreview({ fileName, data }: { fileName: strin
         canvas.width = 0;
         canvas.height = 0;
       }
-      if (loadedDoc) void loadedDoc.cleanup(false).catch(() => {});
-      void loadingTask.destroy().catch(() => {});
-      pdfWorker.destroy();
-      rawWorker.terminate();
+      // Wait for loadingTask.destroy() so pdf.js completes its worker round-trip and clears FontFaces from
+      // document.fonts before rawWorker is terminated; hard-kill after a short timeout if the worker is wedged.
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        window.clearTimeout(killTimer);
+        pdfWorker.destroy();
+        rawWorker.terminate();
+      };
+      const killTimer = window.setTimeout(finish, WORKER_TEARDOWN_MS);
+      void loadingTask.destroy().catch(() => {}).finally(finish);
     };
   }, [data]);
 

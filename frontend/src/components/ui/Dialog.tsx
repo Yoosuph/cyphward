@@ -132,7 +132,12 @@ export default function Dialog({
       setCached({ children, title, footer });
     } else if (mounted) {
       setIsClosing(true);
-      const timer = setTimeout(() => { setMounted(false); setIsClosing(false); setAsking(false); }, 200);
+      const timer = setTimeout(() => {
+        setMounted(false);
+        setIsClosing(false);
+        setAsking(false);
+        setCached({ children: null, title: null, footer: null });
+      }, 200);
       return () => clearTimeout(timer);
     }
   }, [open, mounted, children, title, footer]);

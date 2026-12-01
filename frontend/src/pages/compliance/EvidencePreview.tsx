@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Download, Eye, FileText } from 'lucide-react';
 import Dialog from '../../components/ui/Dialog';
 import { SkBlock, SkLine, SkeletonRegion } from '../../components/ui/Skeleton';
@@ -23,6 +23,26 @@ import { fmtDayZone } from './shared';
  */
 
 const EvidencePdfPreview = lazy(() => import('./EvidencePdfPreview'));
+
+/** Catches lazy-chunk load errors (offline blip, post-deploy chunk change) so Download remains usable. */
+class PdfPreviewBoundary extends Component<{ resetKey: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidUpdate(prev: { resetKey: string }) {
+    if (prev.resetKey !== this.props.resetKey && this.state.failed) this.setState({ failed: false });
+  }
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="rounded-lg border border-line bg-inset p-4 space-y-1.5" data-testid="preview-pdf-fallback">
+          <p className="text-sm text-ink font-medium">This PDF cannot be shown here</p>
+          <p className="text-xs text-soft leading-relaxed">The file could not be rendered inside the page. Download it to open it on your device.</p>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 /** What the dialog shows. `forId` ties a state to one file, so another file never shows stale bytes or a revoked blob. */
 type Phase =
@@ -56,9 +76,12 @@ export default function EvidencePreview({ file, zone, onClose, onDownload, downl
   const contentType = file?.content_type ?? '';
   const kind = previewKind(contentType);
 
-  // Fetch while open; on close (or another file) abort the request and revoke any image blob URL.
+  // Fetch while open; on close (or another file) abort the request, revoke any image blob URL, and release PDF bytes.
   useEffect(() => {
-    if (!id || kind === 'none') return;
+    if (!id || kind === 'none') {
+      setState({ phase: 'loading', forId: null });
+      return;
+    }
     const controller = new AbortController();
     let url: string | null = null;
     let live = true;
@@ -83,6 +106,7 @@ export default function EvidencePreview({ file, zone, onClose, onDownload, downl
       live = false;
       controller.abort();
       if (url) URL.revokeObjectURL(url);
+      setState({ phase: 'loading', forId: null });
     };
   }, [id, contentType, kind, attempt]);
 
@@ -124,9 +148,11 @@ export default function EvidencePreview({ file, zone, onClose, onDownload, downl
           )}
 
           {shown.phase === 'ready-pdf' && kind === 'pdf' && (
-            <Suspense fallback={<PreviewSkeleton kind="pdf" />}>
-              <EvidencePdfPreview fileName={name} data={shown.bytes} />
-            </Suspense>
+            <PdfPreviewBoundary resetKey={`${shown.forId}:${attempt}`}>
+              <Suspense fallback={<PreviewSkeleton kind="pdf" />}>
+                <EvidencePdfPreview fileName={name} data={shown.bytes} />
+              </Suspense>
+            </PdfPreviewBoundary>
           )}
 
           {downloadError && <p role="alert" className="text-xs mono text-accent break-words" data-testid="preview-download-error">{downloadError}</p>}
