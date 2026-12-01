@@ -36,7 +36,7 @@ function CheckActions({ r, onDone }: { r: Row; onDone: () => void }) {
       {canWithdraw && <ActionButton icon={Undo2} label="WITHDRAW" danger onClick={() => setOpen('withdraw')} testId="licence-withdraw-open" />}
       <ActionDialog
         open={open === 'record'} onClose={() => setOpen(null)} title="Record a licence check" confirmLabel="RECORD CHECK"
-        typedName={r.licence_number || ''} typedWhat="the licence number" testId="licence-check-dialog"
+        typedName={r.licence_number || ''} typedWhat="the licence number" reasonMax={300} testId="licence-check-dialog"
         summary={<>
           Record that you found <span className="mono text-ink">{r.licence_number}</span> ({r.firm_name}) on the NDPC published DPCO list today.
           {' '}{r.org_name} will then see &ldquo;Licence number checked by Cyphward against the NDPC published list on&rdquo; today&rsquo;s date beside this

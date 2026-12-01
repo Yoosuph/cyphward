@@ -2,7 +2,7 @@ import { FormEvent, useState, useEffect } from 'react';
 import AuthSidePanel from '../components/AuthSidePanel';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Lock, Eye, EyeOff, Sun, Moon, Check, Globe, AlertCircle, User } from 'lucide-react';
-import { reviewIntent, reviewsPath } from '../lib/reviewIntent';
+import { clearReviewIntent, reviewIntent, reviewsPath } from '../lib/reviewIntent';
 import { useAuth } from '../lib/auth';
 import { startGoogleOneTap } from '../lib/googleOneTap';
 import { signInWithGooglePopup } from '../lib/googlePopup';
@@ -35,7 +35,8 @@ export default function Signup() {
   })();
   // From an emailed reviewer invitation: the new account skips organisation set-up and lands in /reviews once its
   // email is confirmed (routing only; access is still decided by the server on every request).
-  const reviewId = reviewIntent(searchParams);
+  const [reviewId] = useState(() => reviewIntent(searchParams));
+  const loginQuery = reviewId ? `?review=${reviewId}` : inviteParam;
   const carryParams = (() => {
     const q = new URLSearchParams();
     const invite = searchParams.get('invite');
@@ -45,6 +46,9 @@ export default function Signup() {
     const s = q.toString();
     return s ? `?${s}` : '';
   })();
+  useEffect(() => {
+    if (tenant) clearReviewIntent();
+  }, [tenant]);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -73,15 +77,17 @@ export default function Signup() {
             if (cancelled) return;
             const c = tokens as MfaChallenge;
             stashMfaChallenge(c.mfa_token, c.email_hint || '');
-            nav(`/login${inviteParam}`, { replace: true });
+            nav(`/login${loginQuery}`, { replace: true });
             return;
           }
           const step = await completeExternalLogin(tokens as AuthTokens);
           if (step && step !== 'complete' && step !== 'none') {
+            clearReviewIntent();
             nav(`/onboarding${carryParams}`, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please try again.');
           } else {
+            clearReviewIntent();
             nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
           }
         } catch {
@@ -128,6 +134,7 @@ export default function Signup() {
 
     const first = (name || '').trim().split(' ')[0] || email.split('@')[0];
     toast(`Welcome to Cyphward${first ? `, ${first}` : ''}! Check your inbox for your welcome email.`);
+    clearReviewIntent();
     if (result.needsOnboarding) {
       nav(`/onboarding${carryParams}`, { replace: true });
     } else {
@@ -151,7 +158,7 @@ export default function Signup() {
       }
       if (result.mfa_token) {
         stashMfaChallenge(result.mfa_token, result.email_hint || '');
-        nav(`/login${inviteParam}`, { replace: true });
+        nav(`/login${loginQuery}`, { replace: true });
         return;
       }
       if (result.otc) {
@@ -159,10 +166,12 @@ export default function Signup() {
           const tokens = await exchangeOtp(result.otc);
           const step = await completeExternalLogin(tokens);
           if (step && step !== 'complete' && step !== 'none') {
+            clearReviewIntent();
             nav(`/onboarding${carryParams}`, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please try again.');
           } else {
+            clearReviewIntent();
             nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
           }
         } catch {

@@ -19,7 +19,7 @@ from backend.app.api.owner_actions import Reason, _run, _uuid
 from backend.app.api.owner_views import _filters_meta, _like, _view
 from backend.app.compliance import reviewer_licence as licence
 from backend.app.core import owner as owner_mod
-from backend.app.core.database import execute_query
+from backend.app.core import owner_reads as reads
 
 router = APIRouter(prefix="/api/v1/owner", tags=["Owner console: reviewer grants"])
 
@@ -39,11 +39,12 @@ def reviewer_grants(request: Request, q: str = Query("", max_length=100), type: 
                     check: str = Query("", max_length=40), status: str = Query("", max_length=20),
                     offset: int = Query(0, ge=0, le=100000), limit: int = Query(50, ge=1, le=200),
                     owner: Dict[str, Any] = Depends(owner_mod.require_owner)) -> Dict[str, Any]:
+    capped = reads.page_size(limit)
     _view(request, owner, "reviewer_grants", metadata=_filters_meta({"q": q, "type": type, "check": check, "status": status}))
-    sql, params = licence.list_query(_like(q) if q.strip() else "", type, check, status, offset, limit)
-    rows = execute_query(sql, params) or []
+    sql, params = licence.list_query(_like(q) if q.strip() else "", type, check, status, offset, capped)
+    (rows,) = reads.bounded_read([(sql, params)])
     return {"items": licence.rows_to_items(rows), "total": int(rows[0]["total"]) if rows else 0,
-            "offset": offset, "limit": limit,
+            "offset": offset, "limit": capped,
             "check_states": [{"key": k, "label": licence.CHECK_LABELS[k]} for k in licence.CHECK_STATES]}
 
 

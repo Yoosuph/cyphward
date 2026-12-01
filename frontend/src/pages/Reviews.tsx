@@ -278,8 +278,10 @@ function Workspace({ grant, onGone }: { grant: MyReviewGrant; onGone: () => void
     select(visible[at].key, focusList);
   }, [visible, index, select]);
 
-  // j/k and the arrow keys, never while typing or choosing inside the form, never under a dialog.
+  // j/k and the arrow keys, never while typing or choosing inside the form, never under a dialog or on the details step.
+  const needsDetails = !!data?.grant.details_required;
   useEffect(() => {
+    if (needsDetails) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || isTyping(e.target)) return;
       if (document.querySelector('[role="dialog"]')) return;
@@ -292,12 +294,20 @@ function Workspace({ grant, onGone }: { grant: MyReviewGrant; onGone: () => void
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [move]);
+  }, [move, needsDetails]);
 
   const draft = current ? (drafts[current.key] ?? null) : null;
   const setDraft = (patch: Partial<Draft>) => {
     if (!current) return;
-    setDrafts(d => ({ ...d, [current.key]: { ...(d[current.key] ?? freshDraft()), ...patch } }));
+    setDrafts(d => {
+      const prev = d[current.key] ?? freshDraft();
+      const next = { ...prev, ...patch };
+      // Changing the payload gets a new idempotency key so a retry after a dropped response is never rejected as a different request.
+      if (next.outcome !== prev.outcome || next.clause !== prev.clause || next.comment !== prev.comment) {
+        next.requestKey = newKey();
+      }
+      return { ...d, [current.key]: next };
+    });
   };
 
   const save = async (andNext: boolean) => {
@@ -647,7 +657,8 @@ function DetailsForm({ orgId, orgName, grant, first, onSaved }: {
           <p className="eyebrow">STEP 1 OF 1 · BEFORE YOU START</p>
           <h2 className="text-lg font-semibold text-ink">Your details for {orgName}</h2>
           <p className="text-sm text-soft leading-relaxed">
-            {orgName} asked you to review as a <strong className="text-ink">{grant.reviewer_type_label || 'reviewer'}</strong>.
+            {orgName} asked you to review as {/^[aeiou]/i.test(grant.reviewer_type_label || '') ? 'an' : 'a'}{' '}
+            <strong className="text-ink">{grant.reviewer_type_label || 'reviewer'}</strong>.
             Tell us the firm you are reviewing for{asksLicence ? ' and your NDPC licence number' : ''}. You give these once for this client and can change them later.
           </p>
         </div>

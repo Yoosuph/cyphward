@@ -61,7 +61,7 @@ CHECK_STATE_SQL = (
 
 
 def list_query(q: str, kind: str, check: str, state: str, offset: int, limit: int) -> Tuple[str, Dict[str, Any]]:
-    where, params = ["TRUE"], {"offset": offset, "limit": limit}
+    where, params = ["NOT EXISTS (SELECT 1 FROM organization_suspensions os WHERE os.org_id = g.org_id AND os.status = 'deleted')"], {"offset": offset, "limit": limit}
     if q:
         params["q"] = q
         where.append("(g.reviewer_email ILIKE %(q)s OR o.name ILIKE %(q)s OR g.firm_name ILIKE %(q)s "
@@ -117,12 +117,18 @@ def clean_note(text: Optional[str]) -> str:
     return note
 
 
+DELETED_REFUSED = "This organization has been deleted. Restore it before making any other change. Nothing was changed."
+
+
 def _lock_grant(cur, grant_id: str) -> Dict[str, Any]:
     cur.execute("SELECT g.*, o.name AS org_name FROM compliance_reviewer_grants g JOIN organizations o ON o.id = g.org_id "
                 "WHERE g.id = %s FOR UPDATE OF g", (grant_id,))
     row = cur.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Grant not found.")
+    cur.execute("SELECT status FROM organization_suspensions WHERE org_id = %s FOR SHARE", (row["org_id"],))
+    if (cur.fetchone() or {}).get("status") == "deleted":
+        raise HTTPException(status_code=409, detail=DELETED_REFUSED)
     return row
 
 
@@ -142,8 +148,10 @@ def record_work(grant_id: str, owner: Dict[str, Any], typed: str, note: str):
             raise HTTPException(status_code=409, detail=ALREADY_CHECKED)
         _name_the_console_session(cur, owner)
         cur.execute(
-            "UPDATE compliance_reviewer_grants SET licence_check_at = clock_timestamp(), licence_check_by = %s, "
-            "licence_check_note = %s, licence_check_withdrawn_at = NULL WHERE id = %s "
+            "UPDATE compliance_reviewer_grants SET "
+            "licence_check_at = GREATEST(clock_timestamp(), details_provided_at, "
+            "                            coalesce(licence_check_at, '-infinity') + interval '1 microsecond'), "
+            "licence_check_by = %s, licence_check_note = %s, licence_check_withdrawn_at = NULL WHERE id = %s "
             "RETURNING licence_check_at, details_provided_at, licence_number, licence_check_withdrawn_at",
             (owner["user_id"], note, grant_id))
         done = cur.fetchone()
@@ -167,8 +175,10 @@ def withdraw_work(grant_id: str, owner: Dict[str, Any], typed: str):
         if not row.get("licence_check_at") or row.get("licence_check_withdrawn_at"):
             raise HTTPException(status_code=409, detail=NOT_CHECKED)
         _name_the_console_session(cur, owner)
-        cur.execute("UPDATE compliance_reviewer_grants SET licence_check_withdrawn_at = clock_timestamp() WHERE id = %s "
-                    "RETURNING licence_check_withdrawn_at", (grant_id,))
+        cur.execute(
+            "UPDATE compliance_reviewer_grants SET "
+            "licence_check_withdrawn_at = GREATEST(clock_timestamp(), licence_check_at) WHERE id = %s "
+            "RETURNING licence_check_withdrawn_at", (grant_id,))
         done = cur.fetchone()
         cur.execute(
             "INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata) "

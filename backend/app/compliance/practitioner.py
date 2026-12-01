@@ -243,7 +243,8 @@ def details_line(details: Optional[Dict[str, Any]]) -> Optional[str]:
     parts = [p for p in (details.get("reviewer_type_label"), f"firm: {details['firm_name']}") if p]
     if details.get("licence_number"):
         parts.append(f"NDPC licence number: {details['licence_number']}")
-    return f"{', '.join(parts)}. {details['label'].rstrip('.')}."
+    head = ", ".join(parts).rstrip(".")
+    return f"{head}. {details['label'].rstrip('.')}."
 
 
 def latest_reviews(org_id: str) -> Dict[str, Dict[str, Any]]:

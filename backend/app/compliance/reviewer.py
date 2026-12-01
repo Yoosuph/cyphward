@@ -490,13 +490,16 @@ def _check_key(key: str, request_key: Optional[str]) -> None:
         raise GrantError("request_key must be 8-80 letters, digits or . _ : -")
 
 
-def _hold_grant_and_session(conn, ctx: Dict[str, Any]) -> None:
-    """Inside the caller's transaction: a SHARE lock on the live grant (a concurrent revocation waits) and on the live
-    session (a takeover that revokes it waits until this transaction ends). Either one missing is NoAccess."""
+def _hold_grant_and_session(conn, ctx: Dict[str, Any], for_update: bool = False) -> None:
+    """Inside the caller's transaction: a lock on the live grant (FOR UPDATE when the caller will update the grant row
+    so concurrent calls never deadlock upgrading FOR SHARE -> FOR UPDATE; FOR SHARE otherwise so a concurrent
+    revocation waits) and a SHARE lock on the live session (a takeover that revokes it waits until this transaction
+    ends). Either one missing is NoAccess."""
     conn.execute(f"SET LOCAL lock_timeout = '{LOCK_WAIT_MS}ms'")
+    lock = "FOR UPDATE" if for_update else "FOR SHARE"
     live = conn.execute(
-        "SELECT 1 FROM compliance_reviewer_grants WHERE id = %s AND org_id = %s AND revoked_at IS NULL "
-        "AND expires_at > clock_timestamp() FOR SHARE", (str(ctx["grant_id"]), str(ctx["org_id"]))).fetchone()
+        f"SELECT 1 FROM compliance_reviewer_grants WHERE id = %s AND org_id = %s AND revoked_at IS NULL "
+        f"AND expires_at > clock_timestamp() {lock}", (str(ctx["grant_id"]), str(ctx["org_id"]))).fetchone()
     session = conn.execute(
         "SELECT 1 FROM auth_sessions WHERE id = %s AND user_id = %s AND revoked_at IS NULL "
         "AND expires_at > clock_timestamp() FOR SHARE", (ctx.get("session_id"), str(ctx["user_id"]))).fetchone()
@@ -668,17 +671,18 @@ def set_details(ctx: Dict[str, Any], firm_name: Optional[str], licence_number: O
     org_id, grant_id, user_id = str(ctx["org_id"]), str(ctx["grant_id"]), str(ctx["user_id"])
 
     def work(conn):
-        _hold_grant_and_session(conn, ctx)
+        _hold_grant_and_session(conn, ctx, for_update=True)
         current = conn.execute(
             "SELECT reviewer_type, firm_name, licence_number, details_provided_at, licence_check_at, "
             "licence_check_withdrawn_at FROM compliance_reviewer_grants "
-            "WHERE id = %s AND org_id = %s FOR UPDATE", (grant_id, org_id)).fetchone()
+            "WHERE id = %s AND org_id = %s", (grant_id, org_id)).fetchone()
         if current["firm_name"] == firm and current["licence_number"] == licence:
             return False, current
         conn.execute("SELECT set_config('cyphward.reviewer_user_id', %s, true)", (user_id,))
         updated = conn.execute(
             "UPDATE compliance_reviewer_grants SET firm_name = %s, licence_number = %s, "
             "details_provided_at = GREATEST(clock_timestamp(), coalesce(details_provided_at, '-infinity') "
+            "                               + interval '1 microsecond', coalesce(licence_check_at, '-infinity') "
             "                               + interval '1 microsecond') "
             "WHERE id = %s AND org_id = %s "
             "RETURNING reviewer_type, firm_name, licence_number, details_provided_at, licence_check_at, "

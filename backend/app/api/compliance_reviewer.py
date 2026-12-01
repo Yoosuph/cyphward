@@ -11,6 +11,7 @@ re-send it (rate limited). A signed-out visitor holding the emailed link sees on
 and the end date (GET /invitations/{grant_id}). The reviewer gives their firm name and licence number once per grant
 (PUT /details, edits audited) and saves a review with the clause reference check in one request (POST .../record).
 """
+import hashlib
 from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
@@ -22,7 +23,6 @@ from backend.app.core.auth import get_current_user, require_owner
 from backend.app.core.suspension import ensure_active, require_active_owner, suspension_gate
 from backend.app.core.database import execute_one
 from backend.app.core.rate_limit import check_rate_limit
-from backend.app.core.owner import client_ip
 
 owner_router = APIRouter(prefix="/api/v1/compliance/reviewer-grants", tags=["Reviewer access (owner)"])
 router = APIRouter(prefix="/api/v1/compliance/reviewer", tags=["Reviewer access (reviewer)"])
@@ -177,11 +177,21 @@ def my_grants(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any
 INVITATION_GONE = "This invitation is not available. It may have ended or been withdrawn."
 
 
+def _invitation_ip_bucket(request: Request) -> str:
+    """Rightmost proxy-added X-Forwarded-For hop (client-supplied leftmost hops cannot bypass the limit), hashed to a
+    bounded bucket key."""
+    joined = ",".join(request.headers.getlist("x-forwarded-for"))
+    hops = [hop.strip() for hop in joined.split(",") if hop.strip()]
+    addr = hops[-1] if hops else (request.client.host if request.client else "unknown")
+    return f"reviewer-invitation-view:{hashlib.sha256(addr.encode('utf-8')).hexdigest()[:24]}"
+
+
 @router.get("/invitations/{grant_id}")
 def invitation(grant_id: str, request: Request) -> Dict[str, Any]:
     """Public (the emailed link): the organisation's name, the reviewer type and the end date of an active grant.
-    Every other case is the same 404. Rate limited per address; no audit row (it names nothing new)."""
-    check_rate_limit(f"reviewer-invitation-view:{client_ip(request) or 'unknown'}", 60, 3600)
+    Every other case is the same 404. Rate limited per address and globally; no audit row (it names nothing new)."""
+    check_rate_limit(_invitation_ip_bucket(request), 60, 3600)
+    check_rate_limit("reviewer-invitation-view:global", 600, 3600)
     found = reviewer.invitation(grant_id[:64])
     if not found:
         raise HTTPException(status_code=404, detail=INVITATION_GONE)

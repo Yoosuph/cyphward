@@ -98,26 +98,29 @@ BEGIN
   details_changed := NEW.firm_name IS DISTINCT FROM OLD.firm_name
                      OR NEW.licence_number IS DISTINCT FROM OLD.licence_number
                      OR NEW.details_provided_at IS DISTINCT FROM OLD.details_provided_at;
-  -- licence_check_by turning NULL alone is the profile's deletion (ON DELETE SET NULL) and is let through.
+  -- licence_check_by turning NULL alone during a cascaded profile delete (ON DELETE SET NULL, pg_trigger_depth() > 1)
+  -- is let through; a direct UPDATE clearing licence_check_by still requires the owner-console check below.
   check_changed := NEW.licence_check_at IS DISTINCT FROM OLD.licence_check_at
                    OR NEW.licence_check_note IS DISTINCT FROM OLD.licence_check_note
                    OR NEW.licence_check_withdrawn_at IS DISTINCT FROM OLD.licence_check_withdrawn_at
-                   OR (NEW.licence_check_by IS DISTINCT FROM OLD.licence_check_by AND NEW.licence_check_by IS NOT NULL);
+                   OR (NEW.licence_check_by IS DISTINCT FROM OLD.licence_check_by
+                       AND NOT (NEW.licence_check_by IS NULL AND pg_trigger_depth() > 1));
 
   IF details_changed AND check_changed THEN
     RAISE EXCEPTION 'reviewer details and a licence check are never changed together' USING ERRCODE = 'check_violation';
   END IF;
 
   IF details_changed THEN
-    IF OLD.revoked_at IS NOT NULL OR OLD.expires_at <= clock_timestamp() THEN
+    IF OLD.revoked_at IS NOT NULL OR NEW.revoked_at IS NOT NULL OR OLD.expires_at <= clock_timestamp() THEN
       RAISE EXCEPTION 'reviewer details can only be given on an active grant' USING ERRCODE = 'check_violation';
     END IF;
     IF NEW.firm_name IS NULL OR NEW.details_provided_at IS NULL
-       OR (OLD.details_provided_at IS NOT NULL AND NEW.details_provided_at <= OLD.details_provided_at) THEN
+       OR (OLD.details_provided_at IS NOT NULL AND NEW.details_provided_at <= OLD.details_provided_at)
+       OR (OLD.licence_check_at IS NOT NULL AND NEW.details_provided_at <= OLD.licence_check_at) THEN
       RAISE EXCEPTION 'reviewer details need a firm name and a newer time' USING ERRCODE = 'check_violation';
     END IF;
     setting := coalesce(current_setting('cyphward.reviewer_user_id', true), '');
-    IF setting !~ '^[0-9a-fA-F-]{36}$' THEN
+    IF setting !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN
       RAISE EXCEPTION 'reviewer details can only be given by the reviewer' USING ERRCODE = 'check_violation';
     END IF;
     actor := setting::uuid;
@@ -130,7 +133,7 @@ BEGIN
 
   IF check_changed THEN
     setting := coalesce(current_setting('cyphward.owner_console_session', true), '');
-    IF setting !~ '^[0-9a-fA-F-]{36}$' THEN
+    IF setting !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN
       RAISE EXCEPTION 'a licence check can only be recorded from the owner console' USING ERRCODE = 'check_violation';
     END IF;
     SELECT s.user_id INTO actor

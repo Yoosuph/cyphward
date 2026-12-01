@@ -7,7 +7,7 @@ import { EmptyPanel, ErrorPanel } from '../components/ui/StatePanels';
 import { SkLine, SkBlock, SkeletonRegion } from '../components/ui/Skeleton';
 import { getReviewInvitation, type ReviewInvitation } from '../lib/api';
 import { useAuth } from '../lib/auth';
-import { isGrantId, rememberReviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
+import { clearReviewIntent, isGrantId, rememberReviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
 import { fmtDayZone } from './compliance/shared';
 
 /**
@@ -32,12 +32,23 @@ export default function ReviewAccept() {
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!valid) return;
-    rememberReviewIntent(grantId);
+    if (!valid) {
+      clearReviewIntent();
+      return;
+    }
     let cancelled = false;
     setState({ kind: 'loading' });
     getReviewInvitation(grantId)
-      .then(found => { if (!cancelled) setState(found ? { kind: 'ok', invitation: found } : { kind: 'gone' }); })
+      .then(found => {
+        if (cancelled) return;
+        if (found) {
+          rememberReviewIntent(grantId);
+          setState({ kind: 'ok', invitation: found });
+        } else {
+          clearReviewIntent();
+          setState({ kind: 'gone' });
+        }
+      })
       .catch(() => { if (!cancelled) setState({ kind: 'error' }); });
     return () => { cancelled = true; };
   }, [grantId, valid, attempt]);

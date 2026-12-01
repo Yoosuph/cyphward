@@ -51,15 +51,22 @@ def _end_day(expires_at: datetime, zone: str = ZONE) -> str:
     return f"{local.day} {local.strftime('%B %Y')}"
 
 
+def _article(label: str) -> str:
+    return "an" if label[:1].lower() in "aeiou" else "a"
+
+
 def build(org_name: str, inviter_name: str, reviewer_email: str, type_label: str, expires_at: datetime,
           link: str, zone: str = ZONE) -> Tuple[str, str, str]:
     """(subject, html, text). Inputs are screened here, so callers pass the stored values."""
     org = _one_line(org_name, "An organisation", screen=False)  # the organisation's own name, escaped, never reworded
-    inviter = _one_line(inviter_name, "The organisation's owner", 80)
+    fallback_inviter = "The organisation's owner"
+    inviter = _one_line(inviter_name, fallback_inviter, 80)
     kind = type_label or "reviewer"
+    article = _article(kind)
     ends = _end_day(expires_at, zone)
-    subject = _one_line(f"{inviter.split(' ')[0]} asked you to review {org} on Cyphward",
-                        "You have been asked to review an organisation on Cyphward", 150, screen=False)
+    raw_subject = (f"You have been asked to review {org} on Cyphward" if inviter == fallback_inviter
+                   else f"{inviter.split(' ')[0]} asked you to review {org} on Cyphward")
+    subject = _one_line(raw_subject, "You have been asked to review an organisation on Cyphward", 150, screen=False)
     e_org, e_inviter, e_email, e_kind, e_link = (escape(org), escape(inviter), escape(reviewer_email), escape(kind), escape(link, quote=True))
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -94,7 +101,7 @@ def build(org_name: str, inviter_name: str, reviewer_email: str, type_label: str
             You have been asked to review {e_org}.
           </div>
           <div style="font-size: 14px; color: #3A352D; line-height: 1.65; margin-bottom: 14px;">
-            <strong>{e_inviter}</strong> gave you reviewer access to <strong>{e_org}</strong> on Cyphward as a
+            <strong>{e_inviter}</strong> gave you reviewer access to <strong>{e_org}</strong> on Cyphward as {article}
             <strong>{e_kind}</strong>. You can read the organisation's readiness evidence and record your review notes
             until <strong>{ends}</strong>.
           </div>
@@ -123,7 +130,7 @@ def build(org_name: str, inviter_name: str, reviewer_email: str, type_label: str
 </html>
 """
     text = (
-        f"{inviter} gave you reviewer access to {org} on Cyphward as a {kind}.\n\n"
+        f"{inviter} gave you reviewer access to {org} on Cyphward as {article} {kind}.\n\n"
         f"You can read the organisation's readiness evidence and record your review notes until {ends}.\n"
         f"Reviewer access is read-only. Your notes do not change any status. {org} can end the access at any time.\n\n"
         f"Open the invitation, then sign in or create a Cyphward account with {reviewer_email}. Access works only with "

@@ -276,6 +276,7 @@ try {
     await p.goto(`${origin}/reviews/accept?grant=${GONE}`, { waitUntil: "networkidle0" });
     await p.waitForSelector('[data-testid="invitation-gone"]', { timeout: 10000 });
     assert.ok(!(await text(p)).includes("Acme"), `${name}: an ended invitation shows nothing about the organisation`);
+    assert.equal(await p.evaluate(() => sessionStorage.getItem("cyphward-review-intent")), null, `${name}: ended invitation does not poison sessionStorage`);
 
     // ── 2. Onboarding skip: a new account from the accept page ──
     signedIn = true; verified = false;
@@ -512,10 +513,11 @@ try {
       await setVal(p, '[data-testid="licence-check-dialog"] #owner-action-reason', "Found on the NDPC published DPCO list");
       assert.ok(!(await p.$eval(confirmSel, (b) => b.disabled)), "record check enabled once licence number and note match");
       await p.click(confirmSel);
-      await p.waitForFunction(() => /checked against the ndpc published list/i.test(document.querySelector('[data-testid="reviewer-table"]')?.innerText || ""), { timeout: 5000 });
+      await p.waitForFunction(() => !document.querySelector('[role="dialog"]') && /checked against the ndpc published list/i.test(document.querySelector('[data-testid="reviewer-table"]')?.innerText || ""), { timeout: 5000 });
       const checkWrite = writes.find((w) => w.path.endsWith("/licence-check"));
       assert.deepEqual(checkWrite.body, { confirm_licence_number: "NDPC/DPCO/2024-117", note: "Found on the NDPC published DPCO list" }, "licence check request body");
       await shot(p, "owner-console-reviewers-1440");
+      await p.waitForSelector('[data-testid="licence-withdraw-open"]', { timeout: 5000 });
       await p.click('[data-testid="licence-withdraw-open"]');
       await p.waitForSelector('[data-testid="licence-withdraw-dialog"]', { timeout: 5000 });
       await setVal(p, '[data-testid="licence-withdraw-dialog"] #owner-action-typed-name', "NDPC/DPCO/2024-117");

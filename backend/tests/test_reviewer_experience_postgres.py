@@ -205,9 +205,12 @@ def test_an_inviter_name_that_states_a_conclusion_is_not_copied_into_the_email(r
     org, owner = rw.setup_org()
     rw.w.setup.execute("UPDATE profiles SET full_name = 'Certified Compliant Officer' WHERE id = %s", (owner,))
     rw.w.setup.commit()
-    _grant(rw, org, owner, "named@dpco.test")
+    _grant(rw, org, owner, "named@dpco.test", kind="outsourced_dpo")
     assert "certified" not in mail[0].html.lower() and "compliant" not in mail[0].text.lower()
     assert "The organisation's owner" in mail[0].text
+    assert not mail[0].subject.startswith("The "), mail[0].subject
+    assert mail[0].subject.startswith("You have been asked to review ")
+    assert "as an Outsourced DPO" in mail[0].text and "as a Outsourced DPO" not in mail[0].text
 
 
 def test_resend_is_owner_only_rate_limited_and_nothing_is_sent_on_revoke_or_expiry(rw, mail):
@@ -249,10 +252,16 @@ def test_a_grant_that_ends_before_the_email_goes_sends_nothing(rw, mail):
 # ── Public accept page lookup ─────────────────────────────────────────────
 
 
+def _inv_bucket(addr="testclient"):
+    import hashlib
+    return f"reviewer-invitation-view:{hashlib.sha256(addr.encode('utf-8')).hexdigest()[:24]}"
+
+
 def test_the_accept_lookup_shows_only_name_type_and_end_date_and_the_same_404_otherwise(rw, mail):
     a = _active(rw, "outsourced_dpo", name="Visible Org Ltd")
     anon = TestClient(app)
-    reset_bucket("reviewer-invitation-view:testclient")
+    reset_bucket(_inv_bucket())
+    reset_bucket("reviewer-invitation-view:global")
     resp = anon.get(f"{RB}/invitations/{a.grant_id}")
     assert resp.status_code == 200
     inv = resp.json()["invitation"]
@@ -275,15 +284,20 @@ def test_the_accept_lookup_shows_only_name_type_and_end_date_and_the_same_404_ot
                      "ON CONFLICT (org_id) DO UPDATE SET status = 'deleted', deleted_at = now()", (d.org,))
     gone.add(anon.get(f"{RB}/invitations/{d.grant_id}").content)
     assert len(gone) == 1 and b"Organization" not in gone.pop()
-    reset_bucket("reviewer-invitation-view:testclient")
+    reset_bucket(_inv_bucket())
+    reset_bucket("reviewer-invitation-view:global")
 
 
 def test_the_accept_lookup_is_rate_limited(rw):
     a = _active(rw)
     anon = TestClient(app)
-    reset_bucket("reviewer-invitation-view:testclient")
-    codes = [anon.get(f"{RB}/invitations/{a.grant_id}").status_code for _ in range(61)]
-    reset_bucket("reviewer-invitation-view:testclient")
+    reset_bucket(_inv_bucket("203.0.113.9"))
+    reset_bucket("reviewer-invitation-view:global")
+    # Spoofing the leftmost X-Forwarded-For hop cannot bypass the limit: the rightmost proxy hop is bucketed.
+    codes = [anon.get(f"{RB}/invitations/{a.grant_id}",
+                      headers={"X-Forwarded-For": f"198.51.100.{i}, 203.0.113.9"}).status_code for i in range(61)]
+    reset_bucket(_inv_bucket("203.0.113.9"))
+    reset_bucket("reviewer-invitation-view:global")
     assert codes[:60] == [200] * 60 and codes[60] == 429
 
 
@@ -479,6 +493,24 @@ def test_the_customer_owner_and_the_reviewer_cannot_set_a_licence_check(rw):
     assert rw.w.rows("SELECT licence_check_at FROM compliance_reviewer_grants WHERE id = %s", (a.grant_id,))[0]["licence_check_at"] is None
     # The owner console path itself passes the same trigger.
     assert _check(po, a.grant_id).status_code == 200
+    # Direct SQL cannot clear licence_check_by without an owner-console session (only cascaded profile delete may).
+    with pytest.raises(psycopg.errors.CheckViolation):
+        rw.w.as_app("UPDATE compliance_reviewer_grants SET licence_check_by = NULL WHERE id = %s", (a.grant_id,))
+    # Malformed 36-char UUID raises CheckViolation cleanly, never an unhandled 22P02 cast error.
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _app_tx(rw, [("SELECT set_config('cyphward.owner_console_session', %s, true)", ("-" * 36,)),
+                     (update, (po.uid, a.grant_id))])
+    # Combined revoke + details update in raw SQL is refused by the guard trigger.
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _app_tx(rw, [("SELECT set_config('cyphward.reviewer_user_id', %s, true)", (a.uid,)),
+                     ("UPDATE compliance_reviewer_grants SET revoked_at = clock_timestamp(), firm_name = 'Sneak Ltd', "
+                      "details_provided_at = clock_timestamp() + interval '1 second' WHERE id = %s", (a.grant_id,))])
+    # A soft-deleted organisation is excluded from the owner console list and refused by licence-check actions.
+    with _admin() as conn:
+        conn.execute("INSERT INTO organization_suspensions (org_id, status, deleted_at) VALUES (%s, 'deleted', now()) "
+                     "ON CONFLICT (org_id) DO UPDATE SET status = 'deleted', deleted_at = now()", (a.org,))
+    assert po.get(OWNER, params={"q": a.email}).json()["items"] == []
+    assert _withdraw(po, a.grant_id).status_code == 409
 
 
 def test_the_owner_console_list_filters(rw):
@@ -540,6 +572,8 @@ def test_new_packs_and_snapshots_carry_the_details_with_the_exact_label_and_old_
     line = practitioner.details_line(entry["practitioner_review"]["reviewer_details"]).lower()
     for word in CLAIM_WORDS:
         assert word not in line, word
+    assert ".." not in practitioner.details_line({"reviewer_type_label": "Outsourced DPO", "firm_name": "Adeyemi & Co.",
+                                                "licence_number": None, "label": AS_GIVEN})
     assert rw.w.client.get(f"/api/v1/packs/{new['id']}/pdf", headers=_h(rw, owner, org)).content.startswith(b"%PDF")
     # The licence check reaches the next pack, with its date.
     po = _owner_console(rw)

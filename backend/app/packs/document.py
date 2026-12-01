@@ -37,6 +37,10 @@ SOURCE_BULLET_NAMED = ("Source labels: Tool observed and Externally observed com
 NOTES_PARA = ("A practitioner review is a note from a reviewer named by this organisation, whose licence Cyphward does not "
               "check, that they reviewed a requirement. It does not change any status above and is not a statement about "
               "your obligations.")
+NOTES_PARA_WITH_CHECK = ("A practitioner review is a note from a reviewer named by this organisation that they reviewed "
+                         "a requirement; each row states whether Cyphward checked the reviewer's licence number against "
+                         "the NDPC published list. It does not change any status above and is not a statement about your "
+                         "obligations.")
 
 
 def _has_named_notes(reqs: List[Dict[str, Any]]) -> bool:
@@ -403,8 +407,9 @@ def build_v2(kind: str, snapshot_row: Dict[str, Any], snapshot: Dict[str, Any], 
             body.append({"type": "table", "head": ["Requirement", "Status", "Source", "Evidence reference"],
                          "rows": _requirement_rows(reqs, key, attestations)})
         if reviewed:
+            has_checked = any((r["practitioner_review"].get("reviewer_details") or {}).get("licence_checked") for r in reviewed)
             body += [{"type": "heading", "text": "Practitioner review notes"},
-                     {"type": "para", "text": NOTES_PARA},
+                     {"type": "para", "text": NOTES_PARA_WITH_CHECK if has_checked else NOTES_PARA},
                      {"type": "table", "head": ["Requirement", "Note", "Comment"], "rows": [
                          [r["title"], _review_note(r["practitioner_review"]),
                           _note(r["practitioner_review"].get("comment")) or "No comment"] for r in reviewed]}]

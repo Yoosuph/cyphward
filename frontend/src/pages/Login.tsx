@@ -2,7 +2,7 @@ import { FormEvent, useState, useEffect, useRef } from 'react';
 import AuthSidePanel from '../components/AuthSidePanel';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, KeyRound, Lock, Eye, EyeOff, Sun, Moon, Globe, AlertCircle, RefreshCw } from 'lucide-react';
-import { reviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
+import { clearReviewIntent, reviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
 import { useAuth, IDLE_REASON_KEY } from '../lib/auth';
 import { startGoogleOneTap } from '../lib/googleOneTap';
 import { signInWithGooglePopup } from '../lib/googlePopup';
@@ -53,9 +53,12 @@ export default function Login() {
   })();
   // An emailed reviewer invitation (/reviews/accept) sends people here with ?review=<grant id>: after sign-in they go
   // to /reviews (or confirm their email first), never into organisation set-up. Routing only; it grants nothing.
-  const reviewId = reviewIntent(searchParams);
+  const [reviewId] = useState(() => reviewIntent(searchParams));
   const toOnboarding = reviewId ? `/onboarding${reviewQuery(reviewId)}` : `/onboarding${inviteParam}`;
   const toOverview = reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`;
+  useEffect(() => {
+    if (tenant) clearReviewIntent();
+  }, [tenant]);
   useEffect(() => {
     const code = searchParams.get('error');
     if (!code) return;
@@ -93,10 +96,12 @@ export default function Login() {
       if ('access_token' in started) {
         const step = await completeExternalLogin(started as AuthTokens);
         if (step && step !== 'complete' && step !== 'none') {
+          clearReviewIntent();
           nav(toOnboarding, { replace: true });
         } else if (step === 'none') {
           setError('Your session could not be restored. Please sign in again.');
         } else {
+          clearReviewIntent();
           nav(toOverview, { replace: true });
         }
         return;
@@ -135,10 +140,12 @@ export default function Login() {
           }
           const step = await completeExternalLogin(tokens as AuthTokens);
           if (step && step !== 'complete' && step !== 'none') {
+            clearReviewIntent();
             nav(toOnboarding, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please sign in again.');
           } else {
+            clearReviewIntent();
             nav(toOverview, { replace: true });
           }
         } catch {
@@ -213,6 +220,7 @@ export default function Login() {
   const finishLogin = (name: string, onboarding: string | undefined) => {
     const first = (name || '').split(' ')[0];
     toast(`Welcome back${first ? `, ${first}` : ''}!`);
+    clearReviewIntent();
 
     // Navigate from the server-resolved onboarding step (no stale state).
     if (onboarding && onboarding !== 'complete' && onboarding !== 'none') {
@@ -318,10 +326,12 @@ export default function Login() {
           const tokens = await exchangeOtp(result.otc);
           const step = await completeExternalLogin(tokens);
           if (step && step !== 'complete' && step !== 'none') {
+            clearReviewIntent();
             nav(toOnboarding, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please sign in again.');
           } else {
+            clearReviewIntent();
             nav(toOverview, { replace: true });
           }
         } catch {

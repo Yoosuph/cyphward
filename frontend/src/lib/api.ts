@@ -48,6 +48,7 @@ async function apiFetch<T>(
   options?: RequestInit,
   throwOnError = false,
 ): Promise<T | null> {
+  const explicitOrg = ((options?.headers as Record<string, string>) || {})['X-Organization-Id'];
   const attempt = async (token: string | null): Promise<Response> => {
     const orgId = getActiveOrgId();
     const headers: Record<string, string> = {
@@ -85,7 +86,11 @@ async function apiFetch<T>(
       // Carry the HTTP status so callers can branch (403 vs 409 vs 400).
       error.status = res.status;
       error.code = err.code || err.detail?.code;
-      if (error.code === SUSPENDED_CODE) flagSuspended(getActiveOrgId());
+      if (error.code === SUSPENDED_CODE) {
+        const activeOrg = getActiveOrgId();
+        // Only flag the user's active workspace when this request actually targeted it (not a reviewed client org).
+        if (!explicitOrg || explicitOrg === activeOrg) flagSuspended(activeOrg);
+      }
       error.scanId = err.scan_id || err.detail?.scan_id;
       throw error;
     }

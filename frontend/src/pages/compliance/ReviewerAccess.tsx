@@ -57,7 +57,7 @@ function cardStatus(g: ReviewerGrant): CardStatus {
   return g.status;
 }
 
-function GrantCard({ g, zone, onRevoke, onResend }: { g: ReviewerGrant; zone: string; onRevoke: (g: ReviewerGrant) => void; onResend: (g: ReviewerGrant) => void }) {
+function GrantCard({ g, zone, resending, onRevoke, onResend }: { g: ReviewerGrant; zone: string; resending: boolean; onRevoke: (g: ReviewerGrant) => void; onResend: (g: ReviewerGrant) => void }) {
   const st = cardStatus(g);
   const live = g.status === 'pending' || g.status === 'active';
   const days = g.days_left ?? 0;
@@ -96,8 +96,8 @@ function GrantCard({ g, zone, onRevoke, onResend }: { g: ReviewerGrant; zone: st
       </dl>
       {live && (
         <div className="flex flex-wrap gap-2">
-          <button type="button" className="btn-mini inline-flex items-center gap-1.5 touch-target" onClick={() => onResend(g)} data-testid="resend">
-            <Mail size={12} aria-hidden="true" /> RESEND INVITATION
+          <button type="button" className="btn-mini inline-flex items-center gap-1.5 touch-target" onClick={() => onResend(g)} disabled={resending} data-testid="resend">
+            <Mail size={12} aria-hidden="true" /> {resending ? 'SENDING…' : 'RESEND INVITATION'}
           </button>
           <button type="button" className="btn-mini touch-target" onClick={() => onRevoke(g)} data-testid="revoke">END ACCESS</button>
         </div>
@@ -119,6 +119,7 @@ export default function ReviewerAccessTab({ zone }: { zone: string }) {
   const limits = data?.limits ?? { min_days: 1, default_days: 30, max_days: 90, purpose_max: 200 };
   const [expiry, setExpiry] = useState(dateValue(30));
   const [busy, setBusy] = useState(false);
+  const [resendingId, setResendingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [showEnded, setShowEnded] = useState(false);
 
@@ -162,7 +163,7 @@ export default function ReviewerAccessTab({ zone }: { zone: string }) {
       confirmLabel: 'Give access',
       body: (
         <>
-          <p><span className="mono text-ink">{email.trim()}</span> will be able to read your compliance pages as a {typeLabel} until
+          <p><span className="mono text-ink">{email.trim()}</span> will be able to read your compliance pages as {/^[aeiou]/i.test(typeLabel) ? 'an' : 'a'} {typeLabel} until
             about {fmtDayZone(new Date(Date.now() + days * DAY_MS).toISOString(), zone)}. They are not a member of your
             organisation and cannot see scans, findings, domains, billing, settings or your team.</p>
           <p className="mt-2">They can record that they reviewed a requirement and mark a clause reference as reviewed.
@@ -206,6 +207,8 @@ export default function ReviewerAccessTab({ zone }: { zone: string }) {
   };
 
   const resend = async (g: ReviewerGrant) => {
+    if (resendingId === g.id) return;
+    setResendingId(g.id);
     try {
       await resendReviewerInvitation(g.id);
       toast(`Invitation sent again to ${g.reviewer_email}`);
@@ -214,6 +217,8 @@ export default function ReviewerAccessTab({ zone }: { zone: string }) {
       const status = (err as { status?: number })?.status;
       toast(status === 429 ? 'The invitation was sent several times already. Try again tomorrow.'
         : status === 409 ? 'That access has already ended.' : 'Could not send the invitation. Try again.');
+    } finally {
+      setResendingId(cur => (cur === g.id ? null : cur));
     }
   };
 
@@ -292,7 +297,7 @@ export default function ReviewerAccessTab({ zone }: { zone: string }) {
           </div>
         ) : (
           <ul data-testid="grant-list">
-            {current.map(g => <GrantCard key={g.id} g={g} zone={zone} onRevoke={revoke} onResend={resend} />)}
+            {current.map(g => <GrantCard key={g.id} g={g} zone={zone} resending={resendingId === g.id} onRevoke={revoke} onResend={resend} />)}
           </ul>
         )}
         {ended.length > 0 && (
@@ -304,7 +309,7 @@ export default function ReviewerAccessTab({ zone }: { zone: string }) {
             </button>
             {showEnded && (
               <ul data-testid="grant-list-ended" className="content-fade-in">
-                {ended.map(g => <GrantCard key={g.id} g={g} zone={zone} onRevoke={revoke} onResend={resend} />)}
+                {ended.map(g => <GrantCard key={g.id} g={g} zone={zone} resending={false} onRevoke={revoke} onResend={resend} />)}
               </ul>
             )}
           </div>

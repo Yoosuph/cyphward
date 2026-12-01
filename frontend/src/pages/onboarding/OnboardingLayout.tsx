@@ -18,7 +18,9 @@ const STEPS = [
 export default function OnboardingLayout() {
   const { tenant, user, organization, primaryDomain, onboardingStep, loading } = useAuth();
   const location = useLocation();
-  const { grants: reviewGrants, loaded: grantsLoaded } = useReviewGrantsState();
+  // Do not fetch or cache grants before email verification: unverified accounts always get [], and staying mounted
+  // across verify-email -> create-org would otherwise skip the post-verification grant check.
+  const { grants: reviewGrants, loaded: grantsLoaded } = useReviewGrantsState(onboardingStep !== 'verify_email');
   const reviewId = reviewIntent(location.search);
 
   if (loading) {
