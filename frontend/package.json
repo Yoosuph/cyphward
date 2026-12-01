@@ -12,6 +12,7 @@
     "test:onboarding-ui": "node scripts/check-onboarding-flow.mjs",
     "test:board-report-ui": "node scripts/check-board-report.mjs",
     "test:compliance-ui": "node scripts/check-compliance-page.mjs",
+    "test:evidence-preview": "node scripts/check-evidence-preview.mjs",
     "test:datetime": "node scripts/test-datetime.mjs",
     "test:ux-ui": "node scripts/check-ux-screens.mjs",
     "test:reviewer-ui": "node scripts/check-reviewer-ui.mjs",
@@ -36,6 +37,7 @@
   },
   "dependencies": {
     "lucide-react": "^0.454.0",
+    "pdfjs-dist": "6.4.299",
     "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
