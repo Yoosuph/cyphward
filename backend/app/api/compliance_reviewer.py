@@ -5,18 +5,24 @@ Granting is Growth plan only; listing and revoking work on any plan so an organi
 still see and end access. Reviewer endpoints (/api/v1/compliance/reviewer/...): the signed-in account's own
 active grant for the organisation in X-Organization-Id, checked on every request (see compliance/reviewer.py).
 A reviewer is not a member: none of the member endpoints accept them.
+
+Reviewer experience: the grant carries a reviewer type and sends an invitation email (after commit); the owner may
+re-send it (rate limited). A signed-out visitor holding the emailed link sees only the organisation's name, the type
+and the end date (GET /invitations/{grant_id}). The reviewer gives their firm name and licence number once per grant
+(PUT /details, edits audited) and saves a review with the clause reference check in one request (POST .../record).
 """
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.app.compliance import reviewer, status
+from backend.app.compliance import reviewer, reviewer_invite, status
 from backend.app.compliance.practitioner import TextError
 from backend.app.core.auth import get_current_user, require_owner
 from backend.app.core.suspension import ensure_active, require_active_owner, suspension_gate
 from backend.app.core.database import execute_one
 from backend.app.core.rate_limit import check_rate_limit
+from backend.app.core.owner import client_ip
 
 owner_router = APIRouter(prefix="/api/v1/compliance/reviewer-grants", tags=["Reviewer access (owner)"])
 router = APIRouter(prefix="/api/v1/compliance/reviewer", tags=["Reviewer access (reviewer)"])
@@ -35,6 +41,30 @@ class GrantIn(BaseModel):
     email: str = Field(min_length=3, max_length=254)
     days: int = Field(default=reviewer.DEFAULT_DAYS, ge=reviewer.MIN_DAYS, le=reviewer.MAX_DAYS)
     purpose: str = Field(min_length=1, max_length=reviewer.PURPOSE_MAX)
+    # The owner's form always sends it. Absent (an older client) means a DPCO practitioner, the only kind there was.
+    reviewer_type: Literal["dpco_practitioner", "outsourced_dpo"] = "dpco_practitioner"
+
+
+class DetailsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    firm_name: str = Field(min_length=1, max_length=reviewer.FIRM_MAX + 40)
+    licence_number: Optional[str] = Field(default=None, max_length=reviewer.LICENCE_MAX + 20)
+
+
+class ClauseChoice(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    verified: bool
+
+
+class CombinedIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: Literal["reviewed", "reviewed_with_comments"]
+    comment: Optional[str] = Field(default=None, max_length=500)
+    clause: Optional[ClauseChoice] = None
+    request_key: Optional[str] = Field(default=None, max_length=80)
 
 
 class ReviewIn(BaseModel):
@@ -67,21 +97,48 @@ def list_grants(org: Dict[str, Any] = Depends(require_owner)) -> Dict[str, Any]:
 
 
 @owner_router.post("", status_code=201)
-def grant(body: GrantIn, org: Dict[str, Any] = Depends(require_active_owner)) -> Dict[str, Any]:
+def grant(body: GrantIn, background: BackgroundTasks, org: Dict[str, Any] = Depends(require_active_owner)) -> Dict[str, Any]:
     if status.is_starter(org):
         raise HTTPException(status_code=403, detail=GROWTH_DETAIL)
     org_id = str(org["id"])
     check_rate_limit(f"reviewer-grant:{org_id}", 20, 3600)
     check_rate_limit(f"reviewer-grant-user:{org['current_user_id']}", 30, 3600)
     try:
-        row = reviewer.grant_access(org, str(org["current_user_id"]), body.email, body.days, body.purpose)
+        row = reviewer.grant_access(org, str(org["current_user_id"]), body.email, body.days, body.purpose,
+                                    body.reviewer_type)
     except reviewer.GrantError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
     except reviewer.Busy as exc:
         raise _busy(exc)
+    # The invitation goes out once the grant has committed (a background task runs after the response).
+    background.add_task(reviewer_invite.send, str(row["id"]), str(org["current_user_id"]), False)
     # Whether the address already has an account is not revealed: a new grant always reads "pending".
     mine = next(g for g in reviewer.list_grants(org_id) if g["id"] == str(row["id"]))
     return {"grant": {**mine, "status": "pending"}}
+
+
+RESEND_PER_GRANT, RESEND_PER_ORG = 3, 20
+
+
+@owner_router.post("/{grant_id}/resend", status_code=202)
+def resend(grant_id: str, background: BackgroundTasks,
+           org: Dict[str, Any] = Depends(require_active_owner)) -> Dict[str, Any]:
+    """Send the invitation again for an active grant (an owner whose reviewer lost the email). Same email, same
+    link; nothing about the grant changes. At most 3 per grant per day and 20 per organisation per hour."""
+    if status.is_starter(org):
+        raise HTTPException(status_code=403, detail=GROWTH_DETAIL)
+    gid = reviewer._uuid(grant_id)
+    row = gid and execute_one(
+        "SELECT id, revoked_at, expires_at <= clock_timestamp() AS ended FROM compliance_reviewer_grants "
+        "WHERE id = %s AND org_id = %s", (gid, str(org["id"])))
+    if not row:
+        raise HTTPException(status_code=404, detail="Grant not found.")
+    if row["revoked_at"] is not None or row["ended"]:
+        raise HTTPException(status_code=409, detail="That access has already ended.")
+    check_rate_limit(f"reviewer-invite-resend:{gid}", RESEND_PER_GRANT, 86400)
+    check_rate_limit(f"reviewer-invite-resend-org:{org['id']}", RESEND_PER_ORG, 3600)
+    background.add_task(reviewer_invite.send, gid, str(org["current_user_id"]), True)
+    return {"queued": True}
 
 
 @owner_router.post("/{grant_id}/revoke")
@@ -109,8 +166,26 @@ def my_grants(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any
         full = execute_one("SELECT * FROM organizations WHERE id = %s", (g["org_id"],))
         if full and not status.is_starter(full):
             out.append({"org_id": str(g["org_id"]), "org_name": g["org_name"], "purpose": g["purpose"],
-                        "expires_at": g["expires_at"].isoformat()})
+                        "expires_at": g["expires_at"].isoformat(), "grant_id": str(g["grant_id"]),
+                        "reviewer_type": g.get("reviewer_type"),
+                        "reviewer_type_label": reviewer.REVIEWER_TYPES.get(g.get("reviewer_type") or ""),
+                        "days_left": int(g.get("days_left") or 0),
+                        "details_required": not g.get("firm_name")})
     return {"grants": out, "note": NOTE}
+
+
+INVITATION_GONE = "This invitation is not available. It may have ended or been withdrawn."
+
+
+@router.get("/invitations/{grant_id}")
+def invitation(grant_id: str, request: Request) -> Dict[str, Any]:
+    """Public (the emailed link): the organisation's name, the reviewer type and the end date of an active grant.
+    Every other case is the same 404. Rate limited per address; no audit row (it names nothing new)."""
+    check_rate_limit(f"reviewer-invitation-view:{client_ip(request) or 'unknown'}", 60, 3600)
+    found = reviewer.invitation(grant_id[:64])
+    if not found:
+        raise HTTPException(status_code=404, detail=INVITATION_GONE)
+    return {"invitation": found, "note": NOTE}
 
 
 @router.get("/overview")
@@ -158,3 +233,18 @@ def record_review(key: str, body: ReviewIn, ctx: Dict[str, Any] = Depends(requir
 @router.post("/requirements/{key}/clause-reference", status_code=201)
 def record_clause(key: str, body: ClauseIn, ctx: Dict[str, Any] = Depends(require_active_reviewer)) -> Dict[str, Any]:
     return {"clause_review": _write(ctx, lambda: reviewer.record_clause(ctx, key[:120], body.verified, body.note, body.request_key))}
+
+
+@router.post("/requirements/{key}/record", status_code=201)
+def record_combined(key: str, body: CombinedIn, ctx: Dict[str, Any] = Depends(require_active_reviewer)) -> Dict[str, Any]:
+    """The workspace's Save: the review and, when chosen, the clause reference check, in one transaction."""
+    clause = body.clause.verified if body.clause is not None else None
+    return _write(ctx, lambda: reviewer.record_combined(ctx, key[:120], body.outcome, body.comment, clause, body.request_key))
+
+
+@router.put("/details")
+def set_details(body: DetailsIn, ctx: Dict[str, Any] = Depends(require_active_reviewer)) -> Dict[str, Any]:
+    """The reviewer's firm name and, for a DPCO practitioner, NDPC licence number, on their own grant (the one for the
+    organisation in X-Organization-Id). Stored as given and always shown as given; Cyphward does not check them here."""
+    check_rate_limit(f"reviewer-details:{ctx['grant_id']}", 20, 3600)
+    return _write(ctx, lambda: reviewer.set_details(ctx, body.firm_name, body.licence_number))

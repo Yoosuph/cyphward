@@ -66,6 +66,8 @@ FENCE_SQL = """
          FROM compliance_attestations WHERE org_id = %(o)s),
       (SELECT count(*) || ':' || coalesce(max(reviewed_at)::text, '') FROM compliance_practitioner_reviews WHERE org_id = %(o)s),
       (SELECT count(*) || ':' || coalesce(max(verified_at)::text, '') FROM compliance_clause_verifications WHERE org_id = %(o)s),
+      (SELECT coalesce(max(GREATEST(details_provided_at, licence_check_at, licence_check_withdrawn_at))::text, '')
+         FROM compliance_reviewer_grants WHERE org_id = %(o)s),
       (SELECT string_agg(id::text || verification_status || coalesce(revoked_at::text, ''), ',' ORDER BY id)
          FROM domains WHERE org_id = %(o)s)
     )) AS fence

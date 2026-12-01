@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle } from 'lucide-react';
+import { reviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
 import { useAuth } from '../lib/auth';
 import { exchangeOtp, mfaStart, mfaVerify } from '../lib/api';
 import StrataField from '../components/StrataField';
@@ -23,12 +24,14 @@ export default function AuthCallback() {
 
   const finishWithTokens = async (tokens: Parameters<typeof completeExternalLogin>[0]) => {
     const step = await completeExternalLogin(tokens);
+    // The Google redirect drops the query, so a reviewer invitation's intent comes from this tab's storage.
+    const reviewId = reviewIntent('');
     if (step && step !== 'complete' && step !== 'none') {
-      nav('/onboarding', { replace: true });
+      nav(`/onboarding${reviewQuery(reviewId)}`, { replace: true });
     } else if (step === 'none') {
       setError('Your session could not be restored. Please sign in again.');
     } else {
-      nav('/overview', { replace: true });
+      nav(reviewId ? reviewsPath(reviewId) : '/overview', { replace: true });
     }
   };
 

@@ -28,6 +28,9 @@ const TITLES: Record<string, string> = {
   '/remediation': 'Remediation — Cyphward',
   '/reports': 'Reports — Cyphward',
   '/settings': 'Settings — Cyphward',
+  '/comply': 'Compliance — Cyphward',
+  '/reviews': 'Client Reviews — Cyphward',
+  '/reviews/accept': 'Reviewer Invitation — Cyphward',
   '/academy': 'Academy — Cyphward',
 };
 

@@ -15,6 +15,7 @@ import { LogsView } from './logsView';
 import { ScanDetailView, ScansView, SubscriptionsView, SystemView } from './opsViews';
 import { NewsletterDraftView, NewsletterView } from './newsletterView';
 import { AnalyticsView } from './analyticsView';
+import { ReviewersView } from './reviewersView';
 
 /**
  * Platform owner console (admin.cyphward.com; /admin on localhost).
@@ -339,6 +340,7 @@ function Console({ me, onSignedOut, onSessionEnded }: { me: OwnerMe; onSignedOut
             <Route path="/subscriptions" element={<SubscriptionsView />} />
             <Route path="/scans" element={<ScansView />} />
             <Route path="/scans/:id" element={<ScanDetailView />} />
+            <Route path="/reviewers" element={<ReviewersView />} />
             <Route path="/newsletter" element={<NewsletterView />} />
             <Route path="/newsletter/:id" element={<NewsletterDraftView />} />
             <Route path="/logs" element={<LogsView />} />

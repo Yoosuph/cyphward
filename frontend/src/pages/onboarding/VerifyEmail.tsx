@@ -48,7 +48,10 @@ export default function VerifyEmail() {
     const step = await refreshOnboarding();
     // Keep ?invite= (and any other query) so invitation links survive the
     // onboarding hop back into the product.
-    nav(`${NEXT_ROUTE[step] || '/'}${location.search}`, { replace: true });
+    // No organisation yet: the set-up layout decides, so a reviewer (an invitation intent or an active grant) goes to
+    // /reviews and is never pushed into creating an organisation.
+    const next = step === 'create_org' ? '/onboarding' : (NEXT_ROUTE[step] || '/');
+    nav(`${next}${location.search}`, { replace: true });
   };
 
   const sendCode = async (opts?: { silent?: boolean }) => {

@@ -1088,6 +1088,8 @@ export interface PractitionerReview {
   reviewed_at: string;
   comment: string | null;
   label: string;
+  /** The reviewer's own details, as they gave them (reviewer experience). Absent when they gave none. */
+  reviewer_details?: ReviewerDetails;
 }
 
 export interface ClauseReview {
@@ -1095,6 +1097,21 @@ export interface ClauseReview {
   reviewer_name: string;
   at: string;
   note: string | null;
+  label: string;
+  reviewer_details?: ReviewerDetails;
+}
+
+export type ReviewerType = 'dpco_practitioner' | 'outsourced_dpo';
+
+/** Shown exactly as the server words it: "As provided by the reviewer. Not checked by Cyphward." or the dated
+ * "Licence number checked by Cyphward against the NDPC published list on …" (only the platform owner records that). */
+export interface ReviewerDetails {
+  reviewer_type: ReviewerType | null;
+  reviewer_type_label: string | null;
+  firm_name: string;
+  licence_number: string | null;
+  licence_checked: boolean;
+  licence_checked_on: string | null;
   label: string;
 }
 
@@ -1463,6 +1480,17 @@ export interface ReviewerGrant {
   granted_by_name: string | null;
   expires_at: string;
   revoked_at: string | null;
+  reviewer_type?: ReviewerType | null;
+  reviewer_type_label?: string | null;
+  firm_name?: string | null;
+  licence_number?: string | null;
+  details_provided_at?: string | null;
+  details_label?: string | null;
+  days_left?: number;
+  expiring_soon?: boolean;
+  progress?: { reviewed: number; clause_checks: number };
+  last_activity_at?: string | null;
+  invitation?: { sent_count: number; last_sent_at: string | null };
 }
 
 export interface ReviewerActivity {
@@ -1489,12 +1517,38 @@ export interface ReviewerGrantList {
 
 export const listReviewerGrants = () =>
   apiFetch<ReviewerGrantList>('/compliance/reviewer-grants', undefined, true) as Promise<ReviewerGrantList>;
-export const createReviewerGrant = (body: { email: string; days: number; purpose: string }) =>
+export const createReviewerGrant = (body: { email: string; days: number; purpose: string; reviewer_type: ReviewerType }) =>
   apiFetch<{ grant: ReviewerGrant }>('/compliance/reviewer-grants', { method: 'POST', body: JSON.stringify(body) }, true) as Promise<{ grant: ReviewerGrant }>;
 export const revokeReviewerGrant = (id: string) =>
   apiFetch<{ revoked: boolean }>(`/compliance/reviewer-grants/${encodeURIComponent(id)}/revoke`, { method: 'POST' }, true) as Promise<{ revoked: boolean }>;
 
-export interface MyReviewGrant { org_id: string; org_name: string; purpose: string; expires_at: string }
+export const resendReviewerInvitation = (id: string) =>
+  apiFetch<{ queued: boolean }>(`/compliance/reviewer-grants/${encodeURIComponent(id)}/resend`, { method: 'POST' }, true) as Promise<{ queued: boolean }>;
+
+export interface MyReviewGrant {
+  org_id: string; org_name: string; purpose: string; expires_at: string;
+  grant_id?: string; reviewer_type?: ReviewerType | null; reviewer_type_label?: string | null;
+  days_left?: number; details_required?: boolean;
+}
+
+/** What the emailed link may show a signed-out visitor: the organisation's name, the type and the end date. */
+export interface ReviewInvitation {
+  organisation_name: string;
+  reviewer_type: ReviewerType | null;
+  reviewer_type_label: string | null;
+  expires_at: string;
+}
+
+/** null when the invitation is not available (ended, withdrawn or unknown: the server does not say which). */
+export async function getReviewInvitation(grantId: string): Promise<ReviewInvitation | null> {
+  try {
+    const res = await apiFetch<{ invitation: ReviewInvitation }>(`/compliance/reviewer/invitations/${encodeURIComponent(grantId)}`, undefined, true);
+    return res?.invitation ?? null;
+  } catch (e) {
+    if ((e as { status?: number })?.status === 404) return null;
+    throw e;
+  }
+}
 
 /** The organisations this account may review right now. Never throws: no grant simply means an empty list. */
 export async function getMyReviewGrants(): Promise<MyReviewGrant[]> {
@@ -1508,7 +1562,13 @@ export async function getMyReviewGrants(): Promise<MyReviewGrant[]> {
 
 export interface ReviewerOverview extends ComplianceOverview {
   organisation: { id: string; name: string };
-  grant: { id: string; purpose: string; expires_at: string };
+  grant: {
+    id: string; purpose: string; expires_at: string;
+    reviewer_type?: ReviewerType | null; reviewer_type_label?: string | null; licence_number_asked?: boolean;
+    details?: { firm_name: string; licence_number: string | null; provided_at: string | null; label: string } | null;
+    details_required?: boolean;
+  };
+  progress?: { reviewed_keys: string[]; clause_keys: string[] };
   reviewer_note: string;
 }
 
@@ -1523,3 +1583,20 @@ export const recordPractitionerReview = (orgId: string, key: string, body: { out
 export const recordClauseReference = (orgId: string, key: string, body: { verified: boolean; note: string | null }) =>
   apiFetch<{ clause_review: ClauseReview }>(`/compliance/reviewer/requirements/${encodeURIComponent(key)}/clause-reference`,
     { ...forOrg(orgId), method: 'POST', body: JSON.stringify(body) }, true) as Promise<{ clause_review: ClauseReview }>;
+
+/** The workspace's Save: the review and, when chosen, the clause reference check, in one request and one transaction.
+ * The request key makes a retry safe (the same key returns what was already written). */
+export interface CombinedRecord {
+  outcome: 'reviewed' | 'reviewed_with_comments';
+  comment: string | null;
+  clause: { verified: boolean } | null;
+  request_key: string;
+}
+export const recordReviewAndClause = (orgId: string, key: string, body: CombinedRecord) =>
+  apiFetch<{ practitioner_review: PractitionerReview; clause_review: ClauseReview | null }>(
+    `/compliance/reviewer/requirements/${encodeURIComponent(key)}/record`,
+    { ...forOrg(orgId), method: 'POST', body: JSON.stringify(body) }, true) as Promise<{ practitioner_review: PractitionerReview; clause_review: ClauseReview | null }>;
+
+export const saveReviewerDetails = (orgId: string, body: { firm_name: string; licence_number: string | null }) =>
+  apiFetch<{ changed: boolean; details: { firm_name: string; licence_number: string | null; provided_at: string | null; label: string } }>(
+    '/compliance/reviewer/details', { ...forOrg(orgId), method: 'PUT', body: JSON.stringify(body) }, true) as Promise<{ changed: boolean; details: { firm_name: string; licence_number: string | null; provided_at: string | null; label: string } }>;

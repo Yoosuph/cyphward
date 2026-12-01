@@ -323,6 +323,20 @@ def _marked(req: Dict[str, Any]) -> str:
     return f"{req['clause']} {MARK}"
 
 
+MAX_DETAILS_CHARS = 400  # the reviewer's details line in a Note cell (a cell cannot split across PDF pages)
+
+
+def _review_note(review: Dict[str, Any]) -> str:
+    """The Note cell of the branded pack: the review label and, only when the snapshot froze them (reviewer
+    experience), the reviewer's details as they gave them, with the label that says whether Cyphward checked the
+    licence number. A snapshot without them prints exactly what it printed before."""
+    label = _note(review["label"])
+    line = practitioner.details_line(review.get("reviewer_details"))
+    if not line:
+        return label
+    return f"{label}. Reviewer details: {_short(_note(flat(line, True)), MAX_DETAILS_CHARS)}"
+
+
 def build_v2(kind: str, snapshot_row: Dict[str, Any], snapshot: Dict[str, Any], issued_at: datetime,
              dpo: Optional[Dict[str, Any]], pack_id: str) -> Dict[str, Any]:
     """The branded pack: cover, summary, body with one legend, closing page with the frozen-record line.
@@ -392,7 +406,7 @@ def build_v2(kind: str, snapshot_row: Dict[str, Any], snapshot: Dict[str, Any], 
             body += [{"type": "heading", "text": "Practitioner review notes"},
                      {"type": "para", "text": NOTES_PARA},
                      {"type": "table", "head": ["Requirement", "Note", "Comment"], "rows": [
-                         [r["title"], _note(r["practitioner_review"]["label"]),
+                         [r["title"], _review_note(r["practitioner_review"]),
                           _note(r["practitioner_review"].get("comment")) or "No comment"] for r in reviewed]}]
         body.append({"type": "heading", "text": "Prioritised gaps and open items"})
         if gaps:

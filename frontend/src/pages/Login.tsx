@@ -2,6 +2,7 @@ import { FormEvent, useState, useEffect, useRef } from 'react';
 import AuthSidePanel from '../components/AuthSidePanel';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, KeyRound, Lock, Eye, EyeOff, Sun, Moon, Globe, AlertCircle, RefreshCw } from 'lucide-react';
+import { reviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
 import { useAuth, IDLE_REASON_KEY } from '../lib/auth';
 import { startGoogleOneTap } from '../lib/googleOneTap';
 import { signInWithGooglePopup } from '../lib/googlePopup';
@@ -50,6 +51,11 @@ export default function Login() {
     const t = searchParams.get('invite');
     return t ? `?invite=${encodeURIComponent(t)}` : '';
   })();
+  // An emailed reviewer invitation (/reviews/accept) sends people here with ?review=<grant id>: after sign-in they go
+  // to /reviews (or confirm their email first), never into organisation set-up. Routing only; it grants nothing.
+  const reviewId = reviewIntent(searchParams);
+  const toOnboarding = reviewId ? `/onboarding${reviewQuery(reviewId)}` : `/onboarding${inviteParam}`;
+  const toOverview = reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`;
   useEffect(() => {
     const code = searchParams.get('error');
     if (!code) return;
@@ -87,11 +93,11 @@ export default function Login() {
       if ('access_token' in started) {
         const step = await completeExternalLogin(started as AuthTokens);
         if (step && step !== 'complete' && step !== 'none') {
-          nav(`/onboarding${inviteParam}`, { replace: true });
+          nav(toOnboarding, { replace: true });
         } else if (step === 'none') {
           setError('Your session could not be restored. Please sign in again.');
         } else {
-          nav(`/overview${inviteParam}`, { replace: true });
+          nav(toOverview, { replace: true });
         }
         return;
       }
@@ -129,11 +135,11 @@ export default function Login() {
           }
           const step = await completeExternalLogin(tokens as AuthTokens);
           if (step && step !== 'complete' && step !== 'none') {
-            nav(`/onboarding${inviteParam}`, { replace: true });
+            nav(toOnboarding, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please sign in again.');
           } else {
-            nav(`/overview${inviteParam}`, { replace: true });
+            nav(toOverview, { replace: true });
           }
         } catch {
           setError('Google sign-in failed. Please try again.');
@@ -158,9 +164,9 @@ export default function Login() {
 
   if (tenant) {
     if (onboardingStep !== 'none' && onboardingStep !== 'complete') {
-      return <Navigate to={`/onboarding${inviteParam}`} replace />;
+      return <Navigate to={toOnboarding} replace />;
     }
-    return <Navigate to={`/overview${inviteParam}`} replace />;
+    return <Navigate to={toOverview} replace />;
   }
 
   const tryDemo = async () => {
@@ -210,9 +216,9 @@ export default function Login() {
 
     // Navigate from the server-resolved onboarding step (no stale state).
     if (onboarding && onboarding !== 'complete' && onboarding !== 'none') {
-      nav(`/onboarding${inviteParam}`, { replace: true });
+      nav(toOnboarding, { replace: true });
     } else {
-      nav(`/overview${inviteParam}`, { replace: true });
+      nav(toOverview, { replace: true });
     }
   };
 
@@ -312,11 +318,11 @@ export default function Login() {
           const tokens = await exchangeOtp(result.otc);
           const step = await completeExternalLogin(tokens);
           if (step && step !== 'complete' && step !== 'none') {
-            nav(`/onboarding${inviteParam}`, { replace: true });
+            nav(toOnboarding, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please sign in again.');
           } else {
-            nav(`/overview${inviteParam}`, { replace: true });
+            nav(toOverview, { replace: true });
           }
         } catch {
           setError('Google sign-in failed. Please try again.');
@@ -533,7 +539,7 @@ export default function Login() {
                   <div className="mt-4 pt-3.5 border-t border-line text-center">
                     <span className="text-xs mono text-soft">
                       Don't have an account?{' '}
-                        <Link to={`/signup${inviteParam}`} className="tap-inline text-accent underline font-medium ml-1">
+                        <Link to={reviewId ? `/signup${reviewQuery(reviewId)}` : `/signup${inviteParam}`} className="tap-inline text-accent underline font-medium ml-1">
                         Create Account
                       </Link>
                     </span>

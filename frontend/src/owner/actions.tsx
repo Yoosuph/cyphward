@@ -18,7 +18,7 @@ import { SessionEndedContext, fmtDate } from './ui';
 
 const REASON_MIN = 5;
 
-function ActionDialog({ open, onClose, title, danger, confirmLabel, summary, children, ready = true, typedName, typedWhat, typedWord, run, testId }: {
+export function ActionDialog({ open, onClose, title, danger, confirmLabel, summary, children, ready = true, typedName, typedWhat, typedWord, run, testId }: {
   open: boolean;
   onClose: () => void;
   title: string;
@@ -129,7 +129,7 @@ function ActionDialog({ open, onClose, title, danger, confirmLabel, summary, chi
   );
 }
 
-function ActionButton({ icon: Icon, label, onClick, danger, testId, disabled, describedBy, large }: {
+export function ActionButton({ icon: Icon, label, onClick, danger, testId, disabled, describedBy, large }: {
   icon: LucideIcon; label: string; onClick: () => void; danger?: boolean; testId?: string;
   disabled?: boolean; describedBy?: string; large?: boolean;
 }) {

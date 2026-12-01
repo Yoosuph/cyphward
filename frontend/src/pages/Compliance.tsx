@@ -147,6 +147,18 @@ function RequirementRow({ req, zone, told }: { req: ComplianceRequirement; zone:
                   {req.practitioner_review.comment && <> “{req.practitioner_review.comment}”</>}
                 </p>
               )}
+              {(() => {
+                // The reviewer's own details, only when they gave them, always with the server's label.
+                const d = req.practitioner_review?.reviewer_details ?? req.clause_review?.reviewer_details;
+                if (!d) return null;
+                return (
+                  <p className="text-xs text-ink break-words" data-testid="reviewer-details">
+                    {d.reviewer_type_label ? `${d.reviewer_type_label} · ` : ''}firm: {d.firm_name}
+                    {d.licence_number && <> · NDPC licence number: <span className="mono">{d.licence_number}</span></>}
+                    <span className={`block text-[11px] mt-0.5 ${d.licence_checked ? 'text-ok' : 'text-soft'}`} data-testid="reviewer-details-label">{d.label}</span>
+                  </p>
+                );
+              })()}
               {req.clause_review && (
                 <p className="text-xs text-ink break-words">
                   Clause reference: {req.clause_review.label}.

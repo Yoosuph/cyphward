@@ -7,6 +7,7 @@ import { useToast } from './Toast';
 import CyphwardLogo from './CyphwardLogo';
 import { useReviewGrants } from '../lib/reviewerGrants';
 import NotificationBell from './NotificationBell';
+import WorkspaceSwitch from './WorkspaceSwitch';
 import { customerNotifications } from '../lib/api';
 
 const modKey = /mac/i.test(navigator.platform || '') ? '⌘K' : 'CTRL·K';
@@ -100,12 +101,7 @@ export default function Topbar({
             </button>
           )}
 
-          {reviewGrants.length > 0 && (
-            <Link to="/reviews" className="inline-flex items-center py-1 px-2.5 rounded border border-line bg-inset/40 hover:border-accent hover:text-ink text-soft text-xs mono transition-colors hover-lift"
-                  data-testid="reviews-link">
-              <span className="font-semibold">REVIEWS</span>
-            </Link>
-          )}
+          {reviewGrants.length > 0 && <WorkspaceSwitch current="org" />}
 
           <NotificationBell source={customerNotifications} settingsPath="/settings?tab=notifications" />
 

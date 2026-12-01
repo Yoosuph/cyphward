@@ -2,6 +2,7 @@ import { FormEvent, useState, useEffect } from 'react';
 import AuthSidePanel from '../components/AuthSidePanel';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Lock, Eye, EyeOff, Sun, Moon, Check, Globe, AlertCircle, User } from 'lucide-react';
+import { reviewIntent, reviewsPath } from '../lib/reviewIntent';
 import { useAuth } from '../lib/auth';
 import { startGoogleOneTap } from '../lib/googleOneTap';
 import { signInWithGooglePopup } from '../lib/googlePopup';
@@ -32,11 +33,15 @@ export default function Signup() {
     const p = (searchParams.get('plan') || '').toLowerCase();
     return p === 'starter' || p === 'growth' ? p : '';
   })();
+  // From an emailed reviewer invitation: the new account skips organisation set-up and lands in /reviews once its
+  // email is confirmed (routing only; access is still decided by the server on every request).
+  const reviewId = reviewIntent(searchParams);
   const carryParams = (() => {
     const q = new URLSearchParams();
     const invite = searchParams.get('invite');
     if (invite) q.set('invite', invite);
     if (planParam) q.set('plan', planParam);
+    if (reviewId) q.set('review', reviewId);
     const s = q.toString();
     return s ? `?${s}` : '';
   })();
@@ -77,7 +82,7 @@ export default function Signup() {
           } else if (step === 'none') {
             setError('Your session could not be restored. Please try again.');
           } else {
-            nav(`/overview${inviteParam}`, { replace: true });
+            nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
           }
         } catch {
           setError('Google sign-in failed. Please try again.');
@@ -104,7 +109,7 @@ export default function Signup() {
     if (onboardingStep !== 'none' && onboardingStep !== 'complete') {
       return <Navigate to={`/onboarding${carryParams}`} replace />;
     }
-    return <Navigate to={`/overview${inviteParam}`} replace />;
+    return <Navigate to={(reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`)} replace />;
   }
 
   const submit = async (e: FormEvent) => {
@@ -126,7 +131,7 @@ export default function Signup() {
     if (result.needsOnboarding) {
       nav(`/onboarding${carryParams}`, { replace: true });
     } else {
-      nav(`/overview${inviteParam}`, { replace: true });
+      nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
     }
   };
 
@@ -158,7 +163,7 @@ export default function Signup() {
           } else if (step === 'none') {
             setError('Your session could not be restored. Please try again.');
           } else {
-            nav(`/overview${inviteParam}`, { replace: true });
+            nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
           }
         } catch {
           setError('Google sign-up failed. Please try again.');
@@ -370,7 +375,7 @@ export default function Signup() {
                   <div className="mt-4 pt-3.5 border-t border-line text-center">
                     <span className="text-xs mono text-soft">
                       Already have an account?{' '}
-                      <Link to={`/login${inviteParam}`} className="tap-inline text-accent underline font-medium ml-1">
+                      <Link to={reviewId ? `/login?review=${reviewId}` : `/login${inviteParam}`} className="tap-inline text-accent underline font-medium ml-1">
                         Sign In
                       </Link>
                     </span>
