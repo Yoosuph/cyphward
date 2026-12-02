@@ -1,0 +1,39 @@
+# syntax=docker/dockerfile:1
+# Cyphward isolated Internal Posture collector worker image.
+# - Outbound-only HTTPS + AWS STS AssumeRole + Microsoft Graph v1.0 read-only checks.
+# - Holds POSTURE_SEAL_PRIVATE_KEYS in worker memory only; zero FastAPI, zero database
+#   driver, zero external scanner code, zero inbound listening sockets.
+# - Runs as non-root user 10001:10001 on a read-only filesystem with all capabilities dropped.
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/opt/cyphward-posture \
+    HOME=/tmp \
+    TMPDIR=/tmp
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates tini \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY posture_worker/requirements.txt /tmp/posture-requirements.txt
+RUN pip install -r /tmp/posture-requirements.txt && rm /tmp/posture-requirements.txt
+
+RUN useradd --system --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin posture
+
+WORKDIR /opt/cyphward-posture
+COPY posture_worker/ ./posture_worker/
+# Only the pure-Python posture contract and X25519 sealing module are shared with Core;
+# no FastAPI, no psycopg, no scanner, and no database code ships in this container.
+COPY backend/app/posture/contracts.py ./backend/app/posture/contracts.py
+COPY backend/app/posture/crypto.py ./backend/app/posture/crypto.py
+RUN touch backend/__init__.py backend/app/__init__.py backend/app/posture/__init__.py \
+    && chown -R root:root /opt/cyphward-posture && chmod -R a-w /opt/cyphward-posture
+
+USER 10001:10001
+
+# Fails closed at startup when POSTURE_CORE_URL / POSTURE_WORKER_API_KEY / POSTURE_SEAL_PRIVATE_KEYS are missing.
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["python", "-m", "posture_worker"]
