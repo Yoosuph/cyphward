@@ -52,6 +52,8 @@ ALLOWED = {
         "jobs/{scan_id}/fail")},
     **{("POST", f"/api/v1/browser-worker/{p}"): _WORKER for p in (
         "claim", "jobs/{job_id}/heartbeat", "jobs/{job_id}/result", "jobs/{job_id}/fail")},
+    **{("POST", f"/api/v1/posture-worker/{p}"): _WORKER for p in (
+        "claim", "runs/{run_id}/heartbeat", "runs/{run_id}/complete", "runs/{run_id}/fail")},
     **{("POST", f"/api/v1/owner/{p}"): _OWNER for p in (
         "session", "logout", "setup/authenticator", "setup/complete",
         "organizations/{org_id}/plan", "organizations/{org_id}/trial", "organizations/{org_id}/suspend",
@@ -130,6 +132,12 @@ def test_the_named_write_paths_are_gated():
         ("POST", "/api/v1/compliance/reviewer-grants/{grant_id}/resend"),
         ("POST", "/api/v1/packs"), ("POST", "/api/v1/snapshots"), ("PUT", "/api/v1/snapshots/retention"),
         ("POST", "/api/v1/reports"), ("POST", "/api/v1/remediation/{task_id}/verify"),
+        ("POST", "/api/v1/posture/connections/aws/prepare"),
+        ("POST", "/api/v1/posture/connections"),
+        ("PATCH", "/api/v1/posture/connections/{connection_id}"),
+        ("DELETE", "/api/v1/posture/connections/{connection_id}"),
+        ("POST", "/api/v1/posture/connections/{connection_id}/test"),
+        ("POST", "/api/v1/posture/connections/{connection_id}/collect"),
     ]:
         assert key in gated, key
 
@@ -180,7 +188,7 @@ def test_a_suspended_organisation_is_refused_on_every_gated_route(client, store,
         if not _refused(resp):
             leaks.append((method, path, resp.status_code, resp.text[:120]))
     assert not leaks, leaks
-    assert len(gated_routes()) == 37  # +3: reviewer details, combined record, invitation resend
+    assert len(gated_routes()) == 43  # +6: internal posture connection & run writes
 
 
 def test_the_refusal_names_no_internal_detail(client, store, auth_headers):

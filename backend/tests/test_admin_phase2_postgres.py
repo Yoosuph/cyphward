@@ -55,7 +55,7 @@ def test_every_gated_route_refuses_a_suspended_organisation(world, more, urls):
     headers = {"Authorization": f"Bearer {token}", "X-Organization-Id": world["org"]}
     leaks = []
     routes = [r for r in gated_routes() if "/compliance/reviewer/" not in r[1]]  # those need a reviewer grant
-    assert len(routes) == 33  # +1: the reviewer invitation resend (owner, refused while suspended)
+    assert len(routes) == 39  # +6: internal posture connection & run writes
     for method, path in routes:
         url = re.sub(r"\{[^}]+\}", str(uuid4()), path)
         resp = customer.request(method, url, headers=headers, json={})
