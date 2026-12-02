@@ -5,7 +5,8 @@ Security invariants:
   mounted secret files (`*_FILE`) when configured, and always popped from
   `os.environ` before any collector runs.
 - `POSTURE_CORE_URL` must use `https://` (plain `http://` is permitted only for
-  loopback addresses in local testing) and must not embed credentials.
+  loopback addresses in local testing) and must not embed credentials, query
+  strings, or fragments.
 - `POSTURE_SEAL_PRIVATE_KEYS` is validated immediately at startup (fail closed
   on malformed key material or duplicate key IDs).
 """
@@ -16,6 +17,8 @@ from urllib.parse import urlsplit
 
 from backend.app.posture import contracts, crypto
 
+_ALLOWED_LOG_LEVELS = frozenset({"CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"})
+
 
 @dataclass(frozen=True)
 class PostureWorkerConfig:
@@ -24,6 +27,7 @@ class PostureWorkerConfig:
     private_keys_spec: str = field(repr=False)
     worker_id: str
     sts_region: str = "af-south-1"
+    collector_account_id: str = ""
     poll_interval_seconds: int = 20
     heartbeat_seconds: int = 20
     http_timeout_seconds: int = 30
@@ -63,6 +67,9 @@ def load_config(require: bool = True) -> PostureWorkerConfig:
 
     worker_id = (os.getenv("POSTURE_WORKER_ID", "").strip() or socket.gethostname())[:64]
     sts_region = os.getenv("POSTURE_AWS_STS_REGION", "af-south-1").strip().lower()
+    collector_acct = os.getenv("POSTURE_AWS_COLLECTOR_ACCOUNT_ID", "").strip()
+    raw_log_level = os.getenv("POSTURE_LOG_LEVEL", "INFO").strip().upper() or "INFO"
+    log_level = raw_log_level if raw_log_level in _ALLOWED_LOG_LEVELS else "INFO"
 
     cfg = PostureWorkerConfig(
         core_url=os.getenv("POSTURE_CORE_URL", "").strip().rstrip("/"),
@@ -70,11 +77,15 @@ def load_config(require: bool = True) -> PostureWorkerConfig:
         private_keys_spec=private_keys,
         worker_id=worker_id,
         sts_region=sts_region,
+        collector_account_id=collector_acct,
         poll_interval_seconds=_parse_int("POSTURE_POLL_INTERVAL_SECONDS", 20, minimum=5, maximum=300),
         heartbeat_seconds=_parse_int("POSTURE_HEARTBEAT_SECONDS", 20, minimum=5, maximum=60),
         http_timeout_seconds=_parse_int("POSTURE_HTTP_TIMEOUT_SECONDS", 30, minimum=5, maximum=60),
-        log_level=os.getenv("POSTURE_LOG_LEVEL", "INFO").strip().upper() or "INFO",
+        log_level=log_level,
     )
+
+    if collector_acct and not contracts.AWS_ACCOUNT_ID_RE.match(collector_acct):
+        raise SystemExit("POSTURE_AWS_COLLECTOR_ACCOUNT_ID must be a 12-digit AWS account ID (fail closed).")
 
     if require:
         if not cfg.core_url or not cfg.api_key:
@@ -82,14 +93,27 @@ def load_config(require: bool = True) -> PostureWorkerConfig:
                 "POSTURE_CORE_URL and POSTURE_WORKER_API_KEY (or POSTURE_WORKER_API_KEY_FILE) "
                 "are required (fail closed)."
             )
-        parts = urlsplit(cfg.core_url)
+        if contracts.contains_control_chars(cfg.core_url):
+            raise SystemExit("POSTURE_CORE_URL must not contain control characters (fail closed).")
+        try:
+            parts = urlsplit(cfg.core_url)
+            _ = parts.port
+        except ValueError as exc:
+            raise SystemExit("POSTURE_CORE_URL is malformed (fail closed).") from exc
         local = parts.hostname in ("localhost", "127.0.0.1", "::1")
         if parts.scheme != "https" and not (parts.scheme == "http" and local):
             raise SystemExit("POSTURE_CORE_URL must use https (http is accepted for localhost only).")
         if parts.username is not None or parts.password is not None or not parts.hostname:
             raise SystemExit("POSTURE_CORE_URL must not contain embedded credentials.")
-        if not cfg.worker_id or cfg.worker_id == "core-recovery" or cfg.worker_id.startswith("local:"):
-            raise SystemExit("POSTURE_WORKER_ID is missing or uses a reserved prefix (fail closed).")
+        if parts.query or parts.fragment:
+            raise SystemExit("POSTURE_CORE_URL must not include query or fragment components.")
+        if (
+            not cfg.worker_id
+            or contracts.contains_control_chars(cfg.worker_id)
+            or cfg.worker_id == "core-recovery"
+            or cfg.worker_id.startswith("local:")
+        ):
+            raise SystemExit("POSTURE_WORKER_ID is missing, invalid, or uses a reserved prefix (fail closed).")
         if cfg.sts_region not in contracts.AWS_ALLOWED_REGIONS:
             raise SystemExit(f"POSTURE_AWS_STS_REGION '{cfg.sts_region}' is not an allowed AWS region (fail closed).")
         if cfg.private_keys_spec:

@@ -1,6 +1,9 @@
 """Comprehensive tests for the isolated Internal Posture worker and AWS / Microsoft 365 collectors."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 import json
+import logging
+import threading
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 import uuid
@@ -190,7 +193,8 @@ def _healthy_aws_services(account_id: str = "123456789012") -> Dict[str, Any]:
                       "StorageEncrypted": True, "BackupRetentionPeriod": 14}]
                     if region == "af-south-1" else []
                 )
-            }
+            },
+            "describe_db_clusters": lambda **kw: {"DBClusters": []},
         }),
         "ec2": lambda region: _FakeServiceClient({
             "describe_security_groups": lambda **kw: {
@@ -294,7 +298,8 @@ def test_aws_all_11_checks_fail_conditions_and_masks_email_pii():
                 ]
                 if region == "af-south-1" else []
             )
-        }
+        },
+        "describe_db_clusters": lambda **kw: {"DBClusters": []},
     })
     services["ec2"] = lambda region: _FakeServiceClient({
         "describe_security_groups": lambda **kw: {
@@ -332,11 +337,11 @@ def test_aws_all_11_checks_fail_conditions_and_masks_email_pii():
     by_key = _check_map(payload)
     assert all(c.status == "fail" for c in payload.checks), [(c.check_key, c.status) for c in payload.checks]
 
-    # Email PII must never appear in serialized output; hashed pseudonym appears instead.
+    # All IAM console usernames (email OR plain name) must be hashed unconditionally (zero PII).
     serialized = payload.model_dump_json()
     assert "alice.cfo@bank.example.com" not in serialized
-    assert "redacted-email-" in serialized
-    assert "ops-no-mfa" in serialized
+    assert "ops-no-mfa" not in serialized
+    assert "iam-user-" in serialized
     # Control character in bucket name was stripped cleanly.
     assert "public-bucketbad" in serialized
     assert by_key["aws.rds.not_publicly_accessible"].resources_failing == 1
@@ -383,7 +388,10 @@ def test_aws_empty_resources_return_not_applicable():
         },
     })
     services["s3"] = _FakeServiceClient({"list_buckets": lambda: {"Buckets": []}})
-    services["rds"] = lambda region: _FakeServiceClient({"describe_db_instances": lambda **kw: {"DBInstances": []}})
+    services["rds"] = lambda region: _FakeServiceClient({
+        "describe_db_instances": lambda **kw: {"DBInstances": []},
+        "describe_db_clusters": lambda **kw: {"DBClusters": []},
+    })
     services["ec2"] = lambda region: _FakeServiceClient({"describe_security_groups": lambda **kw: {"SecurityGroups": []}})
 
     payload = aws_collector.collect_aws(_aws_job(), session_factory=FakeAwsSessionFactory(FakeAwsClients(services)), sleep_fn=lambda _: None)
@@ -412,7 +420,8 @@ def test_aws_access_denied_throttled_and_caps_return_not_evaluated(monkeypatch):
     # Force S3 bucket cap truncation with all checked buckets passing -> must be not_evaluated, never false pass!
     monkeypatch.setattr(aws_collector, "MAX_BUCKETS", 1)
     services["rds"] = lambda region: _FakeServiceClient({
-        "describe_db_instances": lambda **kw: (_ for _ in ()).throw(FakeAwsError("AccessDenied"))
+        "describe_db_instances": lambda **kw: (_ for _ in ()).throw(FakeAwsError("AccessDenied")),
+        "describe_db_clusters": lambda **kw: (_ for _ in ()).throw(FakeAwsError("AccessDenied")),
     })
     services["ec2"] = lambda region: _FakeServiceClient({
         "describe_security_groups": lambda **kw: (_ for _ in ()).throw(FakeAwsError("UnauthorizedOperation"))
@@ -546,34 +555,49 @@ def _healthy_m365_routes(
                 "state": "enabled",
                 "conditions": {
                     "users": {"includeUsers": ["All"]},
+                    "applications": {"includeApplications": ["All"]},
                     "clientAppTypes": ["exchangeActiveSync", "other"],
                 },
                 "grantControls": {"builtInControls": ["block"]},
             },
         ]
+    recent_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     return {
         "/v1.0/organization": lambda r: httpx.Response(200, json={"value": [{"id": tenant_id}]}),
         "/v1.0/reports/authenticationMethods/userRegistrationDetails": lambda r: httpx.Response(
             200,
             json={
-                "value": [
-                    {
-                        "id": "u1",
-                        "userPrincipalName": "ada.lovelace@bank.example.com",
-                        "userDisplayName": "Ada Lovelace",
-                        "isAdmin": True,
-                        "isMfaRegistered": True,
-                        "userType": "member",
-                    },
-                    {
-                        "id": "u2",
-                        "userPrincipalName": "chidi.okafor@bank.example.com",
-                        "userDisplayName": "Chidi Okafor",
-                        "isAdmin": False,
-                        "isMfaRegistered": True,
-                        "userType": "member",
-                    },
-                ]
+                "value": (
+                    [
+                        {
+                            "id": "u1",
+                            "userPrincipalName": "ada.lovelace@bank.example.com",
+                            "userDisplayName": "Ada Lovelace",
+                            "isAdmin": True,
+                            "isMfaRegistered": True,
+                            "userType": "member",
+                        }
+                    ]
+                    if "isAdmin" in str(r.url.query)
+                    else [
+                        {
+                            "id": "u1",
+                            "userPrincipalName": "ada.lovelace@bank.example.com",
+                            "userDisplayName": "Ada Lovelace",
+                            "isAdmin": True,
+                            "isMfaRegistered": True,
+                            "userType": "member",
+                        },
+                        {
+                            "id": "u2",
+                            "userPrincipalName": "chidi.okafor@bank.example.com",
+                            "userDisplayName": "Chidi Okafor",
+                            "isAdmin": False,
+                            "isMfaRegistered": True,
+                            "userType": "member",
+                        },
+                    ]
+                )
             },
         ),
         "/v1.0/policies/identitySecurityDefaultsEnforcementPolicy": lambda r: httpx.Response(
@@ -584,13 +608,22 @@ def _healthy_m365_routes(
             200,
             json={"value": [{"id": _GA_ROLE_ID, "roleTemplateId": m365_collector.GLOBAL_ADMIN_TEMPLATE_ID}]},
         ),
-        f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members": lambda r: httpx.Response(
-            200, json={"value": [{"id": "ga1", "accountEnabled": True}, {"id": "ga2", "accountEnabled": True}, {"id": "ga3", "accountEnabled": True}]}
+        f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers": lambda r: httpx.Response(
+            200,
+            json={
+                "value": [
+                    {"@odata.type": "#microsoft.graph.user", "id": "ga1", "accountEnabled": True},
+                    {"@odata.type": "#microsoft.graph.user", "id": "ga2", "accountEnabled": True},
+                    {"@odata.type": "#microsoft.graph.user", "id": "ga3", "accountEnabled": True},
+                ]
+            },
         ),
         "/v1.0/policies/authorizationPolicy": lambda r: httpx.Response(
             200, json={"allowInvitesFrom": "adminsAndGuestInviters"}
         ),
-        "/v1.0/auditLogs/directoryAudits": lambda r: httpx.Response(200, json={"value": [{"id": "evt-1"}]}),
+        "/v1.0/auditLogs/directoryAudits": lambda r: httpx.Response(
+            200, json={"value": [{"id": "evt-1", "activityDateTime": recent_iso}]}
+        ),
         "/v1.0/auditLogs/signIns": lambda r: httpx.Response(200, json={"value": [{"id": "si-1"}]}),
     }
 
@@ -669,8 +702,8 @@ def test_m365_all_7_checks_fail_conditions():
             ]
         },
     )
-    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members"] = lambda r: httpx.Response(
-        200, json={"value": [{"id": f"ga{i}", "accountEnabled": True} for i in range(6)]}
+    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers"] = lambda r: httpx.Response(
+        200, json={"value": [{"@odata.type": "#microsoft.graph.user", "id": f"ga{i}", "accountEnabled": True} for i in range(6)]}
     )
     routes["/v1.0/policies/authorizationPolicy"] = lambda r: httpx.Response(200, json={"allowInvitesFrom": "everyone"})
     routes["/v1.0/auditLogs/directoryAudits"] = lambda r: httpx.Response(200, json={"value": []})
@@ -682,8 +715,8 @@ def test_m365_all_7_checks_fail_conditions():
     assert by_key["m365.identity.global_admin_count"].reason_code == "too_many_global_admins"
 
     # Also test < 2 Global Admins (single break-glass failure)
-    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members"] = lambda r: httpx.Response(
-        200, json={"value": [{"id": "ga1", "accountEnabled": True}]}
+    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers"] = lambda r: httpx.Response(
+        200, json={"value": [{"@odata.type": "#microsoft.graph.user", "id": "ga1", "accountEnabled": True}]}
     )
     payload2 = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
     assert _check_map(payload2)["m365.identity.global_admin_count"].reason_code == "too_few_global_admins"
@@ -697,7 +730,7 @@ def test_m365_403_and_pagination_cap_return_not_evaluated(monkeypatch):
         "/v1.0/policies/identitySecurityDefaultsEnforcementPolicy",
         "/v1.0/identity/conditionalAccess/policies",
         "/v1.0/directoryRoles",
-        f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members",
+        f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers",
         "/v1.0/policies/authorizationPolicy",
         "/v1.0/auditLogs/directoryAudits",
         "/v1.0/auditLogs/signIns",
@@ -719,9 +752,8 @@ def test_m365_403_and_pagination_cap_return_not_evaluated(monkeypatch):
     )
     payload2 = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes2)))
     by_key = _check_map(payload2)
-    assert by_key["m365.identity.admin_mfa_enforced"].status == "not_evaluated"
-    assert by_key["m365.identity.admin_mfa_enforced"].reason_code == "pagination_cap_reached"
     assert by_key["m365.identity.user_mfa_coverage"].status == "not_evaluated"
+    assert by_key["m365.identity.user_mfa_coverage"].reason_code == "pagination_cap_reached"
 
 
 @pytest.mark.parametrize(
@@ -1128,3 +1160,421 @@ def test_end_to_end_worker_against_fastapi_posture_endpoints(monkeypatch):
         "verified_account_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
         "check_count": 7,
     }]
+
+
+# ── Adversarial Security Review Regression Tests (H-1..H-3, M-1..M-7, L-1..L-4) ──
+def test_h1_conditional_access_rejects_narrow_and_bypass_policies():
+    """H-1: Narrow, OR-bypass, weak authenticationStrength, single-role, and empty-app CA policies must fail."""
+    pub, priv = crypto.generate_keypair("k1")
+    bypass_policies = [
+        # High-risk sign-in MFA only
+        {
+            "id": "ca-high-risk",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"]},
+                "applications": {"includeApplications": ["All"]},
+                "signInRiskLevels": ["high"],
+            },
+            "grantControls": {"operator": "OR", "builtInControls": ["mfa"]},
+        },
+        # Trusted locations excluded
+        {
+            "id": "ca-exclude-trusted",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"]},
+                "applications": {"includeApplications": ["All"]},
+                "locations": {"includeLocations": ["All"], "excludeLocations": ["AllTrusted"]},
+            },
+            "grantControls": {"operator": "OR", "builtInControls": ["mfa"]},
+        },
+        # Single-platform policy
+        {
+            "id": "ca-ios-only",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"]},
+                "applications": {"includeApplications": ["All"]},
+                "platforms": {"includePlatforms": ["iOS"]},
+            },
+            "grantControls": {"operator": "OR", "builtInControls": ["mfa"]},
+        },
+        # OR grant control with approvedApplication bypass
+        {
+            "id": "ca-or-bypass",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"]},
+                "applications": {"includeApplications": ["All"]},
+            },
+            "grantControls": {"operator": "OR", "builtInControls": ["mfa", "approvedApplication"]},
+        },
+        # Weak single-factor authenticationStrength
+        {
+            "id": "ca-weak-strength",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"]},
+                "applications": {"includeApplications": ["All"]},
+            },
+            "grantControls": {"operator": "OR", "authenticationStrength": {"requirementsSatisfied": "none"}},
+        },
+        # Minor role only (not All users)
+        {
+            "id": "ca-minor-role",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": [], "includeRoles": ["644ef478-e28f-4e28-b9dc-3fdde9aa0b1f"]},
+                "applications": {"includeApplications": ["All"]},
+            },
+            "grantControls": {"operator": "OR", "builtInControls": ["mfa"]},
+        },
+        # Excludes Global Administrator role
+        {
+            "id": "ca-excludes-ga",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"], "excludeRoles": [m365_collector.GLOBAL_ADMIN_TEMPLATE_ID]},
+                "applications": {"includeApplications": ["All"]},
+            },
+            "grantControls": {"operator": "OR", "builtInControls": ["mfa"]},
+        },
+        # Legacy block targeting empty includeApplications (userActions) -> must NOT pass!
+        {
+            "id": "ca-legacy-empty-apps",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"]},
+                "applications": {"includeApplications": [], "includeUserActions": ["urn:user:registersecurityinfo"]},
+                "clientAppTypes": ["exchangeActiveSync", "other"],
+            },
+            "grantControls": {"operator": "OR", "builtInControls": ["block"]},
+        },
+        # Legacy block narrowed by deviceFilter
+        {
+            "id": "ca-legacy-device-filter",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"]},
+                "applications": {"includeApplications": ["All"]},
+                "clientAppTypes": ["exchangeActiveSync", "other"],
+                "devices": {"deviceFilter": {"mode": "include", "rule": "device.isCompliant -eq False"}},
+            },
+            "grantControls": {"operator": "OR", "builtInControls": ["block"]},
+        },
+    ]
+
+    routes = _healthy_m365_routes(security_defaults=False)
+    routes["/v1.0/identity/conditionalAccess/policies"] = lambda r: httpx.Response(200, json={"value": bypass_policies})
+    payload = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
+    by_key = _check_map(payload)
+    assert by_key["m365.identity.security_defaults_or_ca"].status == "fail"
+    assert by_key["m365.identity.legacy_auth_blocked"].status == "fail"
+
+    # Legitimate AND-combined MFA + MFA authenticationStrength must pass.
+    valid_policies = [
+        {
+            "id": "ca-strength-mfa",
+            "state": "enabled",
+            "conditions": {
+                "users": {"includeUsers": ["All"]},
+                "applications": {"includeApplications": ["All"]},
+            },
+            "grantControls": {
+                "operator": "AND",
+                "builtInControls": ["compliantDevice"],
+                "authenticationStrength": {"requirementsSatisfied": "mfa"},
+            },
+        }
+    ]
+    routes["/v1.0/identity/conditionalAccess/policies"] = lambda r: httpx.Response(200, json={"value": valid_policies})
+    payload2 = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
+    assert _check_map(payload2)["m365.identity.security_defaults_or_ca"].status == "pass"
+
+
+def test_h2_configure_logging_clamps_third_party_debug_loggers():
+    """H-2: POSTURE_LOG_LEVEL=DEBUG must never enable botocore/httpx wire credential dumps."""
+    cli.configure_logging("DEBUG")
+    assert logging.getLogger("cyphward.posture").level == logging.DEBUG
+    for third_party in ("botocore", "boto3", "s3transfer", "urllib3", "httpx", "httpcore"):
+        assert logging.getLogger(third_party).level == logging.WARNING
+
+
+def test_h3_aws_cooperative_cancellation_stops_querying_on_lease_loss():
+    """H-3: Lease loss cancels an AWS thread cooperatively via cancel_event without hammering remaining buckets."""
+    bucket_calls: List[str] = []
+    services = _healthy_aws_services()
+    entered_bucket_loop = threading.Event()
+
+    def _list_buckets():
+        return {"Buckets": [{"Name": f"b-{i}"} for i in range(20)]}
+
+    def _get_pab(Bucket):
+        bucket_calls.append(Bucket)
+        entered_bucket_loop.set()
+        import time
+        time.sleep(0.05)
+        return {"PublicAccessBlockConfiguration": {
+            "BlockPublicAcls": True, "IgnorePublicAcls": True,
+            "BlockPublicPolicy": True, "RestrictPublicBuckets": True,
+        }}
+
+    services["s3"] = _FakeServiceClient({
+        "list_buckets": _list_buckets,
+        "get_public_access_block": _get_pab,
+        "get_bucket_policy_status": lambda Bucket: {"PolicyStatus": {"IsPublic": False}},
+        "get_bucket_encryption": lambda Bucket: {
+            "ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}]}
+        },
+    })
+
+    _, priv = crypto.generate_keypair("k1")
+    cfg = PostureWorkerConfig(
+        core_url="https://core.cyphward.test",
+        api_key="wk",
+        private_keys_spec=priv,
+        worker_id="posture-worker-1",
+        heartbeat_seconds=0.05,  # type: ignore[arg-type]
+    )
+
+    def core_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/heartbeat"):
+            return httpx.Response(409)
+        return httpx.Response(200, json={"ok": True})
+
+    async def _run():
+        client = CoreClient(cfg, transport=httpx.MockTransport(core_handler))
+        try:
+            return await run_job(
+                client,
+                _aws_job(),
+                cfg,
+                aws_session_factory=FakeAwsSessionFactory(FakeAwsClients(services)),
+                sleep_fn=lambda _: None,
+            )
+        finally:
+            await client.aclose()
+
+    assert asyncio.run(_run()) == "lost"
+    # Stopped well before iterating through all 20 buckets.
+    assert len(bucket_calls) < 10
+
+
+def test_m1_global_admin_transitive_groups_dedup_and_truncation(monkeypatch):
+    """M-1: Expands role-assignable groups, excludes group objects, dedups, and returns not_evaluated on <=5 truncation."""
+    pub, priv = crypto.generate_keypair("k1")
+    routes = _healthy_m365_routes()
+    # 1 group container + 6 expanded user members (with 1 duplicate id) = 6 active admins -> fail
+    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers"] = lambda r: httpx.Response(
+        200,
+        json={
+            "value": [
+                {"@odata.type": "#microsoft.graph.group", "id": "grp-1"},
+                {"@odata.type": "#microsoft.graph.user", "id": "u1", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.user", "id": "u1", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.user", "id": "u2", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.user", "id": "u3", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.user", "id": "u4", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.user", "id": "u5", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.user", "id": "u6", "accountEnabled": True},
+            ]
+        },
+    )
+    payload = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
+    ga = _check_map(payload)["m365.identity.global_admin_count"]
+    assert ga.status == "fail" and ga.reason_code == "too_many_global_admins"
+    assert ga.evidence["active_global_admins"] == 6
+
+    # Truncated with only 3 active admins seen -> MUST be not_evaluated (not false fail or false pass)
+    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers"] = lambda r: httpx.Response(
+        200,
+        json={
+            "value": [
+                {"@odata.type": "#microsoft.graph.user", "id": "u1", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.user", "id": "u2", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.user", "id": "u3", "accountEnabled": True},
+            ],
+            "@odata.nextLink": f"https://graph.microsoft.com/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers?$skiptoken=p2",
+        },
+    )
+    payload2 = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
+    ga2 = _check_map(payload2)["m365.identity.global_admin_count"]
+    assert ga2.status == "not_evaluated" and ga2.reason_code == "pagination_cap_reached"
+
+
+def test_m2_aurora_db_clusters_checked_even_with_zero_instances():
+    """M-2: Aurora Serverless / 0-instance clusters are evaluated for encryption and >=7 day backups."""
+    services = _healthy_aws_services()
+    services["rds"] = lambda region: _FakeServiceClient({
+        "describe_db_instances": lambda **kw: {"DBInstances": []},
+        "describe_db_clusters": lambda **kw: {
+            "DBClusters": (
+                [{"DBClusterIdentifier": "aurora-serverless-1", "StorageEncrypted": False, "BackupRetentionPeriod": 1}]
+                if region == "af-south-1" else []
+            )
+        },
+    })
+    payload = aws_collector.collect_aws(_aws_job(), session_factory=FakeAwsSessionFactory(FakeAwsClients(services)), sleep_fn=lambda _: None)
+    by_key = _check_map(payload)
+    assert by_key["aws.rds.not_publicly_accessible"].status == "not_applicable"
+    assert by_key["aws.rds.encrypted_and_backed_up"].status == "fail"
+    assert "af-south-1/cluster:aurora-serverless-1" in by_key["aws.rds.encrypted_and_backed_up"].evidence["failing_resources"]
+
+
+def test_m3_ec2_sg_negative_ports_inverted_range_and_non_canonical_ipv6():
+    """M-3: FromPort=-1, inverted ranges, and non-canonical IPv6 /0 CIDRs must fail."""
+    services = _healthy_aws_services()
+    services["ec2"] = lambda region: _FakeServiceClient({
+        "describe_security_groups": lambda **kw: {
+            "SecurityGroups": [
+                {"GroupId": f"sg-{region}-neg", "IpPermissions": [{"IpProtocol": "tcp", "FromPort": -1, "ToPort": -1, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]},
+                {"GroupId": f"sg-{region}-inv", "IpPermissions": [{"IpProtocol": "tcp", "FromPort": 8000, "ToPort": 100, "IpRanges": [{"CidrIp": "0.0.0.0/0"}]}]},
+                {"GroupId": f"sg-{region}-v6", "IpPermissions": [{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "Ipv6Ranges": [{"CidrIpv6": "::0/0"}]}]},
+            ]
+        }
+    })
+    payload = aws_collector.collect_aws(_aws_job(regions=["af-south-1"]), session_factory=FakeAwsSessionFactory(FakeAwsClients(services)), sleep_fn=lambda _: None)
+    sg = _check_map(payload)["aws.ec2.sg_no_open_admin_ports"]
+    assert sg.status == "fail" and sg.resources_failing == 3
+
+
+def test_m5_next_link_encoded_traversal_cross_endpoint_pivot_and_valid_skiptoken():
+    """M-5: Reject %2e%2e, cross-endpoint pivot, malformed port, and fragments; allow %2F inside $skiptoken query."""
+    for bad in (
+        "https://graph.microsoft.com/v1.0/%2e%2e/beta/users",
+        "https://graph.microsoft.com/v1.0/users",
+        "https://graph.microsoft.com:abc/v1.0/reports/authenticationMethods/userRegistrationDetails",
+        "https://graph.microsoft.com/v1.0/reports/authenticationMethods/userRegistrationDetails#frag",
+    ):
+        with pytest.raises(m365_collector._GraphHttpError):
+            m365_collector._validate_next_link(
+                bad,
+                expected_path="/v1.0/reports/authenticationMethods/userRegistrationDetails",
+            )
+
+    # Legitimate Graph $skiptoken with percent-encoded base64 slash/dot in query string MUST pass!
+    valid = "https://graph.microsoft.com/v1.0/reports/authenticationMethods/userRegistrationDetails?$skiptoken=abc%2Fdef%2E123"
+    assert m365_collector._validate_next_link(
+        valid,
+        expected_path="/v1.0/reports/authenticationMethods/userRegistrationDetails",
+    ) == valid
+
+
+def test_m6_unconfigured_or_unknown_kid_worker_is_transient_not_permanent():
+    """M-6: AWS-only worker or key-rotation skew must fail transiently so another worker can run the job."""
+    pub1, _ = crypto.generate_keypair("k1")
+    _, priv2 = crypto.generate_keypair("k2")
+    job = _m365_job(pub1)
+
+    with pytest.raises(CollectorError) as exc1:
+        asyncio.run(m365_collector.collect_m365(job, private_keys_spec="", transport=_m365_transport({})))
+    assert exc1.value.error_code == "worker_unseal_not_configured"
+    assert exc1.value.permanent is False
+
+    with pytest.raises(CollectorError) as exc2:
+        asyncio.run(m365_collector.collect_m365(job, private_keys_spec=priv2, transport=_m365_transport({})))
+    assert exc2.value.error_code == "unknown_seal_kid"
+    assert exc2.value.permanent is False
+
+
+def test_m7_sts_us_east_1_caller_identity_s3_continuation_and_bucket_region():
+    """M-7: GetCallerIdentity uses us-east-1; S3 paginates ContinuationToken and routes by BucketRegion."""
+    sts_regions: List[str] = []
+    s3_regions: List[str] = []
+    services = _healthy_aws_services()
+    services["sts"] = lambda region: (
+        sts_regions.append(region) or _FakeServiceClient({"get_caller_identity": lambda: {"Account": "123456789012"}})
+    )
+
+    def _s3_for_region(region: str):
+        s3_regions.append(region)
+        return _FakeServiceClient({
+            "list_buckets": lambda **kw: (
+                {"Buckets": [{"Name": "b-cape", "BucketRegion": "af-south-1"}], "ContinuationToken": "tok-2"}
+                if not kw.get("ContinuationToken")
+                else {"Buckets": [{"Name": "b-dublin", "BucketRegion": "eu-west-1"}]}
+            ),
+            "get_public_access_block": lambda Bucket: {
+                "PublicAccessBlockConfiguration": {
+                    "BlockPublicAcls": True, "IgnorePublicAcls": True,
+                    "BlockPublicPolicy": True, "RestrictPublicBuckets": True,
+                }
+            },
+            "get_bucket_policy_status": lambda Bucket: {"PolicyStatus": {"IsPublic": False}},
+            "get_bucket_encryption": lambda Bucket: {
+                "ServerSideEncryptionConfiguration": {"Rules": [{"ApplyServerSideEncryptionByDefault": {"SSEAlgorithm": "aws:kms"}}]}
+            },
+        })
+
+    services["s3"] = _s3_for_region
+    payload = aws_collector.collect_aws(_aws_job(regions=["af-south-1"]), session_factory=FakeAwsSessionFactory(FakeAwsClients(services)), sleep_fn=lambda _: None)
+    assert sts_regions == ["us-east-1"]
+    assert "af-south-1" in s3_regions and "eu-west-1" in s3_regions
+    assert _check_map(payload)["aws.s3.buckets_no_public_access"].resources_evaluated == 2
+
+
+def test_l1_l2_l3_l4_malformed_inputs_stale_audit_retry_after_and_self_assumption(monkeypatch):
+    """L-1..L-4: Malformed CSV, stale audits, 1-char error summary, 429 Retry-After, worker self-assumption, URL query reject."""
+    # L-1: 1-char summary falls back so min_length=2 always holds
+    assert sanitize_error_summary("x") == "Collection failed."
+    # L-1: non-string region in job config rejected by validate_job cleanly
+    bad_job = _aws_job()
+    bad_job.config["regions"] = [123]
+    with pytest.raises(InvalidJob):
+        validate_job(bad_job)
+    # L-4: worker-side self-assumption rejection
+    with pytest.raises(InvalidJob):
+        validate_job(_aws_job(account_id="123456789012"), collector_account_id="123456789012")
+    with pytest.raises(CollectorError) as exc_self:
+        aws_collector.collect_aws(
+            _aws_job(account_id="123456789012"),
+            session_factory=FakeAwsSessionFactory(FakeAwsClients(_healthy_aws_services())),
+            collector_account_id="123456789012",
+        )
+    assert exc_self.value.error_code == "self_assumption_forbidden" and exc_self.value.permanent is True
+
+    # L-1: malformed IAM credential report CSV returns not_evaluated (never not_applicable)
+    services = _healthy_aws_services()
+    services["iam"] = _FakeServiceClient({
+        "get_account_summary": lambda: {"SummaryMap": {"AccountMFAEnabled": 1, "AccountAccessKeysPresent": 0}},
+        "generate_credential_report": lambda: {"State": "COMPLETE"},
+        "get_credential_report": lambda: {"Content": b"wrong_col1,wrong_col2\n1,2\n"},
+        "get_account_password_policy": lambda: {"PasswordPolicy": {
+            "MinimumPasswordLength": 14, "RequireUppercaseCharacters": True,
+            "RequireLowercaseCharacters": True, "RequireNumbers": True, "PasswordReusePrevention": 6,
+        }},
+    })
+    payload_csv = aws_collector.collect_aws(_aws_job(), session_factory=FakeAwsSessionFactory(FakeAwsClients(services)), sleep_fn=lambda _: None)
+    assert _check_map(payload_csv)["aws.iam.console_users_mfa"].status == "not_evaluated"
+    assert _check_map(payload_csv)["aws.iam.console_users_mfa"].reason_code == "malformed_credential_report"
+
+    # L-3: stale audit log (>30 days) fails with stale_audit_events
+    pub, priv = crypto.generate_keypair("k1")
+    old_iso = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat().replace("+00:00", "Z")
+    routes = _healthy_m365_routes()
+    routes["/v1.0/auditLogs/directoryAudits"] = lambda r: httpx.Response(200, json={"value": [{"id": "old", "activityDateTime": old_iso}]})
+    payload_old = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
+    assert _check_map(payload_old)["m365.audit.signin_logs_accessible"].status == "fail"
+    assert _check_map(payload_old)["m365.audit.signin_logs_accessible"].reason_code == "stale_audit_events"
+
+    # L-2: CoreClient parses 429 Retry-After
+    cfg = PostureWorkerConfig(core_url="https://core.cyphward.test", api_key="k", private_keys_spec=priv, worker_id="w1")
+
+    async def _check_429():
+        client = CoreClient(cfg, transport=httpx.MockTransport(lambda r: httpx.Response(429, headers={"Retry-After": "3"})))
+        try:
+            await client.claim()
+        finally:
+            await client.aclose()
+
+    with pytest.raises(CoreError) as exc_429:
+        asyncio.run(_check_429())
+    assert exc_429.value.retry_after == 3.0
+
+    # L-4: config rejects query/fragment in POSTURE_CORE_URL
+    monkeypatch.setenv("POSTURE_CORE_URL", "https://api.cyphward.example?foo=bar")
+    monkeypatch.setenv("POSTURE_WORKER_API_KEY", "k")
+    monkeypatch.setenv("POSTURE_SEAL_PRIVATE_KEYS", priv)
+    with pytest.raises(SystemExit):
+        load_config(require=True)

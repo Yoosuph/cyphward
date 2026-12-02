@@ -3,7 +3,7 @@
 Security & privacy invariants:
 - Hardcoded Microsoft identity and Graph origins only (`login.microsoftonline.com`
   and `graph.microsoft.com`), with `follow_redirects=False` and strict `@odata.nextLink`
-  origin + path validation (zero SSRF).
+  origin + decoded-path + endpoint-prefix pinning (zero SSRF or cross-endpoint pivot).
 - Unseals `job.secret_ciphertext` strictly in worker memory using
   `POSTURE_SEAL_PRIVATE_KEYS` bound to `(org_id, connection_id, 'microsoft_365')`
   AEAD AAD; never logs secrets or OAuth access tokens.
@@ -15,10 +15,10 @@ Security & privacy invariants:
 - Bounded pagination: if `MAX_GRAPH_PAGES` or `MAX_GRAPH_ITEMS` is reached
   without observing a failure, returns `not_evaluated` (`pagination_cap_reached`).
 """
+from datetime import datetime, timedelta, timezone
 import json
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
 import httpx
@@ -36,6 +36,7 @@ MAX_GRAPH_PAGES = 20
 MAX_GRAPH_ITEMS = 2000
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024  # 4 MiB per Graph response ceiling
 MAX_TOKEN_RESPONSE_BYTES = 64 * 1024  # 64 KiB ceiling for Entra OAuth token responses
+AUDIT_RECENCY_DAYS = 30
 
 
 class _GraphHttpError(Exception):
@@ -45,6 +46,13 @@ class _GraphHttpError(Exception):
         super().__init__(f"HTTP {status_code} ({code})")
 
 
+def _safe_str(value: Any, max_len: int = 80) -> str:
+    raw = str(value or "").strip()
+    cleaned = "".join(ch for ch in raw if not contracts.contains_control_chars(ch))
+    cleaned = cleaned.replace("cw-seal-v1:", "redacted:").replace("-----BEGIN", "redacted")
+    return cleaned[:max_len]
+
+
 def _strict_uuid(value: Any, label: str) -> str:
     try:
         return str(UUID(str(value or "").strip()))
@@ -52,27 +60,41 @@ def _strict_uuid(value: Any, label: str) -> str:
         raise CollectorError("invalid_config", f"Invalid {label} in Microsoft 365 configuration.", permanent=True) from exc
 
 
-def _validate_next_link(url: str) -> str:
-    if not isinstance(url, str) or not url or contracts.contains_control_chars(url) or "\\" in url:
+def _validate_next_link(url: str, *, expected_path: Optional[str] = None) -> str:
+    if not isinstance(url, str) or not url or contracts.contains_control_chars(url):
         raise _GraphHttpError(0, "invalid_next_link")
-    parts = urlsplit(url)
-    path_segments = parts.path.split("/")
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as exc:
+        raise _GraphHttpError(0, "invalid_next_link") from exc
+    path_lower = parts.path.lower()
+    if "\\" in parts.path or any(tok in path_lower for tok in ("%2e", "%2f", "%5c")):
+        raise _GraphHttpError(0, "invalid_next_link")
+    decoded_path = unquote(parts.path)
+    raw_segments = parts.path.split("/")
+    decoded_segments = decoded_path.split("/")
     if (
         parts.scheme != "https"
         or (parts.hostname or "").lower() != GRAPH_HOST
-        or parts.port not in (None, 443)
+        or port not in (None, 443)
         or parts.username is not None
         or parts.password is not None
+        or parts.fragment
+        or "\\" in decoded_path
         or not parts.path.startswith("/v1.0/")
-        or any(seg in ("..", ".") for seg in path_segments)
+        or any(seg in ("..", ".") for seg in raw_segments)
+        or any(seg in ("..", ".") for seg in decoded_segments)
     ):
+        raise _GraphHttpError(0, "invalid_next_link")
+    if expected_path is not None and parts.path != expected_path:
         raise _GraphHttpError(0, "invalid_next_link")
     return url
 
 
 def _safe_error_code(text: str) -> str:
-    cleaned = "".join(ch for ch in (text or "") if not contracts.contains_control_chars(ch)).strip()
-    return cleaned[:64] or "graph_error"
+    cleaned = _safe_str(text, 64)
+    return cleaned or "graph_error"
 
 
 def _graph_error_code_from_bytes(raw: bytes, status_code: int) -> str:
@@ -148,11 +170,11 @@ def _not_evaluated(
         else:
             reason = "graph_api_error"
             msg = f"Microsoft Graph call failed (HTTP {exc.status_code}); check was not evaluated."
-        ev = {"status_code": exc.status_code, "error_code": exc.code[:64]}
+        ev = {"status_code": exc.status_code, "error_code": _safe_error_code(exc.code)}
     else:
         reason = "graph_api_error"
         msg = f"Microsoft Graph request failed ({type(exc).__name__}); check was not evaluated."
-        ev = {"error_code": type(exc).__name__[:64]}
+        ev = {"error_code": _safe_error_code(type(exc).__name__)}
     return _make_check(
         check_key, title=title, status="not_evaluated", reason_code=reason, summary=msg,
         resources_evaluated=0, resources_failing=0, evidence=ev, remediation_hint=remediation_hint,
@@ -213,8 +235,14 @@ async def _fetch_oauth_token(
     return token
 
 
-async def _graph_get_json(http: httpx.AsyncClient, url: str, access_token: str) -> Dict[str, Any]:
-    _validate_next_link(url)
+async def _graph_get_json(
+    http: httpx.AsyncClient,
+    url: str,
+    access_token: str,
+    *,
+    expected_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    _validate_next_link(url, expected_path=expected_path)
     try:
         async with http.stream(
             "GET",
@@ -250,11 +278,12 @@ async def _graph_get_paginated(
     max_pages: int = MAX_GRAPH_PAGES,
     max_items: int = MAX_GRAPH_ITEMS,
 ) -> Tuple[List[Dict[str, Any]], bool]:
-    """Fetch bounded pages from Microsoft Graph v1.0; returns `(items, truncated)`."""
+    """Fetch bounded pages from Microsoft Graph v1.0, pinning nextLink to the same collection path."""
     url = f"{GRAPH_BASE_URL}{path}"
+    expected_path = f"/v1.0{path.split('?', 1)[0]}"
     items: List[Dict[str, Any]] = []
     for _ in range(max_pages):
-        data = await _graph_get_json(http, url, access_token)
+        data = await _graph_get_json(http, url, access_token, expected_path=expected_path)
         batch = data.get("value")
         if not isinstance(batch, list):
             raise _GraphHttpError(502, "missing_value_list")
@@ -266,8 +295,105 @@ async def _graph_get_paginated(
         next_link = data.get("@odata.nextLink")
         if not next_link:
             return items, False
-        url = _validate_next_link(str(next_link))
+        url = _validate_next_link(str(next_link), expected_path=expected_path)
     return items, True
+
+
+# ── Conditional Access broadness helpers ───────────────────────────────────
+def _lower_set(values: Any) -> set[str]:
+    if not isinstance(values, list):
+        return set()
+    return {str(v).strip().lower() for v in values if v is not None and str(v).strip()}
+
+
+def _ca_has_narrowing_conditions(cond: Dict[str, Any]) -> bool:
+    """True when a Conditional Access policy is restricted to narrow risk, location, platform, or device subsets."""
+    if not isinstance(cond, dict):
+        return True
+    if _lower_set(cond.get("signInRiskLevels")) or _lower_set(cond.get("userRiskLevels")):
+        return True
+    devices = cond.get("devices")
+    if isinstance(devices, dict) and devices.get("deviceFilter"):
+        return True
+    platforms = cond.get("platforms")
+    if isinstance(platforms, dict):
+        inc_p = _lower_set(platforms.get("includePlatforms"))
+        exc_p = _lower_set(platforms.get("excludePlatforms"))
+        if (inc_p and "all" not in inc_p) or bool(exc_p):
+            return True
+    locations = cond.get("locations")
+    if isinstance(locations, dict):
+        inc_l = _lower_set(locations.get("includeLocations"))
+        exc_l = _lower_set(locations.get("excludeLocations"))
+        if (inc_l and "all" not in inc_l) or bool(exc_l & {"all", "alltrusted"}):
+            return True
+    return False
+
+
+def _ca_targets_all_users_and_apps(cond: Dict[str, Any]) -> bool:
+    users = cond.get("users") if isinstance(cond.get("users"), dict) else {}
+    apps = cond.get("applications") if isinstance(cond.get("applications"), dict) else {}
+    include_users = _lower_set(users.get("includeUsers"))
+    exclude_users = _lower_set(users.get("excludeUsers"))
+    exclude_roles = _lower_set(users.get("excludeRoles"))
+    include_apps = _lower_set(apps.get("includeApplications"))
+    exclude_apps = _lower_set(apps.get("excludeApplications"))
+
+    if "all" not in include_users or "all" in exclude_users:
+        return False
+    if GLOBAL_ADMIN_TEMPLATE_ID in exclude_roles:
+        return False
+    if "all" not in include_apps or bool(exclude_apps & {"all", "office365"}):
+        return False
+    return True
+
+
+def _ca_policy_enforces_mfa(policy: Dict[str, Any]) -> bool:
+    if str(policy.get("state") or "").strip().lower() != "enabled":
+        return False
+    cond = policy.get("conditions")
+    grant = policy.get("grantControls")
+    if not isinstance(cond, dict) or not isinstance(grant, dict):
+        return False
+    if not _ca_targets_all_users_and_apps(cond) or _ca_has_narrowing_conditions(cond):
+        return False
+
+    client_apps = _lower_set(cond.get("clientAppTypes"))
+    if client_apps and "all" not in client_apps and not {"browser", "mobileappsanddesktopclients"}.issubset(client_apps):
+        return False
+
+    built_in = _lower_set(grant.get("builtInControls"))
+    auth_strength = grant.get("authenticationStrength")
+    strength_is_mfa = (
+        isinstance(auth_strength, dict)
+        and str(auth_strength.get("requirementsSatisfied") or "").strip().lower() == "mfa"
+    )
+    has_mfa = ("mfa" in built_in) or strength_is_mfa
+    if not has_mfa:
+        return False
+
+    operator = str(grant.get("operator") or "OR").strip().upper()
+    if operator == "AND":
+        return True
+    # Under OR, any alternative control (termsOfUse, customAuthenticationFactors, approvedApplication, etc.)
+    # allows satisfying the policy without MFA.
+    non_mfa_alternatives = bool(built_in - {"mfa"}) or bool(grant.get("termsOfUse")) or bool(grant.get("customAuthenticationFactors"))
+    return not non_mfa_alternatives
+
+
+def _ca_policy_blocks_legacy_auth(policy: Dict[str, Any]) -> bool:
+    if str(policy.get("state") or "").strip().lower() != "enabled":
+        return False
+    cond = policy.get("conditions")
+    grant = policy.get("grantControls")
+    if not isinstance(cond, dict) or not isinstance(grant, dict):
+        return False
+    if not _ca_targets_all_users_and_apps(cond) or _ca_has_narrowing_conditions(cond):
+        return False
+
+    built_in = _lower_set(grant.get("builtInControls"))
+    client_apps = _lower_set(cond.get("clientAppTypes"))
+    return "block" in built_in and {"exchangeactivesync", "other"}.issubset(client_apps)
 
 
 # ── Individual Microsoft 365 check evaluators ──────────────────────────────
@@ -281,105 +407,122 @@ async def _check_mfa_registration(
     usr_title = "Microsoft 365 workforce MFA registration coverage"
     usr_hint = "Require MFA registration for all active member accounts via Security Defaults or Conditional Access."
 
+    # 1. Targeted admin query so large tenants (>2,000 users) still evaluate all admins accurately.
+    try:
+        admin_rows, adm_truncated = await _graph_get_paginated(
+            http,
+            "/reports/authenticationMethods/userRegistrationDetails?$filter=isAdmin eq true&$select=isAdmin,isMfaRegistered",
+            access_token,
+            max_pages=5,
+            max_items=500,
+        )
+    except Exception as exc:
+        c_adm = _not_evaluated(adm_key, title=adm_title, exc=exc, remediation_hint=adm_hint, observed_at=now)
+    else:
+        admins_total = 0
+        admins_no_mfa = 0
+        for r in admin_rows:
+            if not bool(r.get("isAdmin", True)):
+                continue
+            admins_total += 1
+            if not bool(r.get("isMfaRegistered")):
+                admins_no_mfa += 1
+        if admins_no_mfa > 0:
+            c_adm = _make_check(
+                adm_key, title=adm_title, status="fail", reason_code="admins_missing_mfa",
+                summary=f"{admins_no_mfa} of {admins_total} Microsoft 365 administrator(s) do not have MFA registered.",
+                resources_evaluated=admins_total, resources_failing=admins_no_mfa,
+                evidence={"admins_total": admins_total, "admins_with_mfa": admins_total - admins_no_mfa,
+                          "admins_without_mfa": admins_no_mfa, "truncated": adm_truncated},
+                remediation_hint=adm_hint, observed_at=now,
+            )
+        elif adm_truncated:
+            c_adm = _make_check(
+                adm_key, title=adm_title, status="not_evaluated", reason_code="pagination_cap_reached",
+                summary="Administrator MFA registration report exceeded the pagination cap; admin MFA coverage could not be fully verified.",
+                resources_evaluated=admins_total, resources_failing=0,
+                evidence={"admins_evaluated": admins_total, "truncated": True},
+                remediation_hint=adm_hint, observed_at=now,
+            )
+        elif admins_total == 0:
+            c_adm = _make_check(
+                adm_key, title=adm_title, status="not_evaluated", reason_code="no_admins_reported",
+                summary="No administrator accounts appeared in the authentication methods registration report.",
+                resources_evaluated=0, resources_failing=0, evidence={"admins_total": 0},
+                remediation_hint=adm_hint, observed_at=now,
+            )
+        else:
+            c_adm = _make_check(
+                adm_key, title=adm_title, status="pass", reason_code="all_admins_mfa_registered",
+                summary=f"All {admins_total} Microsoft 365 administrator(s) have MFA registered.",
+                resources_evaluated=admins_total, resources_failing=0,
+                evidence={"admins_total": admins_total, "admins_with_mfa": admins_total, "admins_without_mfa": 0},
+                remediation_hint=adm_hint, observed_at=now,
+            )
+
+    # 2. Workforce member MFA coverage query.
     try:
         rows, truncated = await _graph_get_paginated(
             http,
-            "/reports/authenticationMethods/userRegistrationDetails?$select=isAdmin,isMfaRegistered,userType",
+            "/reports/authenticationMethods/userRegistrationDetails?$top=999&$select=isMfaRegistered,userType",
             access_token,
         )
     except Exception as exc:
-        return [
-            _not_evaluated(adm_key, title=adm_title, exc=exc, remediation_hint=adm_hint, observed_at=now),
-            _not_evaluated(usr_key, title=usr_title, exc=exc, remediation_hint=usr_hint, observed_at=now),
-        ]
-
-    admins_total = 0
-    admins_no_mfa = 0
-    members_total = 0
-    members_no_mfa = 0
-
-    for r in rows:
-        is_admin = bool(r.get("isAdmin"))
-        is_mfa = bool(r.get("isMfaRegistered"))
-        utype = str(r.get("userType") or "").strip().lower()
-        if is_admin:
-            admins_total += 1
-            if not is_mfa:
-                admins_no_mfa += 1
-        if utype == "member":
-            members_total += 1
-            if not is_mfa:
-                members_no_mfa += 1
-
-    # Admin MFA check
-    if admins_no_mfa > 0:
-        c_adm = _make_check(
-            adm_key, title=adm_title, status="fail", reason_code="admins_missing_mfa",
-            summary=f"{admins_no_mfa} of {admins_total} Microsoft 365 administrator(s) do not have MFA registered.",
-            resources_evaluated=admins_total, resources_failing=admins_no_mfa,
-            evidence={"admins_total": admins_total, "admins_with_mfa": admins_total - admins_no_mfa,
-                      "admins_without_mfa": admins_no_mfa, "truncated": truncated},
-            remediation_hint=adm_hint, observed_at=now,
-        )
-    elif truncated:
-        c_adm = _make_check(
-            adm_key, title=adm_title, status="not_evaluated", reason_code="pagination_cap_reached",
-            summary="User authentication registration report exceeded the pagination cap; admin MFA coverage could not be fully verified.",
-            resources_evaluated=admins_total, resources_failing=0,
-            evidence={"admins_evaluated": admins_total, "truncated": True},
-            remediation_hint=adm_hint, observed_at=now,
-        )
-    elif admins_total == 0:
-        c_adm = _make_check(
-            adm_key, title=adm_title, status="not_evaluated", reason_code="no_admins_reported",
-            summary="No administrator accounts appeared in the authentication methods registration report.",
-            resources_evaluated=0, resources_failing=0, evidence={"admins_total": 0},
-            remediation_hint=adm_hint, observed_at=now,
-        )
+        c_usr = _not_evaluated(usr_key, title=usr_title, exc=exc, remediation_hint=usr_hint, observed_at=now)
     else:
-        c_adm = _make_check(
-            adm_key, title=adm_title, status="pass", reason_code="all_admins_mfa_registered",
-            summary=f"All {admins_total} Microsoft 365 administrator(s) have MFA registered.",
-            resources_evaluated=admins_total, resources_failing=0,
-            evidence={"admins_total": admins_total, "admins_with_mfa": admins_total, "admins_without_mfa": 0},
-            remediation_hint=adm_hint, observed_at=now,
-        )
+        members_total = 0
+        members_no_mfa = 0
+        any_user_type = False
+        for r in rows:
+            utype = str(r.get("userType") or "").strip().lower()
+            if utype:
+                any_user_type = True
+            if utype == "member":
+                members_total += 1
+                if not bool(r.get("isMfaRegistered")):
+                    members_no_mfa += 1
 
-    # Member MFA coverage check
-    if members_no_mfa > 0:
-        pct = round(((members_total - members_no_mfa) / members_total) * 100, 1)
-        c_usr = _make_check(
-            usr_key, title=usr_title, status="fail", reason_code="users_missing_mfa",
-            summary=f"{members_no_mfa} of {members_total} member account(s) lack MFA registration ({pct}% coverage).",
-            resources_evaluated=members_total, resources_failing=members_no_mfa,
-            evidence={"members_total": members_total, "members_with_mfa": members_total - members_no_mfa,
-                      "members_without_mfa": members_no_mfa, "coverage_percent": pct, "truncated": truncated},
-            remediation_hint=usr_hint, observed_at=now,
-        )
-    elif truncated:
-        c_usr = _make_check(
-            usr_key, title=usr_title, status="not_evaluated", reason_code="pagination_cap_reached",
-            summary="User authentication registration report exceeded the pagination cap; full workforce MFA coverage could not be verified.",
-            resources_evaluated=members_total, resources_failing=0,
-            evidence={"members_evaluated": members_total, "truncated": True},
-            remediation_hint=usr_hint, observed_at=now,
-        )
-    elif members_total == 0:
-        c_usr = _make_check(
-            usr_key, title=usr_title, status="not_applicable", reason_code="no_member_users",
-            summary="No member accounts were reported in this Entra tenant.",
-            resources_evaluated=0, resources_failing=0, evidence={"members_total": 0},
-            remediation_hint=usr_hint, observed_at=now,
-        )
-    else:
-        c_usr = _make_check(
-            usr_key, title=usr_title, status="pass", reason_code="all_members_mfa_registered",
-            summary=f"All {members_total} Microsoft 365 member account(s) have MFA registered (100% coverage).",
-            resources_evaluated=members_total, resources_failing=0,
-            evidence={"members_total": members_total, "members_with_mfa": members_total,
-                      "members_without_mfa": 0, "coverage_percent": 100.0},
-            remediation_hint=usr_hint, observed_at=now,
-        )
+        if members_no_mfa > 0:
+            pct = round(((members_total - members_no_mfa) / members_total) * 100, 1)
+            c_usr = _make_check(
+                usr_key, title=usr_title, status="fail", reason_code="users_missing_mfa",
+                summary=f"{members_no_mfa} of {members_total} member account(s) lack MFA registration ({pct}% coverage).",
+                resources_evaluated=members_total, resources_failing=members_no_mfa,
+                evidence={"members_total": members_total, "members_with_mfa": members_total - members_no_mfa,
+                          "members_without_mfa": members_no_mfa, "coverage_percent": pct, "truncated": truncated},
+                remediation_hint=usr_hint, observed_at=now,
+            )
+        elif truncated:
+            c_usr = _make_check(
+                usr_key, title=usr_title, status="not_evaluated", reason_code="pagination_cap_reached",
+                summary="User authentication registration report exceeded the pagination cap; full workforce MFA coverage could not be verified.",
+                resources_evaluated=members_total, resources_failing=0,
+                evidence={"members_evaluated": members_total, "truncated": True},
+                remediation_hint=usr_hint, observed_at=now,
+            )
+        elif members_total == 0 and rows and not any_user_type:
+            c_usr = _make_check(
+                usr_key, title=usr_title, status="not_evaluated", reason_code="missing_user_type",
+                summary="Authentication methods registration report did not include userType attributes.",
+                resources_evaluated=0, resources_failing=0, evidence={"rows_seen": len(rows)},
+                remediation_hint=usr_hint, observed_at=now,
+            )
+        elif members_total == 0:
+            c_usr = _make_check(
+                usr_key, title=usr_title, status="not_applicable", reason_code="no_member_users",
+                summary="No member accounts were reported in this Entra tenant.",
+                resources_evaluated=0, resources_failing=0, evidence={"members_total": 0},
+                remediation_hint=usr_hint, observed_at=now,
+            )
+        else:
+            c_usr = _make_check(
+                usr_key, title=usr_title, status="pass", reason_code="all_members_mfa_registered",
+                summary=f"All {members_total} Microsoft 365 member account(s) have MFA registered (100% coverage).",
+                resources_evaluated=members_total, resources_failing=0,
+                evidence={"members_total": members_total, "members_with_mfa": members_total,
+                          "members_without_mfa": 0, "coverage_percent": 100.0},
+                remediation_hint=usr_hint, observed_at=now,
+            )
 
     return [c_adm, c_usr]
 
@@ -389,10 +532,10 @@ async def _check_security_defaults_and_ca(
 ) -> List[contracts.CheckResultInput]:
     sd_key = "m365.identity.security_defaults_or_ca"
     sd_title = "Entra Security Defaults or Conditional Access MFA policy enabled"
-    sd_hint = "Enable Microsoft Entra Security Defaults or enforce at least one Conditional Access policy requiring MFA."
+    sd_hint = "Enable Microsoft Entra Security Defaults or enforce a tenant-wide Conditional Access policy requiring MFA for all users and cloud apps."
     leg_key = "m365.identity.legacy_auth_blocked"
     leg_title = "Legacy authentication protocols blocked in Entra ID"
-    leg_hint = "Enable Security Defaults or create an enabled Conditional Access policy blocking legacy authentication (Exchange ActiveSync and Other clients)."
+    leg_hint = "Enable Security Defaults or create an enabled Conditional Access policy blocking legacy authentication (Exchange ActiveSync and Other clients) for all users and cloud apps."
 
     sd_enabled: Optional[bool] = None
     sd_err: Optional[Exception] = None
@@ -418,57 +561,25 @@ async def _check_security_defaults_and_ca(
             ),
         ]
 
-    # Security Defaults is off (or unreadable); inspect Conditional Access policies.
     try:
         ca_policies, ca_truncated = await _graph_get_paginated(
             http, "/identity/conditionalAccess/policies", access_token, max_pages=5, max_items=200
         )
     except Exception as exc:
-        # If Security Defaults was explicitly False and CA is unreadable (e.g. license/permission),
-        # report not_evaluated rather than false pass or false fail.
         err = exc if sd_err is None else sd_err
         return [
             _not_evaluated(sd_key, title=sd_title, exc=err, remediation_hint=sd_hint, observed_at=now),
             _not_evaluated(leg_key, title=leg_title, exc=err, remediation_hint=leg_hint, observed_at=now),
         ]
 
-    enabled_ca = [p for p in ca_policies if str(p.get("state") or "").lower() == "enabled"]
-    mfa_policies = 0
-    legacy_block_policies = 0
-
-    for p in enabled_ca:
-        grant = p.get("grantControls") or {}
-        built_in = {str(c).lower() for c in (grant.get("builtInControls") or [])}
-        cond = p.get("conditions") or {}
-        users = cond.get("users") or {}
-        apps = cond.get("applications") or {}
-        include_users = {str(u).lower() for u in (users.get("includeUsers") or [])}
-        exclude_users = {str(u).lower() for u in (users.get("excludeUsers") or [])}
-        include_roles = list(users.get("includeRoles") or [])
-        include_apps = {str(a).lower() for a in (apps.get("includeApplications") or [])}
-        exclude_apps = {str(a).lower() for a in (apps.get("excludeApplications") or [])}
-        client_apps = {str(a).lower() for a in (cond.get("clientAppTypes") or [])}
-
-        if "all" in exclude_users or "all" in exclude_apps:
-            continue
-        if (
-            ("mfa" in built_in or bool(grant.get("authenticationStrength")))
-            and ("all" in include_users or bool(include_roles))
-            and "all" in include_apps
-        ):
-            mfa_policies += 1
-        if (
-            "block" in built_in
-            and {"exchangeactivesync", "other"}.issubset(client_apps)
-            and "all" in include_users
-            and (not include_apps or "all" in include_apps)
-        ):
-            legacy_block_policies += 1
+    enabled_ca = [p for p in ca_policies if str(p.get("state") or "").strip().lower() == "enabled"]
+    mfa_policies = sum(1 for p in enabled_ca if _ca_policy_enforces_mfa(p))
+    legacy_block_policies = sum(1 for p in enabled_ca if _ca_policy_blocks_legacy_auth(p))
 
     if mfa_policies > 0:
         c_sd = _make_check(
             sd_key, title=sd_title, status="pass", reason_code="conditional_access_mfa_enabled",
-            summary=f"{mfa_policies} enabled Conditional Access policy(ies) enforce MFA.",
+            summary=f"{mfa_policies} enabled tenant-wide Conditional Access policy(ies) enforce MFA.",
             resources_evaluated=max(1, len(enabled_ca)), resources_failing=0,
             evidence={"security_defaults_enabled": bool(sd_enabled), "enabled_ca_policies": len(enabled_ca),
                       "mfa_ca_policies": mfa_policies},
@@ -485,7 +596,7 @@ async def _check_security_defaults_and_ca(
     else:
         c_sd = _make_check(
             sd_key, title=sd_title, status="fail", reason_code="no_mfa_enforcement_policy",
-            summary="Security Defaults is disabled and no enabled Conditional Access policy enforcing MFA was found.",
+            summary="Security Defaults is disabled and no broad enabled Conditional Access policy enforcing MFA for all users and cloud apps was found.",
             resources_evaluated=max(1, len(enabled_ca)), resources_failing=1,
             evidence={"security_defaults_enabled": False, "enabled_ca_policies": len(enabled_ca), "mfa_ca_policies": 0},
             remediation_hint=sd_hint, observed_at=now,
@@ -494,7 +605,7 @@ async def _check_security_defaults_and_ca(
     if legacy_block_policies > 0:
         c_leg = _make_check(
             leg_key, title=leg_title, status="pass", reason_code="conditional_access_blocks_legacy_auth",
-            summary=f"{legacy_block_policies} enabled Conditional Access policy(ies) block legacy authentication.",
+            summary=f"{legacy_block_policies} enabled tenant-wide Conditional Access policy(ies) block legacy authentication.",
             resources_evaluated=max(1, len(enabled_ca)), resources_failing=0,
             evidence={"security_defaults_enabled": bool(sd_enabled), "legacy_block_policies": legacy_block_policies},
             remediation_hint=leg_hint, observed_at=now,
@@ -510,7 +621,7 @@ async def _check_security_defaults_and_ca(
     else:
         c_leg = _make_check(
             leg_key, title=leg_title, status="fail", reason_code="legacy_auth_not_blocked",
-            summary="Security Defaults is off and no enabled Conditional Access policy blocks Exchange ActiveSync and Other legacy clients for All users.",
+            summary="Security Defaults is off and no broad enabled Conditional Access policy blocks Exchange ActiveSync and Other legacy clients for all users and cloud apps.",
             resources_evaluated=max(1, len(enabled_ca)), resources_failing=1,
             evidence={"security_defaults_enabled": False, "legacy_block_policies": 0},
             remediation_hint=leg_hint, observed_at=now,
@@ -536,19 +647,42 @@ async def _check_global_admin_count(
                 resources_evaluated=0, resources_failing=0, evidence={}, remediation_hint=hint, observed_at=now,
             )
         role_id = _strict_uuid(ga_role["id"], "directory_role_id")
+        # Use /transitiveMembers without subtype-only $select so Graph v1.0 expands role-assignable
+        # security groups and returns polymorphic user/servicePrincipal entries cleanly.
         members, truncated = await _graph_get_paginated(
-            http, f"/directoryRoles/{role_id}/members?$select=id,accountEnabled", access_token, max_pages=3, max_items=100
+            http, f"/directoryRoles/{role_id}/transitiveMembers", access_token, max_pages=3, max_items=100
         )
     except Exception as exc:
         return _not_evaluated(key, title=title, exc=exc, remediation_hint=hint, observed_at=now)
 
-    active_count = sum(1 for m in members if m.get("accountEnabled", True) is not False)
-    if truncated or active_count > 5:
+    seen_ids = set()
+    active_count = 0
+    for idx, m in enumerate(members):
+        odata_type = str(m.get("@odata.type") or "").strip().lower()
+        # Exclude group container objects because transitiveMembers already expands their members.
+        if odata_type == "#microsoft.graph.group":
+            continue
+        mid = str(m.get("id") or f"idx-{idx}")
+        if mid in seen_ids:
+            continue
+        seen_ids.add(mid)
+        if m.get("accountEnabled", True) is not False:
+            active_count += 1
+
+    if active_count > 5:
         return _make_check(
             key, title=title, status="fail", reason_code="too_many_global_admins",
             summary=f"{active_count}{'+' if truncated else ''} active Global Administrator(s) found (recommended maximum is 5).",
-            resources_evaluated=max(1, active_count), resources_failing=max(1, active_count - 5),
+            resources_evaluated=active_count, resources_failing=active_count - 5,
             evidence={"active_global_admins": active_count, "truncated": truncated},
+            remediation_hint=hint, observed_at=now,
+        )
+    if truncated:
+        return _make_check(
+            key, title=title, status="not_evaluated", reason_code="pagination_cap_reached",
+            summary="Global Administrator membership exceeded the pagination cap; total active Global Administrators could not be verified.",
+            resources_evaluated=active_count, resources_failing=0,
+            evidence={"active_global_admins_seen": active_count, "truncated": True},
             remediation_hint=hint, observed_at=now,
         )
     if active_count < 2:
@@ -580,7 +714,7 @@ async def _check_guest_invite_restricted(
     except Exception as exc:
         return _not_evaluated(key, title=title, exc=exc, remediation_hint=hint, observed_at=now)
 
-    setting = str(pol.get("allowInvitesFrom") or "").strip()
+    setting = _safe_str(pol.get("allowInvitesFrom"), 64)
     if not setting:
         return _make_check(
             key, title=title, status="not_evaluated", reason_code="missing_setting",
@@ -592,44 +726,94 @@ async def _check_guest_invite_restricted(
         key, title=title,
         status="pass" if ok else "fail",
         reason_code="guest_invites_restricted" if ok else "guest_invites_too_broad",
-        summary=f"Guest invitations are restricted ({setting})."
-        if ok else f"Guest invitations are set to '{setting}', allowing non-admins to invite external guests.",
+        summary=f"Guest invitation policy is restricted ({setting})."
+        if ok else f"Guest invitations are overly permissive (allowInvitesFrom={setting}).",
         resources_evaluated=1, resources_failing=0 if ok else 1,
-        evidence={"allow_invites_from": setting[:64]},
-        remediation_hint=hint, observed_at=now,
+        evidence={"allow_invites_from": setting}, remediation_hint=hint, observed_at=now,
     )
+
+
+def _parse_graph_iso(value: Any) -> Optional[datetime]:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 async def _check_audit_logs_accessible(
     http: httpx.AsyncClient, access_token: str, now: datetime
 ) -> contracts.CheckResultInput:
     key = "m365.audit.signin_logs_accessible"
-    title = "Microsoft Entra directory audit logging is active"
-    hint = "Ensure Entra ID audit logging is active and grant AuditLog.Read.All (and Entra ID P1/P2 for sign-in logs) to the read-only App Registration."
+    title = "Microsoft Entra directory and sign-in audit logs are active"
+    hint = "Confirm Entra audit logging is active and grant AuditLog.Read.All (with Entra ID P1/P2 for sign-in logs) to the read-only App Registration."
 
     try:
-        data = await _graph_get_json(http, f"{GRAPH_BASE_URL}/auditLogs/directoryAudits?$top=1&$select=id,activityDateTime", access_token)
+        dir_audits = await _graph_get_json(
+            http, f"{GRAPH_BASE_URL}/auditLogs/directoryAudits?$top=1&$select=id,activityDateTime", access_token
+        )
     except Exception as exc:
         return _not_evaluated(key, title=title, exc=exc, remediation_hint=hint, observed_at=now)
 
-    events = data.get("value") if isinstance(data.get("value"), list) else []
+    raw_events = dir_audits.get("value")
+    if not isinstance(raw_events, list):
+        return _make_check(
+            key, title=title, status="not_evaluated", reason_code="malformed_audit_response",
+            summary="Microsoft Graph directoryAudits response did not return a valid list of events.",
+            resources_evaluated=0, resources_failing=0, evidence={}, remediation_hint=hint, observed_at=now,
+        )
+    events = [e for e in raw_events if isinstance(e, dict)]
+
+    # Sign-in logs require Entra ID P1/P2; record accessibility without failing Entra Free tenants.
     signin_accessible = False
+    signin_status_code: Optional[int] = None
     try:
-        si = await _graph_get_json(http, f"{GRAPH_BASE_URL}/auditLogs/signIns?$top=1&$select=id,createdDateTime", access_token)
-        signin_accessible = isinstance(si.get("value"), list)
+        signins = await _graph_get_json(
+            http, f"{GRAPH_BASE_URL}/auditLogs/signIns?$top=1&$select=id,createdDateTime", access_token
+        )
+        si_val = signins.get("value")
+        signin_accessible = isinstance(si_val, list) and len(si_val) > 0
+        signin_status_code = 200
+    except _GraphHttpError as exc:
+        signin_status_code = exc.status_code
     except Exception:
-        signin_accessible = False
+        signin_status_code = 0
 
     if events:
-        latest_ts = str((events[0] or {}).get("activityDateTime") or "")[:40]
+        latest_raw = events[0].get("activityDateTime")
+        latest_dt = _parse_graph_iso(latest_raw)
+        latest_safe = _safe_str(latest_raw, 40) if latest_raw else None
+        ev: Dict[str, Any] = {
+            "directory_audits_active": True,
+            "signin_logs_accessible": signin_accessible,
+            "signin_logs_status": signin_status_code,
+        }
+        if latest_safe:
+            ev["latest_directory_audit_at"] = latest_safe
+
+        if latest_dt is not None and latest_dt < (now - timedelta(days=AUDIT_RECENCY_DAYS)):
+            return _make_check(
+                key, title=title, status="fail", reason_code="stale_audit_events",
+                summary=f"Most recent Entra directory audit event is older than {AUDIT_RECENCY_DAYS} days.",
+                resources_evaluated=1, resources_failing=1,
+                evidence=ev, remediation_hint=hint, observed_at=now,
+            )
+
+        signin_note = (
+            " Sign-in logs are also active."
+            if signin_accessible
+            else " Sign-in logs were unavailable (may require Entra ID P1/P2 licensing)."
+        )
         return _make_check(
             key, title=title, status="pass", reason_code="audit_logs_active",
-            summary="Entra directory audit logs are active and returning recent events.",
+            summary=f"Entra directory audit logs are accessible and recording recent events.{signin_note}",
             resources_evaluated=1, resources_failing=0,
-            evidence={"directory_audits_active": True, "signin_logs_accessible": signin_accessible,
-                      "latest_event_at": latest_ts},
-            remediation_hint=hint, observed_at=now,
+            evidence=ev, remediation_hint=hint, observed_at=now,
         )
+
     return _make_check(
         key, title=title, status="fail", reason_code="no_audit_events",
         summary="Entra directory audit log query succeeded but returned zero recent events.",
@@ -662,7 +846,20 @@ async def collect_m365(
             provider="microsoft_365",
             private_keys_spec=private_keys_spec,
         )
-    except (crypto.PostureSealError, crypto.PostureCryptoNotConfigured) as exc:
+    except crypto.PostureCryptoNotConfigured as exc:
+        # Never permanently break a healthy M365 connection when claimed by an AWS-only or unconfigured worker.
+        raise CollectorError(
+            "worker_unseal_not_configured",
+            "Worker does not have unsealing keys configured for Microsoft 365; job will be retried.",
+            permanent=False,
+        ) from exc
+    except crypto.PostureSealError as exc:
+        if "Unknown sealing key id" in str(exc):
+            raise CollectorError(
+                "unknown_seal_kid",
+                "Worker does not yet have the sealing key ID for this secret; job will be retried.",
+                permanent=False,
+            ) from exc
         raise CollectorError(
             "secret_unseal_failed",
             "Could not unseal the stored Microsoft 365 client secret. Rotate the secret or verify worker unsealing keys.",
@@ -676,10 +873,8 @@ async def collect_m365(
             access_token = await _fetch_oauth_token(
                 http, tenant_id=tenant_id, client_id=client_id, client_secret=client_secret
             )
-            # Wipe secret reference immediately once OAuth token is obtained.
             client_secret = ""
 
-            # Verify tenant identity via /v1.0/organization before running any checks.
             try:
                 org_data = await _graph_get_json(http, f"{GRAPH_BASE_URL}/organization?$select=id", access_token)
             except _GraphHttpError as exc:
@@ -695,8 +890,9 @@ async def collect_m365(
                     permanent=False,
                 ) from exc
 
-            orgs = org_data.get("value") if isinstance(org_data.get("value"), list) else []
-            verified_tenant = str((orgs[0] or {}).get("id") or "").strip().lower() if orgs else ""
+            raw_orgs = org_data.get("value")
+            orgs = [o for o in raw_orgs if isinstance(o, dict)] if isinstance(raw_orgs, list) else []
+            verified_tenant = str(orgs[0].get("id") or "").strip().lower() if orgs else ""
             if verified_tenant != tenant_id.lower():
                 raise CollectorError(
                     "account_mismatch",

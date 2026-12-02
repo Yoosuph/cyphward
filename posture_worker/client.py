@@ -17,9 +17,26 @@ BASE = "/api/v1/posture-worker"
 class CoreError(Exception):
     """Core returned a transient/protocol error worth backing off for."""
 
+    def __init__(self, message: str, *, retry_after: Optional[float] = None):
+        self.retry_after = retry_after
+        super().__init__(message)
+
 
 class JobLost(Exception):
     """409: this worker no longer holds the active run lease."""
+
+
+def _parse_retry_after(resp: httpx.Response) -> Optional[float]:
+    raw = (resp.headers.get("retry-after") or "").strip()
+    if not raw:
+        return None
+    try:
+        secs = float(raw)
+    except ValueError:
+        return None
+    if secs <= 0:
+        return 1.0
+    return min(60.0, secs)
 
 
 class CoreClient:
@@ -67,6 +84,8 @@ class CoreClient:
     def _check(resp: httpx.Response, path: str) -> None:
         if resp.status_code == 409:
             raise JobLost(f"{path}: 409")
+        if resp.status_code == 429:
+            raise CoreError(f"{path}: HTTP 429", retry_after=_parse_retry_after(resp) or 1.0)
         if resp.status_code in (301, 302, 303, 307, 308):
             raise CoreError(f"{path}: unexpected redirect HTTP {resp.status_code}")
         if resp.status_code >= 400:

@@ -8,11 +8,10 @@ _CODE_RE = re.compile(r"^[a-z0-9_]{2,64}\Z")
 
 def sanitize_error_summary(text: str, fallback: str = "Collection failed.") -> str:
     cleaned = " ".join((text or "").split())
-    if not cleaned:
-        cleaned = fallback
     # Strip any Unicode Cc control characters so Core's RunFailurePayload never rejects it.
-    cleaned = "".join(ch for ch in cleaned if not contains_control_chars(ch))
-    cleaned = cleaned.strip() or fallback
+    cleaned = "".join(ch for ch in cleaned if not contains_control_chars(ch)).strip()
+    if len(cleaned) < 2:
+        cleaned = fallback
     return cleaned[:290]
 
 
