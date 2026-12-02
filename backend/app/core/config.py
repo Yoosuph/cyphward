@@ -117,6 +117,27 @@ BROWSER_LEASE_SECONDS = int(os.getenv("BROWSER_LEASE_SECONDS", "180"))
 BROWSER_MAX_ATTEMPTS = int(os.getenv("BROWSER_MAX_ATTEMPTS", "3"))
 BROWSER_JOB_COOLDOWN_HOURS = int(os.getenv("BROWSER_JOB_COOLDOWN_HOURS", "20"))
 
+# Internal Read-Only Posture engine (Phase 1: AWS AssumeRole + Microsoft 365 Graph).
+# OFF by default: with the flag off every /api/v1/posture endpoint returns 404 and
+# every /api/v1/posture-worker endpoint returns 503. The posture worker has its own
+# API key (distinct from both SCANNER_API_KEY and BROWSER_WORKER_API_KEY).
+INTERNAL_POSTURE_ENABLED = os.getenv("INTERNAL_POSTURE_ENABLED", "false").strip().lower() in ("true", "1", "yes")
+POSTURE_WORKER_API_KEY = os.getenv("POSTURE_WORKER_API_KEY", "").strip()
+_OTHER_WORKER_KEYS = {k.strip() for k in (SCANNER_API_KEY, BROWSER_WORKER_API_KEY) if (k or "").strip()}
+if POSTURE_WORKER_API_KEY and POSTURE_WORKER_API_KEY in _OTHER_WORKER_KEYS:
+    raise RuntimeError("POSTURE_WORKER_API_KEY must differ from SCANNER_API_KEY and BROWSER_WORKER_API_KEY.")
+POSTURE_WORKER_IDS = [w.strip() for w in os.getenv("POSTURE_WORKER_IDS", "").split(",") if w.strip()]
+POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN = os.getenv("POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN", "").strip()
+POSTURE_CYPHWARD_AWS_ACCOUNT_ID = os.getenv("POSTURE_CYPHWARD_AWS_ACCOUNT_ID", "").strip()
+POSTURE_SEAL_PUBLIC_KEY = os.getenv("POSTURE_SEAL_PUBLIC_KEY", "").strip()
+POSTURE_MAX_RUNNING_JOBS = max(1, int(os.getenv("POSTURE_MAX_RUNNING_JOBS", "2")))
+POSTURE_LEASE_SECONDS = max(30, int(os.getenv("POSTURE_LEASE_SECONDS", "240")))
+POSTURE_MAX_ATTEMPTS = max(1, min(5, int(os.getenv("POSTURE_MAX_ATTEMPTS", "3"))))
+POSTURE_CLAIM_MIN_INTERVAL_SECONDS = float(os.getenv("POSTURE_CLAIM_MIN_INTERVAL_SECONDS", "1"))
+POSTURE_MAX_CONNECTIONS_PER_ORG = max(1, int(os.getenv("POSTURE_MAX_CONNECTIONS_PER_ORG", "5")))
+POSTURE_TEST_COOLDOWN_SECONDS = max(0, int(os.getenv("POSTURE_TEST_COOLDOWN_SECONDS", "60")))
+POSTURE_COLLECT_COOLDOWN_SECONDS = max(0, int(os.getenv("POSTURE_COLLECT_COOLDOWN_SECONDS", "900")))
+
 # Brevo (Sendinblue) Transactional Mailing Service
 BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
 BREVO_SMTP_SERVER = os.getenv("BREVO_SMTP_SERVER", "smtp-relay.brevo.com")
