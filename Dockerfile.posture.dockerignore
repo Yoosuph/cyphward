@@ -1,0 +1,18 @@
+# Strict allowlist Docker context for Dockerfile.posture.
+# Prevents .git, .env, node_modules, frontend, scanner, shared, and Core API code
+# from ever entering the posture worker build context.
+*
+!posture_worker
+!posture_worker/**
+!backend
+backend/*
+!backend/app
+backend/app/*
+!backend/app/posture
+backend/app/posture/*
+!backend/app/posture/contracts.py
+!backend/app/posture/crypto.py
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.whl
