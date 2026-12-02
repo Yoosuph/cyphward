@@ -187,8 +187,7 @@ def _scoring(rows: List[Dict[str, Any]], assessment: Optional[Dict[str, Any]]) -
     }
 
 
-def _compliance(org_id: str, now: datetime, ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    ctx = ctx if ctx is not None else cstatus._context(org_id)
+def _build_compliance(org_id: str, now: datetime, ctx: Dict[str, Any]) -> Dict[str, Any]:
     views = [cstatus._requirement_view(req, ctx, now) for req in REGISTER["requirements"]]
     cstatus._attach_findings(org_id, views)
     requirements = []
@@ -261,6 +260,13 @@ def _compliance(org_id: str, now: datetime, ctx: Optional[Dict[str, Any]] = None
     }
 
 
+def _compliance(org_id: str, now: datetime) -> Dict[str, Any]:
+    return _build_compliance(org_id, now, cstatus._context(org_id))
+
+
+_DEFAULT_COMPLIANCE = _compliance
+
+
 def build(org: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     """Read the organisation's current state once and return the content to freeze."""
     now = now or datetime.now(timezone.utc)
@@ -273,8 +279,13 @@ def build(org: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]
         "SELECT COUNT(*) AS count FROM findings WHERE org_id = %s AND status = 'resolved' "
         "AND resolved_at > %s - make_interval(days => %s)", (org_id, now, RECENT_RESOLVED_DAYS)) or {"count": 0}
     assets = (execute_one("SELECT COUNT(*) AS count FROM assets WHERE org_id = %s", (org_id,)) or {}).get("count", 0)
-    ctx = cstatus._context(org_id)
-    internal_posture = posture_observation.frozen_snapshot_section(ctx.get("posture"))
+    if _compliance is _DEFAULT_COMPLIANCE:
+        ctx = cstatus._context(org_id)
+        compliance_data = _build_compliance(org_id, now, ctx)
+        internal_posture = posture_observation.frozen_snapshot_section(ctx.get("posture"))
+    else:
+        compliance_data = _compliance(org_id, now)
+        internal_posture = posture_observation.frozen_snapshot_section(posture_observation.load_context(org_id))
     observed = [s["observed_at"] for s in sections if s["observed_at"]]
     if internal_posture:
         observed += [c["observed_at"] for c in internal_posture.get("checks") or [] if c.get("observed_at")]
@@ -303,7 +314,7 @@ def build(org: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]
             "register_version": REGISTER["version"], "report_version": REPORT_VERSION,
             "tools": [{"domain": s["domain"], "scan_id": s["scan_id"], "tools": s["tools"]} for s in sections],
         },
-        "compliance": _compliance(org_id, now, ctx=ctx),
+        "compliance": compliance_data,
     }
     if internal_posture is not None:
         content["internal_posture"] = internal_posture
