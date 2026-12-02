@@ -331,7 +331,7 @@ function DangerZone({ org, onDone }: { org: Row; onDone: () => void }) {
   let body: ReactNode;
   if (!org.deleted) {
     const blocked = org.protected
-      ? 'This organization is protected (the demo or the InnovaTech workspace), so it cannot be deleted from the console.'
+      ? 'This organization is protected (the InnovaTech workspace), so it cannot be deleted from the console.'
       : org.paid_subscription_active
       ? 'It has an active paid subscription. The subscription must be cancelled first: the customer can cancel it from Settings, also while suspended.'
       : undefined;

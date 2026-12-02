@@ -6,7 +6,6 @@ import json
 import asyncio
 import uuid
 from uuid import uuid4
-from backend.app.api.demo_login import limit_demo_ai
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -21,10 +20,10 @@ from backend.app.core.auth import get_current_org
 from backend.app.ai.report_artifacts import ArtifactReference, build_report, wants_report
 from backend.app.ai.artifact_assistant import live_enabled, reply_live, LiveAIUnavailable
 
-# The demo account's stricter cap runs first; every account then has per-user,
-# per-organisation and upstream-attempt limits (backend/app/core/ai_limits.py).
+# Every account has per-user, per-organisation and upstream-attempt limits
+# (backend/app/core/ai_limits.py).
 router = APIRouter(prefix="/api/v1/ai", tags=["AI Security Layer"],
-                   dependencies=[Depends(limit_demo_ai), Depends(limit_ai)])
+                   dependencies=[Depends(limit_ai)])
 
 # Short, fixed values only: the stack name reaches model prompts and guide titles.
 TargetStack = Literal["nginx", "apache", "cloudflare", "aws", "none", "nodejs",

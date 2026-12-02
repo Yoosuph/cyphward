@@ -11,8 +11,6 @@ Three controls, all stored in the shared ``rate_limits`` table so every replica 
   the organisation bucket again. So a request costs max(1, upstream attempts).
 * At most ``AI_MAX_CONCURRENT_STREAMS`` open streaming responses per user, held as
   short-lived lease rows that expire on their own if a stream never finishes.
-
-The shared demo account's stricter cap (``limit_demo_ai``) still applies first.
 """
 from __future__ import annotations
 

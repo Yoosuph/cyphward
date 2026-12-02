@@ -21,7 +21,6 @@ from fastapi import HTTPException
 from backend.app.api import owner_actions
 from backend.app.core import org_guard, suspension
 from backend.app.core import owner as owner_mod
-from backend.app.core.demo_org import DEMO_ORG_ID
 from conftest import ALICE, BOB, ORG_A, ORG_B
 from test_suspension_gate import BANNED, _fill, gated_routes
 
@@ -158,10 +157,10 @@ def test_paid_subscription_rule():
 
 
 def test_protected_organisations_and_the_override(monkeypatch):
-    for key in (org_guard.OVERRIDE_ENV, org_guard.INNOVATECH_ENV, "DEMO_LOGIN_ORG_ID"):
+    for key in (org_guard.OVERRIDE_ENV, org_guard.INNOVATECH_ENV):
         monkeypatch.delenv(key, raising=False)
     plain = {"id": str(uuid4()), "name": "Acme Traders Ltd"}
-    assert org_guard.is_protected({"id": DEMO_ORG_ID, "name": "Fintech Org (SAMPLE DATA)"})
+    assert org_guard.is_protected({"id": org_guard.INNOVATECH_ORG_ID_BUILTIN, "name": "Renamed Org"})
     assert not org_guard.is_protected(plain)
     for name in ("INNOVATECH Nigeria Limited", "InnovaTech", "Innova-Tech Ltd", "innova tech"):
         assert org_guard.is_protected({"id": str(uuid4()), "name": name}), name
@@ -169,8 +168,6 @@ def test_protected_organisations_and_the_override(monkeypatch):
     assert org_guard.is_protected(plain)
     monkeypatch.setenv(org_guard.INNOVATECH_ENV, "not-a-uuid")
     assert not org_guard.is_protected(plain)
-    monkeypatch.setenv("DEMO_LOGIN_ORG_ID", plain["id"])
-    assert org_guard.is_protected(plain)
     assert org_guard.override_enabled() is False
     for value, on in (("true", True), ("TRUE", True), (" true ", True), ("1", False), ("yes", False), ("", False)):
         monkeypatch.setenv(org_guard.OVERRIDE_ENV, value)
@@ -179,11 +176,12 @@ def test_protected_organisations_and_the_override(monkeypatch):
 
 def test_the_guard_refuses_protected_without_the_override(monkeypatch):
     monkeypatch.delenv(org_guard.OVERRIDE_ENV, raising=False)
+    protected = {"id": org_guard.INNOVATECH_ORG_ID_BUILTIN, "name": "InnovaTech"}
     with pytest.raises(HTTPException) as refused:
-        owner_actions._guard_protected({"id": DEMO_ORG_ID, "name": "Demo"})
+        owner_actions._guard_protected(protected)
     assert refused.value.status_code == 409 and refused.value.detail == owner_actions.PROTECTED_REFUSED
     monkeypatch.setenv(org_guard.OVERRIDE_ENV, "true")
-    assert owner_actions._guard_protected({"id": DEMO_ORG_ID, "name": "Demo"}) is True
+    assert owner_actions._guard_protected(protected) is True
     assert owner_actions._guard_protected({"id": str(uuid4()), "name": "Acme"}) is False
 
 
@@ -224,7 +222,7 @@ def test_new_wording_has_no_claim_language_and_names_only_the_existing_contact()
 
 
 def test_the_innovatech_organisation_is_protected_by_its_literal_id_without_configuration(monkeypatch):
-    for key in (org_guard.OVERRIDE_ENV, org_guard.INNOVATECH_ENV, "DEMO_LOGIN_ORG_ID"):
+    for key in (org_guard.OVERRIDE_ENV, org_guard.INNOVATECH_ENV):
         monkeypatch.delenv(key, raising=False)
     innovatech = "5e3fe575-caea-4ea9-acab-353e72487d36"
     assert org_guard.INNOVATECH_ORG_ID_BUILTIN == innovatech

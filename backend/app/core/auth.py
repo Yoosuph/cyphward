@@ -27,8 +27,7 @@ from backend.app.core.database import execute_one
 ACCESS_TOKEN_TYPE = "access"
 
 # POST routes that only read: they interpret existing evidence and write no customer record (AI use is only
-# metered in rate_limits). The public demo allows them, and a suspended organisation keeps them
-# (test_suspension_gate.py).
+# metered in rate_limits). A suspended organisation keeps them (test_suspension_gate.py).
 READ_ONLY_POSTS = frozenset({"/api/v1/ai/explain", "/api/v1/ai/remediate", "/api/v1/ai/executive-summary",
                              "/api/v1/ai/chat", "/api/v1/ai/chat/stream"})
 
@@ -51,8 +50,6 @@ def issue_access_token(profile: Dict[str, Any], session_id: Optional[str] = None
     }
     if session_id:
         claims["sid"] = str(session_id)
-    if profile.get("session_demo_org_id"):
-        claims["demo_org_id"] = str(profile["session_demo_org_id"])
     return jwt.encode(claims, AUTH_JWT_SECRET, algorithm="HS256")
 
 
@@ -79,6 +76,10 @@ def _verify_token(token: str) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail=f"Invalid token ({exc})")
     if claims.get("purpose") is not None or claims.get("typ", ACCESS_TOKEN_TYPE) != ACCESS_TOKEN_TYPE:
         raise HTTPException(status_code=401, detail="Invalid token (not an access token)")
+    # Permanently refuse legacy tokens minted for the removed public demo flow
+    # so an unexpired demo JWT can never authenticate as a full account session.
+    if "demo_org_id" in claims:
+        raise HTTPException(status_code=401, detail="Invalid or expired token.")
     return claims
 
 
@@ -126,19 +127,6 @@ def get_current_user(
             expires_at = expires_at.replace(tzinfo=timezone.utc)
         if expires_at <= datetime.now(timezone.utc):
             raise HTTPException(status_code=401, detail="Session expired — sign in again.")
-    if "demo_org_id" in claims:
-        if not _is_uuid(claims["demo_org_id"]):
-            raise HTTPException(status_code=401, detail="Invalid public demo session.")
-        profile = {**profile, "session_demo_org_id": str(claims["demo_org_id"])}
-        from backend.app.core.demo_org import public_demo_session_valid
-        if not public_demo_session_valid(profile, profile["session_demo_org_id"]):
-            raise HTTPException(status_code=401, detail="The public demo session has ended.")
-        # These POSTs interpret existing evidence. All account/workspace mutations
-        # are refused, including routes that do not use organisation role gates.
-        if request and request.method not in {"GET", "HEAD", "OPTIONS"} and not (
-            request.method == "POST" and request.url.path in READ_ONLY_POSTS
-        ):
-            raise HTTPException(status_code=403, detail="The public demo is view-only. Create your own account to make changes.")
     return profile
 
 
@@ -182,15 +170,11 @@ def get_current_org(
             if _member_of_deleted(user["id"], target):
                 raise HTTPException(status_code=404, detail=DELETED_ORG_NOT_FOUND)
             raise HTTPException(status_code=403, detail="Not a member of the requested organization")
-        if user.get("session_demo_org_id"):
-            if str(org["id"]) != str(user["session_demo_org_id"]):
-                raise HTTPException(status_code=403, detail="The demo session is restricted to its workspace.")
-            org = {**org, "membership_role": "member", "demo_session": True}
         return org
 
     memberships = session_memberships(user)
     if not memberships:
-        if not user.get("session_demo_org_id") and _member_of_deleted(user["id"]):
+        if _member_of_deleted(user["id"]):
             raise HTTPException(status_code=404, detail=DELETED_ORG_NOT_FOUND)
         raise HTTPException(status_code=403, detail="No organization membership")
     if len(memberships) > 1:
@@ -224,12 +208,7 @@ def _member_of_deleted(user_id: Any, target: Optional[str] = None) -> bool:
 
 
 def session_memberships(user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    memberships = execute_query_memberships(user["id"])
-    scope = user.get("session_demo_org_id")
-    if scope:
-        return [{**org, "membership_role": "member", "demo_session": True}
-                for org in memberships if str(org["id"]) == str(scope)]
-    return memberships
+    return execute_query_memberships(user["id"])
 
 
 def execute_query_memberships(user_id: str) -> List[Dict[str, Any]]:

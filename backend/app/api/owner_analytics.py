@@ -1,8 +1,7 @@
 """Owner console analytics (phase 1): platform-wide counts, read-only.
 
 Aggregates only. No response carries a customer address (email, domain, hostname), a finding title or any other
-customer content, and no row-level identifier: just counts by day, status, plan or severity. The sample-data demo
-organization is left out of every count (core/demo_org.py), as on the overview.
+customer content, and no row-level identifier: just counts by day, status, plan or severity.
 
 * GET /api/v1/owner/analytics/summary?range=7|30|90     organizations, billing states, subscriptions, scans, users
 * GET /api/v1/owner/analytics/timeseries?range=7|30|90  scans per day (by outcome) and new findings per day by severity
@@ -21,7 +20,6 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from backend.app.core import owner as owner_mod
 from backend.app.core import owner_reads as reads
-from backend.app.core.demo_org import DEMO_ORG_ID, DEMO_USER_ID
 
 router = APIRouter(prefix="/api/v1/owner/analytics", tags=["Owner console analytics"])
 
@@ -52,35 +50,35 @@ def summary(request: Request, window: Range = Query("30", alias="range"),
             owner: Dict[str, Any] = Depends(owner_mod.require_owner)) -> Dict[str, Any]:
     days = int(window)
     _audit(request, owner, "summary", days)
-    params = {"since": _since(days), "demo": DEMO_ORG_ID, "statuses": list(SCAN_STATUSES)}
+    params = {"since": _since(days), "statuses": list(SCAN_STATUSES)}
     orgs, billing, subs, scans, users = reads.bounded_read([
         ("""
          SELECT count(*) AS total, count(*) FILTER (WHERE created_at >= %(since)s) AS new_in_range,
                 (SELECT count(*) FROM organization_suspensions os
-                  WHERE os.status = 'suspended' AND os.org_id <> %(demo)s) AS suspended
-         FROM organizations WHERE id <> %(demo)s
+                  WHERE os.status = 'suspended') AS suspended
+         FROM organizations
          """, params),
         ("""
          SELECT CASE WHEN s.status = 'active' AND s.current_period_end > now() THEN 'paid'
                      WHEN s.status = 'trialing' AND s.current_period_end > now() THEN 'trialing'
                      ELSE 'free' END AS billing, count(*) AS n
          FROM organizations o LEFT JOIN subscriptions s ON s.org_id = o.id
-         WHERE o.id <> %(demo)s GROUP BY 1 LIMIT 10
+         GROUP BY 1 LIMIT 10
          """, params),
         ("""
          SELECT CASE WHEN status IN ('trialing', 'active') AND current_period_end <= now() THEN 'lapsed'
                      ELSE status END AS status, count(*) AS n
-         FROM subscriptions WHERE org_id <> %(demo)s GROUP BY 1 ORDER BY 1 LIMIT 20
+         FROM subscriptions GROUP BY 1 ORDER BY 1 LIMIT 20
          """, params),
         ("""
          SELECT status, count(*) AS n FROM scans
-         WHERE status = ANY(%(statuses)s) AND created_at >= %(since)s AND org_id <> %(demo)s
+         WHERE status = ANY(%(statuses)s) AND created_at >= %(since)s
          GROUP BY 1 LIMIT 20
          """, params),
         ("""
          SELECT count(*) AS total, count(*) FILTER (WHERE created_at >= %(since)s) AS new_in_range
-         FROM profiles WHERE id <> %(demo_user)s
-         """, {**params, "demo_user": DEMO_USER_ID}),
+         FROM profiles
+         """, params),
     ])
     by_billing = {r["billing"]: int(r["n"]) for r in billing}
     by_scan = {r["status"]: int(r["n"]) for r in scans}
@@ -119,21 +117,21 @@ def timeseries(request: Request, window: Range = Query("30", alias="range"),
     days = int(window)
     _audit(request, owner, "timeseries", days)
     since = _since(days)
-    params = {"since": since, "demo": DEMO_ORG_ID, "statuses": list(SCAN_STATUSES),
+    params = {"since": since, "statuses": list(SCAN_STATUSES),
               "severities": list(SEVERITIES), "cap": ROW_CAP}
     scan_rows, finding_rows = reads.bounded_read([
         ("""
          SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, status,
                 count(*) AS n
          FROM scans
-         WHERE status = ANY(%(statuses)s) AND created_at >= %(since)s AND org_id <> %(demo)s
+         WHERE status = ANY(%(statuses)s) AND created_at >= %(since)s
          GROUP BY 1, 2 ORDER BY 1 LIMIT %(cap)s
          """, params),
         ("""
          SELECT to_char(date_trunc('day', created_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day, severity,
                 count(*) AS n
          FROM findings
-         WHERE created_at >= %(since)s AND org_id <> %(demo)s AND severity = ANY(%(severities)s)
+         WHERE created_at >= %(since)s AND severity = ANY(%(severities)s)
          GROUP BY 1, 2 ORDER BY 1 LIMIT %(cap)s
          """, params),
     ])

@@ -1,12 +1,12 @@
 import { FormEvent, useState, useEffect, useRef } from 'react';
 import AuthSidePanel from '../components/AuthSidePanel';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, KeyRound, Lock, Eye, EyeOff, Sun, Moon, Globe, AlertCircle, RefreshCw } from 'lucide-react';
+import { ArrowRight, KeyRound, Lock, Eye, EyeOff, Sun, Moon, Globe, AlertCircle } from 'lucide-react';
 import { clearReviewIntent, reviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
 import { useAuth, IDLE_REASON_KEY } from '../lib/auth';
 import { startGoogleOneTap } from '../lib/googleOneTap';
 import { signInWithGooglePopup } from '../lib/googlePopup';
-import { demoLoginStatus, exchangeOtp, mfaStart } from '../lib/api';
+import { exchangeOtp, mfaStart } from '../lib/api';
 import type { MfaChallenge } from '../lib/api';
 import { takeMfaChallenge } from '../lib/session';
 import type { AuthTokens } from '../lib/session';
@@ -16,7 +16,7 @@ import StrataField from '../components/StrataField';
 import CyphwardLogo from '../components/CyphwardLogo';
 
 export default function Login() {
-  const { tenant, signInWithCredentials, signInAsDemo, completeMfaSignIn, resendMfaCode, completeExternalLogin, onboardingStep } = useAuth();
+  const { tenant, signInWithCredentials, completeMfaSignIn, resendMfaCode, completeExternalLogin, onboardingStep } = useAuth();
   const nav = useNavigate();
   const toast = useToast();
 
@@ -24,9 +24,7 @@ export default function Login() {
   const [pw, setPw] = useState('');
   const [showPw, setShowPw] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [demoBusy, setDemoBusy] = useState(false);
   const [error, setError] = useState('');
-  const [demoEnabled, setDemoEnabled] = useState(false);
   const [theme, setTheme] = useState(getTheme());
   // Admin step-up: password accepted, 6-digit email code pending.
   const [mfaToken, setMfaToken] = useState<string | null>(null);
@@ -165,31 +163,12 @@ export default function Login() {
     };
   }, [tenant]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    demoLoginStatus().then((status) => setDemoEnabled(status.enabled)).catch(() => setDemoEnabled(false));
-  }, []);
-
   if (tenant) {
     if (onboardingStep !== 'none' && onboardingStep !== 'complete') {
       return <Navigate to={toOnboarding} replace />;
     }
     return <Navigate to={toOverview} replace />;
   }
-
-  const tryDemo = async () => {
-    if (busy) return;
-    setBusy(true);
-    setDemoBusy(true);
-    setError('');
-    const result = await signInAsDemo();
-    if (!result.ok) {
-      setBusy(false);
-      setDemoBusy(false);
-      setError(result.error || 'The demo is not available right now.');
-      return;
-    }
-    finishLogin(result.name || 'Sample Owner', result.onboarding);
-  };
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -554,30 +533,6 @@ export default function Login() {
                       </Link>
                     </span>
                   </div>
-              {demoEnabled && (
-                <div className="mt-4 text-center">
-                  <button
-                    type="button"
-                    onClick={tryDemo}
-                    disabled={busy}
-                    aria-busy={demoBusy}
-                    className="btn btn-ghost w-full justify-center !mt-0 min-h-[44px] disabled:opacity-60"
-                  >
-                    {/* Same quiet spinner as the other busy buttons; reduced motion stops it (index.css). */}
-                    {demoBusy ? (
-                      <span className="inline-flex items-center gap-2" role="status">
-                        <RefreshCw size={13} className="animate-spin" aria-hidden="true" />
-                        Signing you into the demo…
-                      </span>
-                    ) : (
-                      'Try the demo'
-                    )}
-                  </button>
-                  <p className="text-xs mono text-soft mt-2">
-                    Explore the shared demo workspace. No password or verification code needed.
-                  </p>
-                </div>
-              )}
               </form>
               )}
 
