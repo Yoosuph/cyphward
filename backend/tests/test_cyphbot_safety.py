@@ -11,7 +11,6 @@ from fastapi import HTTPException
 import backend.app.ai.artifact_assistant as live
 import backend.app.ai.llm_provider as llm
 import backend.app.api.ai as ai
-import backend.app.api.demo_login as demo_login
 import backend.app.core.ai_limits as limits
 from backend.app.ai.heuristic_provider import HeuristicAIProvider
 from conftest import ALICE, BOB, CAROL, DAVE, FINDING_A1, FINDING_B1, ORG_A, ORG_B
@@ -132,19 +131,6 @@ def test_bad_limit_configuration_falls_back_to_defaults(monkeypatch):
         monkeypatch.setenv("CYPHWARD_AI_USER_MAX_PER_HOUR", value)
         monkeypatch.setenv("CYPHWARD_AI_ORG_MAX_PER_HOUR", value)
         assert limits.user_limit() == 60 and limits.org_limit() == 300
-
-
-def test_demo_account_keeps_its_stricter_cap(client, auth_headers, heuristic, monkeypatch):
-    monkeypatch.setattr(demo_login, "DEMO_USER_ID", ALICE)
-    monkeypatch.setattr(demo_login, "DEMO_AI_MAX_CALLS", 2)
-    for _ in range(2):
-        assert client.post(EXPLAIN, headers=auth_headers(ALICE, org=ORG_A),
-                           json={"finding_id": FINDING_A1}).status_code == 200
-    resp = client.post(EXPLAIN, headers=auth_headers(ALICE, org=ORG_A), json={"finding_id": FINDING_A1})
-    assert resp.status_code == 429
-    assert "shared demo limit" in resp.json()["detail"]
-    assert client.post(EXPLAIN, headers=auth_headers(BOB, org=ORG_A),
-                       json={"finding_id": FINDING_A1}).status_code == 200
 
 
 def test_concurrent_streams_capped_at_two_per_user(store, heuristic):

@@ -6,7 +6,7 @@ real app role.
 * Restore works inside the 30-day window (back to the status it had) and is refused after it.
 * Purge is refused inside the window and while any compliance record is retained (counts only), works after the
   window with the name and the word DELETE, removes the tenant data in one transaction and queues stored files.
-* A wrong name or word changes nothing; non-owners are refused; the demo and InnovaTech organisations are refused
+* A wrong name or word changes nothing; non-owners are refused; the InnovaTech organisation is refused
   unless the override is set; an active paid subscription refuses the soft delete; every step is audited.
 * The migration: added columns, replaced CHECK, index and the exact grants, applied twice on a Supabase-style
   database (the phase 1 grants test pattern).
@@ -26,7 +26,6 @@ from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
 from backend.app.core import org_guard
-from backend.app.core.demo_org import DEMO_ORG_ID
 from backend.app.main import app
 from backend.app.snapshots.store import add_months
 from test_admin_phase2_postgres import sweep  # noqa: F401 (fixture)
@@ -636,55 +635,27 @@ def test_a_trial_or_lapsed_subscription_does_not_block(world, more, urls):
         conn.execute("DELETE FROM subscriptions WHERE org_id = %s", (world["org"],))
 
 
-@pytest.fixture
-def demo_org(urls):
-    with _admin(urls) as conn:
-        existed = conn.execute("SELECT 1 FROM organizations WHERE id = %s", (DEMO_ORG_ID,)).fetchone() is not None
-        if not existed:
-            conn.execute("INSERT INTO organizations (id, name, slug, plan) VALUES (%s, 'Fintech Org (SAMPLE DATA)', "
-                         "%s, 'growth')", (DEMO_ORG_ID, f"demo-{uuid4().hex[:8]}"))
-        name = conn.execute("SELECT name FROM organizations WHERE id = %s", (DEMO_ORG_ID,)).fetchone()["name"]
-    yield {"org": DEMO_ORG_ID, "org_name": name}
-    with _admin(urls) as conn:
-        conn.execute("DELETE FROM organization_suspensions WHERE org_id = %s", (DEMO_ORG_ID,))
-        if not existed:
-            conn.execute("DELETE FROM organizations WHERE id = %s", (DEMO_ORG_ID,))
-
-
-def test_the_demo_organisation_is_refused_without_the_override(world, more, urls, demo_org, monkeypatch):
-    monkeypatch.delenv(org_guard.OVERRIDE_ENV, raising=False)
-    owner = _signed_in(world)
-    resp = owner.post(_org_url(demo_org, "delete"), json=_named(demo_org), headers=ORIGIN)
-    assert resp.status_code == 409 and "protected" in resp.json()["detail"]
-    assert _status(urls, DEMO_ORG_ID) is None
-    monkeypatch.setenv(org_guard.OVERRIDE_ENV, "true")
-    assert owner.post(_org_url(demo_org, "delete"), json=_named(demo_org), headers=ORIGIN).status_code == 200
-    assert _audits(urls, world, "owner.action.delete_org")[-1]["metadata"]["protected_override"] is True
-    monkeypatch.setenv(org_guard.OVERRIDE_ENV, "false")
-    _age_deletion(urls, DEMO_ORG_ID, 31)
-    resp = owner.post(_org_url(demo_org, "purge"), json=_purge_body(demo_org), headers=ORIGIN)
-    assert resp.status_code == 409 and "protected" in resp.json()["detail"]
-    assert _org_exists(urls, DEMO_ORG_ID)
-
-
 def test_innovatech_is_refused_by_id_and_by_name_without_the_override(world, more, urls, monkeypatch):
     monkeypatch.delenv(org_guard.OVERRIDE_ENV, raising=False)
     owner = _signed_in(world)
     monkeypatch.setenv(org_guard.INNOVATECH_ENV, world["org"])
     assert owner.post(_org_url(world, "delete"), json=_named(world), headers=ORIGIN).status_code == 409
     monkeypatch.delenv(org_guard.INNOVATECH_ENV)
-    monkeypatch.setenv("DEMO_LOGIN_ORG_ID", world["org"])
-    assert owner.post(_org_url(world, "delete"), json=_named(world), headers=ORIGIN).status_code == 409
-    monkeypatch.delenv("DEMO_LOGIN_ORG_ID")
     named = f"InnovaTech Nigeria {world['tag']}"
     with _admin(urls) as conn:
         conn.execute("UPDATE organizations SET name = %s WHERE id = %s", (named, world["org"]))
     assert owner.post(_org_url(world, "delete"), json=_named(world, named), headers=ORIGIN).status_code == 409
     assert _status(urls, world["org"]) is None
     assert owner.get(_org_url(world)).json()["organization"]["protected"] is True
-    assert [a["outcome"] for a in _audits(urls, world, "owner.action.delete_org")] == ["rejected"] * 3
+    assert [a["outcome"] for a in _audits(urls, world, "owner.action.delete_org")] == ["rejected"] * 2
     monkeypatch.setenv(org_guard.OVERRIDE_ENV, "true")
     assert owner.post(_org_url(world, "delete"), json=_named(world, named), headers=ORIGIN).status_code == 200
+    assert _audits(urls, world, "owner.action.delete_org")[-1]["metadata"]["protected_override"] is True
+    monkeypatch.setenv(org_guard.OVERRIDE_ENV, "false")
+    _age_deletion(urls, world["org"], 31)
+    resp = owner.post(_org_url(world, "purge"), json=_purge_body(world, named), headers=ORIGIN)
+    assert resp.status_code == 409 and "protected" in resp.json()["detail"]
+    assert _org_exists(urls, world["org"])
 
 
 # ── Retention arithmetic: the SQL period matches snapshots.store.add_months ─
@@ -924,7 +895,7 @@ def test_a_breach_incident_is_held_six_years_from_its_latest_opening_date(held, 
 
 
 def test_the_literal_innovatech_id_is_refused_without_the_override(world, more, urls, monkeypatch):
-    for key in (org_guard.OVERRIDE_ENV, org_guard.INNOVATECH_ENV, "DEMO_LOGIN_ORG_ID"):
+    for key in (org_guard.OVERRIDE_ENV, org_guard.INNOVATECH_ENV):
         monkeypatch.delenv(key, raising=False)
     innovatech = "5e3fe575-caea-4ea9-acab-353e72487d36"
     org = {"org": innovatech, "org_name": "Neutral Name Ltd"}

@@ -635,20 +635,6 @@ def test_the_owner_bell_poll_does_not_keep_an_idle_session_alive(nw, urls):
     assert owner.get(f"{OWNER}/notifications").status_code == 401
 
 
-def test_the_shared_demo_account_cannot_change_notification_settings(nw, urls):
-    from backend.app.core.demo_org import DEMO_USER_ID
-    client = TestClient(app)
-    from backend.app.api.demo_login import refuse_demo_account
-    app.dependency_overrides[refuse_demo_account] = lambda: (_ for _ in ()).throw(
-        __import__("fastapi").HTTPException(status_code=403, detail="This change is not available on the sample account."))
-    try:
-        client.headers.update({"Authorization": f"Bearer {_token(urls, nw['customer'])}"})
-        assert client.put(f"{API}/preferences/scans", json={"email": False}).status_code == 403
-    finally:
-        app.dependency_overrides.pop(refuse_demo_account, None)
-    assert DEMO_USER_ID  # the guard keys on this account and on demo sessions (api/demo_login.py)
-
-
 # ── Review round 2: an email per critical event, scan-held email, owner scope, caps, the lock ──
 def test_a_second_critical_event_after_the_email_went_gets_its_own_row_and_email(nw, urls, notification_mail):
     notifications.emit_finding(nw["org"], uuid4(), "critical", "a.test")

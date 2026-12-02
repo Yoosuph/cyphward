@@ -218,7 +218,6 @@ function AppShell() {
             the shared page motion. A page whose code is still downloading shows that page's own skeleton (never a
             blank frame, never the previous page). */}
         <main id="main" tabIndex={-1} className="page" key={`${organization?.id ?? ''}:${location.pathname}`}>
-          {user?.demo_session && <div role="note" className="mb-5 rounded-lg border border-accent/30 bg-raised p-3 text-xs text-soft"><strong className="text-ink">Demo workspace · View only.</strong> Account and organisation changes are disabled.</div>}
           <SuspendedBanner />
           <Suspense fallback={<RouteSkeleton pathname={location.pathname} search={location.search} />}>
             <Outlet />

@@ -20,7 +20,6 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
-from backend.app.api.demo_login import refuse_demo_account
 from backend.app.core import owner as owner_mod
 from backend.app.core.auth import get_current_org, get_current_user
 from backend.app.services import notification_messages as msg
@@ -81,7 +80,7 @@ def get_preferences(user: Dict[str, Any] = Depends(get_current_user)) -> Dict[st
             "email_note": msg.EMAIL_NOTE}
 
 
-@router.put("/preferences/{category}", dependencies=[Depends(refuse_demo_account)])
+@router.put("/preferences/{category}")
 def put_preference(category: str, body: PreferenceBody,
                    user: Dict[str, Any] = Depends(get_current_user)) -> Dict[str, Any]:
     if category not in msg.CATEGORIES:

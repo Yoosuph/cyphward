@@ -232,8 +232,6 @@ def build_report(org: dict, message: str, previous: ArtifactReference | None = N
     resolved = states.get("resolved", 0)
     open_count = total - resolved
     completed = next((r["n"] for r in scan_counts if r["status"] == "completed"), 0)
-    from backend.app.core.demo_org import DEMO_ORG_ID
-    sample = str(oid) == DEMO_ORG_ID
     summary = (f"{org['name']} has {open_count} unresolved findings and {resolved} recorded as resolved. "
                f"{completed} assessments completed in the last {days} days. "
                f"{verified} domains are currently verified and {assets} assets are recorded.")
@@ -272,7 +270,7 @@ def build_report(org: dict, message: str, previous: ArtifactReference | None = N
     artifact = ReportArtifact(
         id=previous.id if previous else (artifact_id or uuid4()), version=previous.version + 1 if previous else 1,
         org_id=UUID(str(oid)), title=heading or (previous.heading if previous else None) or f"{org['name']} · Security performance", generated_at=now,
-        days=days, chart_style=style, sample=sample, summary=summary, severities=severities,
+        days=days, chart_style=style, sample=False, summary=summary, severities=severities,
         metrics=[{"label": "Unresolved findings", "value": str(open_count)},
                  {"label": "Recorded resolved", "value": str(resolved)},
                  {"label": f"Completed / {days} days", "value": str(completed)},
@@ -290,7 +288,7 @@ def build_report(org: dict, message: str, previous: ArtifactReference | None = N
              "Report versions live in this browser tab and reset on reload."),
             "Period selection applies to completed assessments and discovery/resolution events; inventory counts describe the current state.",
             "Security telemetry does not measure revenue, uptime, employee productivity or financial performance.",
-            "Synthetic sample data." if sample else "Recorded data is evidence of assessed scope, not proof of a secure or compliant organization.",
+            "Recorded data is evidence of assessed scope, not proof of a secure or compliant organization.",
             "Finding severity filter: " + (", ".join(severities) if severities else "all severities") + ". This does not filter assessment scores, scan activity, assets or tasks.",
         ],
         sources=["findings: current tenant-scoped inventory", "scans: completed assessments within selected period", "assets / domains: current tenant-scoped inventory"],

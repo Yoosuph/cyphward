@@ -28,7 +28,7 @@ _PUBLIC = "public form or newsletter flow: no organisation"
 # (method, path) -> reason. Reviewed; keep it short. Prefixes are deliberately not used.
 ALLOWED = {
     **{("POST", f"/api/v1/auth/{p}"): _ACCOUNT for p in (
-        "register", "login", "logout", "refresh", "forgot-password", "reset-password", "demo-login",
+        "register", "login", "logout", "refresh", "forgot-password", "reset-password",
         "mfa/start", "mfa/send", "mfa/verify", "mfa/enroll", "mfa/disable/request", "mfa/disable/confirm",
         "totp/enroll/start", "totp/enroll/confirm", "totp/disable", "otp/send", "otp/verify", "welcome",
         "trusted-browsers/forget", "account/delete", "google/one-tap", "exchange")},

@@ -2,10 +2,9 @@
 
 * Restore window: a soft-deleted organisation can be restored for RESTORE_WINDOW_DAYS days from deleted_at; the
   purge is possible only after that. Both are worked out with the database clock (now()).
-* Protected organisations: the platform's sample-data demo organisation (core/demo_org.DEMO_ORG_ID), the INNOVATECH
-  organisation (INNOVATECH_ORG_ID_BUILTIN, plus any id in the INNOVATECH_ORG_ID environment variable), the public
-  demo workspace (DEMO_LOGIN_ORG_ID) and any organisation whose name contains "innovatech" (letters only, any case)
-  are refused for soft delete and purge unless OWNER_ALLOW_PROTECTED_ORG_DELETE is "true". The flag is off by
+* Protected organisations: the INNOVATECH organisation (INNOVATECH_ORG_ID_BUILTIN, plus any id in the
+  INNOVATECH_ORG_ID environment variable) and any organisation whose name contains "innovatech" (letters only, any
+  case) are refused for soft delete and purge unless OWNER_ALLOW_PROTECTED_ORG_DELETE is "true". The flag is off by
   default and read on every request.
 * Paid subscription: soft delete is refused while the subscription is active, its period has not ended, and it is
   not already set to cancel at the period end. The customer's owner can cancel it, also while suspended
@@ -21,8 +20,6 @@ import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Set
-
-from backend.app.core.demo_org import DEMO_ORG_ID
 
 RESTORE_WINDOW_DAYS = 30
 OVERRIDE_ENV = "OWNER_ALLOW_PROTECTED_ORG_DELETE"
@@ -43,11 +40,10 @@ def _uuid(value: Any) -> Optional[str]:
 
 
 def protected_ids() -> Set[str]:
-    ids = {DEMO_ORG_ID, INNOVATECH_ORG_ID_BUILTIN}
-    for key in ("DEMO_LOGIN_ORG_ID", INNOVATECH_ENV):
-        value = _uuid(os.getenv(key, ""))
-        if value:
-            ids.add(value)
+    ids = {INNOVATECH_ORG_ID_BUILTIN}
+    value = _uuid(os.getenv(INNOVATECH_ENV, ""))
+    if value:
+        ids.add(value)
     return ids
 
 

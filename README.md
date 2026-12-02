@@ -96,7 +96,6 @@ Feature flags (all default to off unless stated):
 | --- | --- |
 | `NEWSLETTER_ENABLED` | Newsletter sign-up, confirmation and sending. Needs the newsletter settings in the newsletter README. |
 | `BROWSER_CONSENT_ENABLED` | Browser consent observations (the browser worker must also be running) |
-| `DEMO_LOGIN_ENABLED` | The "Try the demo" sign-in button. Needs `DEMO_LOGIN_PASSWORD` |
 | `EVIDENCE_UPLOADS_ENABLED` | Evidence file uploads to the private storage bucket |
 | `COMPLIANCE_DOCS_MODEL` | Model-written wording for compliance drafts. Off by default and not set in production |
 

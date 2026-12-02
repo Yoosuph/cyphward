@@ -116,7 +116,6 @@ export async function startHarness() {
         if (!signedIn) return json(request, 401, { detail: "Not signed in" });
         return json(request, 200, { user, email_verified: true, memberships: [{ org: orgWithCounts, role: "owner", domains }] });
       }
-      if (p.endsWith("/auth/demo-login")) return json(request, 200, { enabled: true });
       if (p.endsWith("/auth/google/client-id")) return json(request, 200, { client_id: null });
       if (p.includes("/notifications")) return json(request, 200, { notifications: [], unread_count: 0 });
       if (p.includes("/platform/")) return json(request, 403, { detail: "no" });
