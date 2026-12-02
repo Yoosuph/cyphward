@@ -424,12 +424,12 @@ def _project(view: Dict[str, Any], values: Dict[str, Dict[str, Any]]) -> Dict[st
 
 def overview(ctx: Dict[str, Any]) -> Dict[str, Any]:
     org = ctx["org"]
-    data = status.overview(org)
+    data, eval_ctx = status._overview_with_ctx(org)
     values = _answer_values(str(org["id"]))
     groups = [{"key": g["key"], "title": g["title"], "locked": g["locked"], "counts": g["counts"],
                "requirement_count": g["requirement_count"],
                "requirements": [_project(v, values) for v in g["requirements"]]} for g in data["groups"]]
-    posture_summary = posture_observation.reviewer_summary(posture_observation.load_context(str(org["id"])))
+    posture_summary = posture_observation.reviewer_summary(eval_ctx.get("posture"))
     out = {"disclaimer": data["disclaimer"], "note": data["note"], "register": data["register"],
            "readiness": data["readiness"], "groups": groups, "domain_count": len(data["domains"]),
            "organisation": {"id": str(org["id"]), "name": org["name"]},

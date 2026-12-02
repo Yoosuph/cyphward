@@ -76,7 +76,8 @@ def _iso(value: Any) -> Optional[str]:
     if value is None:
         return None
     if isinstance(value, str):
-        return value
+        parsed = mapping._aware(value)
+        return parsed.astimezone(timezone.utc).isoformat() if parsed is not None else value
     if isinstance(value, datetime):
         dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc).isoformat()
@@ -85,9 +86,11 @@ def _iso(value: Any) -> Optional[str]:
 
 def _tables_ready() -> bool:
     row = execute_one(
-        "SELECT to_regclass('public.posture_connections') AS c, to_regclass('public.posture_check_results') AS r"
+        "SELECT to_regclass('public.posture_connections') AS c, "
+        "to_regclass('public.posture_runs') AS runs, "
+        "to_regclass('public.posture_check_results') AS r"
     )
-    return bool(row and row.get("c") and row.get("r"))
+    return bool(row and row.get("c") and row.get("runs") and row.get("r"))
 
 
 def load_context(org_id: str) -> Dict[str, Any]:
@@ -121,9 +124,11 @@ def requirement_status(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Derive a cloud_observed requirement's status from active connections and latest checks."""
-    now = now or datetime.now(timezone.utc)
+    now = mapping._aware(now) if now is not None else datetime.now(timezone.utc)
+    if now is None:
+        now = datetime.now(timezone.utc)
     mapped = _mapped_checks(requirement)
-    if not posture_ctx or not mapped:
+    if not posture_ctx or posture_ctx.get("enabled") is False or not mapped:
         return {
             "status": mapping.AWAITING_INPUT,
             "reason": "no_internal_connection",
@@ -249,11 +254,18 @@ def frozen_snapshot_section(posture_ctx: Optional[Dict[str, Any]]) -> Optional[D
     Returns None when the org has no active posture connections and no check results
     so external-only snapshots remain unchanged.
     """
-    if not posture_ctx:
+    if not posture_ctx or posture_ctx.get("enabled") is False:
         return None
-    connections = list(posture_ctx.get("connections") or [])
-    checks = list(posture_ctx.get("checks") or [])
-    if not connections and not checks:
+    connections = [
+        c for c in (posture_ctx.get("connections") or [])
+        if str(c.get("status") or "") != "disconnected"
+    ]
+    active_ids = {str(c["id"]) for c in connections}
+    checks = [
+        r for r in (posture_ctx.get("checks") or [])
+        if str(r.get("connection_id") or "") in active_ids
+    ]
+    if not connections:
         return None
 
     conn_names = {

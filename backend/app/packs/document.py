@@ -143,6 +143,20 @@ def evidence_items(req: Dict[str, Any]) -> List[Dict[str, Any]]:
     return sorted(items, key=lambda i: i["source"] != head)
 
 
+POSTURE_CHECK_STATUS_LABELS = {
+    "pass": "Pass",
+    "fail": "Fail",
+    "not_evaluated": "Not evaluated",
+    "not_applicable": "Not applicable",
+}
+POSTURE_CONN_STATUS_LABELS = {
+    "connected": "Connected",
+    "pending": "Pending test",
+    "error": "Error",
+    "disconnected": "Disconnected",
+}
+
+
 def _segment_parts(item: Dict[str, Any], req: Dict[str, Any], attestations_by_q: Dict[str, Dict[str, Any]],
                    with_findings: bool, v2: bool = False) -> List[str]:
     """The details under one source's line. Every user-supplied value goes through `flat`."""
@@ -152,7 +166,8 @@ def _segment_parts(item: Dict[str, Any], req: Dict[str, Any], attestations_by_q:
             prov = c.get("provider_label") or c.get("provider") or "Cloud"
             env = c.get("connection_name") or prov
             title = c.get("title") or c.get("check_key") or "check"
-            parts.append(flat(f"{prov} ({env}): {title} - {c.get('status')}, observed {when(c.get('observed_at'))}", v2))
+            st = POSTURE_CHECK_STATUS_LABELS.get(str(c.get("status") or ""), str(c.get("status") or ""))
+            parts.append(flat(f"{prov} ({env}): {title} - {st}, observed {when(c.get('observed_at'))}", v2))
         return parts or ["nothing observed yet"]
     if item["source"] in OBSERVED_SOURCES:
         for d in req["domains"]:
@@ -198,7 +213,13 @@ def evidence_references(req: Dict[str, Any], attestations_by_q: Dict[str, Dict[s
 
 
 def _worst_severity(req: Dict[str, Any]) -> int:
-    return min([SEVERITY_RANK.get(f["severity"], 4) for f in req["findings"]] or [9])
+    sevs = [SEVERITY_RANK.get(f["severity"], 4) for f in req.get("findings") or []]
+    sevs += [
+        SEVERITY_RANK.get(c.get("severity"), 4)
+        for c in req.get("cloud_checks") or []
+        if c.get("status") == "fail"
+    ]
+    return min(sevs or [9])
 
 
 def prioritised_gaps(requirements: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -233,7 +254,7 @@ def _internal_posture_blocks(posture: Dict[str, Any], v2: bool = False) -> List[
                     _short(flat(c.get("display_name") or "Environment", v2), 80),
                     flat(c.get("provider_label") or c.get("provider") or "", v2),
                     _short(flat(c.get("external_account_id") or "pending verification", v2), 48),
-                    flat(c.get("status") or "", v2),
+                    flat(POSTURE_CONN_STATUS_LABELS.get(str(c.get("status") or ""), str(c.get("status") or "")), v2),
                     when(c.get("last_collected_at")),
                 ]
                 for c in conns[:20]
@@ -257,8 +278,8 @@ def _internal_posture_blocks(posture: Dict[str, Any], v2: bool = False) -> List[
                 [
                     flat(c.get("provider_label") or c.get("provider") or "", v2),
                     _short(flat(c.get("title") or c.get("check_key") or "", v2), 100),
-                    flat(c.get("severity") or "", v2),
-                    flat(c.get("status") or "", v2),
+                    flat(str(c.get("severity") or "").title(), v2),
+                    flat(POSTURE_CHECK_STATUS_LABELS.get(str(c.get("status") or ""), str(c.get("status") or "")), v2),
                     when(c.get("observed_at")),
                     _short(flat(c.get("summary") or "", v2), 180),
                 ]

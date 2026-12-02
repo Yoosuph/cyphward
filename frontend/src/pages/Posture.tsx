@@ -115,23 +115,39 @@ const CONTROL_LABELS: Record<string, string> = {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const AWS_ROLE_ARN_RE = /^arn:aws:iam::\d{12}:role\/[\w+=,.@/-]{1,512}$/;
 
+function escapeHclString(value: string): string {
+  // HCL2 evaluates ${...} and %{...} inside quoted strings; double the sigils to emit literal characters.
+  return JSON.stringify(value).replace(/\$\{/g, '$$$${').replace(/%\{/g, '%%{');
+}
+
+function toHclExpr(value: unknown, indent = 2): string {
+  const pad = ' '.repeat(indent);
+  const inner = ' '.repeat(indent + 2);
+  if (typeof value === 'string') return escapeHclString(value);
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]';
+    return `[\n${value.map(v => `${inner}${toHclExpr(v, indent + 2)}`).join(',\n')}\n${pad}]`;
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return '{}';
+    return `{\n${entries.map(([k, v]) => `${inner}${escapeHclString(k)} = ${toHclExpr(v, indent + 2)}`).join('\n')}\n${pad}}`;
+  }
+  return 'null';
+}
+
 function buildAwsTerraformSnippet(prep: AwsPrepareResponse): string {
-  const trustJson = JSON.stringify(prep.trust_policy, null, 2);
-  const policyJson = JSON.stringify(prep.iam_policy, null, 2);
   return `resource "aws_iam_role" "cyphward_posture_readonly" {
   name               = "CyphwardReadOnlyPosture"
   description        = "Read-only control-plane posture checks for Cyphward"
-  assume_role_policy = <<EOF
-${trustJson}
-EOF
+  assume_role_policy = jsonencode(${toHclExpr(prep.trust_policy, 2)})
 }
 
 resource "aws_iam_role_policy" "cyphward_posture_readonly" {
   name   = "CyphwardMinimalReadOnlyPosture"
   role   = aws_iam_role.cyphward_posture_readonly.id
-  policy = <<EOF
-${policyJson}
-EOF
+  policy = jsonencode(${toHclExpr(prep.iam_policy, 2)})
 }
 
 output "cyphward_role_arn" {
@@ -241,28 +257,39 @@ function SetupDrawer({
     onClose();
   }, [onClose, resetSensitive]);
 
+  const prepSeqRef = useRef(0);
+  const prepAttemptedRef = useRef(false);
+
   const loadAwsPrepare = useCallback(async () => {
+    const seq = ++prepSeqRef.current;
+    prepAttemptedRef.current = true;
     setPrepLoading(true);
     setPrepError(null);
     try {
       const data = await prepareAwsPostureConnection();
+      if (seq !== prepSeqRef.current) return;
       setAwsPrep(data);
     } catch (e) {
+      if (seq !== prepSeqRef.current) return;
       setPrepError(humanError(e, 'Could not generate an AWS setup token. Try again.'));
     } finally {
-      setPrepLoading(false);
+      if (seq === prepSeqRef.current) setPrepLoading(false);
     }
   }, []);
 
   useEffect(() => {
     if (!open) {
+      prepSeqRef.current += 1;
+      prepAttemptedRef.current = false;
+      setPrepLoading(false);
+      setPrepError(null);
       resetSensitive();
       return;
     }
-    if (selected === 'aws' && awsProvider?.configured && !awsPrep && !prepLoading) {
+    if (selected === 'aws' && awsProvider?.configured && !awsPrep && !prepAttemptedRef.current) {
       void loadAwsPrepare();
     }
-  }, [open, selected, awsProvider?.configured, awsPrep, prepLoading, loadAwsPrepare, resetSensitive]);
+  }, [open, selected, awsProvider?.configured, awsPrep, loadAwsPrepare, resetSensitive]);
 
   const switchProvider = (next: PostureProviderId) => {
     resetSensitive();
@@ -342,12 +369,14 @@ function SetupDrawer({
       setTenantId('');
       setClientId('');
       setSecretExpiry('');
-      resetSensitive();
       onConnected(res.connection, res.run);
       handleClose();
     } catch (err) {
       setSubmitError(humanError(err, 'Could not save the Microsoft 365 connection. Check the credentials and try again.'));
     } finally {
+      // Always wipe plaintext client secret and hide reveal toggle on both success and failure.
+      setClientSecret('');
+      setShowSecret(false);
       setSubmitting(false);
     }
   };
@@ -363,6 +392,7 @@ function SetupDrawer({
       title="Connect an environment"
       icon={<Cloud size={15} />}
       size="xl"
+      clearOnClose
     >
       <div className="space-y-6 pb-8">
         <div role="note" className="p-3.5 rounded border border-accent/30 bg-accent/5 text-xs text-ink leading-relaxed flex items-start gap-2.5">
@@ -391,7 +421,7 @@ function SetupDrawer({
                 {awsReady ? (
                   <span className="tag uppercase">No static keys</span>
                 ) : (
-                  <span className="tag uppercase text-warn">Not configured</span>
+                  <span className="tag uppercase !text-warn">Not configured</span>
                 )}
               </div>
               <p className="text-xs text-soft mt-1.5 leading-relaxed">
@@ -416,7 +446,7 @@ function SetupDrawer({
                 {m365Ready ? (
                   <span className="tag uppercase">Read-only Graph</span>
                 ) : (
-                  <span className="tag uppercase text-warn">Not configured</span>
+                  <span className="tag uppercase !text-warn">Not configured</span>
                 )}
               </div>
               <p className="text-xs text-soft mt-1.5 leading-relaxed">
@@ -467,11 +497,10 @@ function SetupDrawer({
                   <div className="space-y-4">
                     <CopySnippet label="Server-generated ExternalId (required in trust condition)" text={awsPrep.external_id} />
 
-                    <div className="flex items-center gap-1 p-1 rounded border border-line bg-raised w-fit" role="tablist" aria-label="IAM setup format">
+                    <div className="flex items-center gap-1 p-1 rounded border border-line bg-raised w-fit" role="group" aria-label="IAM setup format">
                       <button
                         type="button"
-                        role="tab"
-                        aria-selected={policyTab === 'json'}
+                        aria-pressed={policyTab === 'json'}
                         onClick={() => setPolicyTab('json')}
                         className={`px-3 py-1.5 rounded text-xs mono transition-colors ${
                           policyTab === 'json' ? 'bg-accent/15 text-ink font-medium' : 'text-soft hover:text-ink'
@@ -481,8 +510,7 @@ function SetupDrawer({
                       </button>
                       <button
                         type="button"
-                        role="tab"
-                        aria-selected={policyTab === 'terraform'}
+                        aria-pressed={policyTab === 'terraform'}
                         onClick={() => setPolicyTab('terraform')}
                         className={`px-3 py-1.5 rounded text-xs mono transition-colors ${
                           policyTab === 'terraform' ? 'bg-accent/15 text-ink font-medium' : 'text-soft hover:text-ink'
@@ -819,7 +847,7 @@ function EditConnectionDrawer({
         if (secret.length < 8) return setError('Replacement client secret must be at least 8 characters.');
         body.client_secret = secret;
       }
-      if (clearExpiry) {
+      if (clearExpiry || (connection.secret_expires_at && !expiryDate)) {
         body.clear_secret_expiry = true;
       } else if (expiryDate && expiryDate !== (connection.secret_expires_at || '').slice(0, 10)) {
         body.secret_expires_at = `${expiryDate}T23:59:59Z`;
@@ -835,13 +863,15 @@ function EditConnectionDrawer({
     setSaving(true);
     try {
       const res = await updatePostureConnection(connection.id, body);
-      setNewSecret('');
       toast(body.client_secret ? 'Connection updated and secret rotated' : 'Connection updated');
       onUpdated(res.connection);
       handleClose();
     } catch (err) {
       setError(humanError(err, 'Could not save connection changes.'));
     } finally {
+      // Always wipe plaintext replacement secret and hide reveal toggle on both success and failure.
+      setNewSecret('');
+      setShowSecret(false);
       setSaving(false);
     }
   };
@@ -854,6 +884,7 @@ function EditConnectionDrawer({
       title={connection ? `Edit ${connection.display_name}` : 'Edit connection'}
       icon={<Pencil size={15} />}
       size="lg"
+      clearOnClose
     >
       {connection && (
         <form onSubmit={submit} className="space-y-5 pb-8" noValidate data-testid="edit-connection-form">
@@ -1136,59 +1167,126 @@ export default function Posture() {
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeq.current += 1;
+    };
   }, [load]);
 
-  // Poll any queued or running posture runs until they reach a terminal state.
-  const activeRunList = useMemo(
-    () => Object.values(activeRuns).filter(r => r.status === 'queued' || r.status === 'running'),
+  // Poll any queued or running posture runs sequentially until terminal or 3-minute cap.
+  const activeRunsRef = useRef<Record<string, PostureRun>>({});
+  activeRunsRef.current = activeRuns;
+  const pollStartedRef = useRef<Record<string, number>>({});
+  const activeRunIdsKey = useMemo(
+    () => Object.values(activeRuns)
+      .filter(r => r.status === 'queued' || r.status === 'running')
+      .map(r => r.id)
+      .sort()
+      .join(','),
     [activeRuns],
   );
 
   useEffect(() => {
-    if (activeRunList.length === 0) return;
+    if (!activeRunIdsKey) return;
     let cancelled = false;
-    let polls = 0;
+    let timer: number | undefined;
+    const MAX_POLL_MS = 180_000;
+
+    const schedule = () => {
+      if (!cancelled) timer = window.setTimeout(() => void tick(), 2500);
+    };
 
     const tick = async () => {
-      if (cancelled || polls >= 72) return; // cap at ~3 minutes per session
-      polls += 1;
+      if (cancelled) return;
+      const snapshot = Object.values(activeRunsRef.current).filter(
+        r => r.status === 'queued' || r.status === 'running',
+      );
+      if (snapshot.length === 0) return;
+
+      const now = Date.now();
+      const timedOutIds: Record<string, string> = {};
+      const toPoll: PostureRun[] = [];
+      for (const run of snapshot) {
+        const started = pollStartedRef.current[run.id] ?? now;
+        pollStartedRef.current[run.id] = started;
+        if (now - started >= MAX_POLL_MS) {
+          timedOutIds[run.connection_id] = run.id;
+          delete pollStartedRef.current[run.id];
+        } else {
+          toPoll.push(run);
+        }
+      }
+
+      if (Object.keys(timedOutIds).length > 0) {
+        setActiveRuns(prev => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [cid, rid] of Object.entries(timedOutIds)) {
+            if (next[cid]?.id === rid) {
+              delete next[cid];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        toast('The posture run is still queued or running in the background. Use Refresh to check again.');
+      }
+
+      if (toPoll.length === 0) return;
+
       let anyFinished = false;
+      let anyStillActive = false;
       const updates: Record<string, PostureRun> = {};
-      for (const run of activeRunList) {
+      for (const run of toPoll) {
         try {
           const detail = await getPostureRun(run.id);
           if (cancelled) return;
           updates[run.connection_id] = detail.run;
           if (detail.run.status !== 'queued' && detail.run.status !== 'running') {
             anyFinished = true;
+            delete pollStartedRef.current[run.id];
             if (detail.run.status === 'completed') {
               toast(detail.run.kind === 'test' ? 'Connectivity test succeeded' : 'Internal posture check completed');
             } else if (detail.run.status === 'failed') {
               toast(detail.run.error_summary || 'The posture run did not complete.');
             }
+          } else {
+            anyStillActive = true;
           }
         } catch {
-          // transient poll failure; retry next tick
+          anyStillActive = true;
         }
       }
       if (cancelled) return;
-      setActiveRuns(prev => {
-        const next = { ...prev };
-        for (const [cid, r] of Object.entries(updates)) {
-          if (r.status === 'queued' || r.status === 'running') next[cid] = r;
-          else delete next[cid];
-        }
-        return next;
-      });
+
+      if (Object.keys(updates).length > 0) {
+        setActiveRuns(prev => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [cid, r] of Object.entries(updates)) {
+            if (prev[cid]?.id !== r.id) continue;
+            if (r.status === 'queued' || r.status === 'running') {
+              if (prev[cid].status !== r.status) {
+                next[cid] = r;
+                changed = true;
+              }
+            } else {
+              delete next[cid];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
       if (anyFinished) void load();
+      if (anyStillActive) schedule();
     };
 
-    const timer = window.setInterval(() => void tick(), 2500);
+    schedule();
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [activeRunList, load, toast]);
+  }, [activeRunIdsKey, load, toast]);
 
   const queueRun = async (conn: PostureConnection, kind: 'test' | 'collect') => {
     setBusyConnId(conn.id);
@@ -1365,7 +1463,7 @@ export default function Posture() {
         </div>
 
         {([
-          ['fail', 'Failing checks', summary.fail, 'text-bad'],
+          ['fail', 'Failing checks', summary.fail, 'text-accent'],
           ['not_evaluated', 'Not evaluated', summary.not_evaluated, 'text-warn'],
           ['pass', 'Passing checks', summary.pass, 'text-ok'],
           ['not_applicable', 'Not applicable', summary.not_applicable, 'text-soft'],
@@ -1492,8 +1590,8 @@ export default function Posture() {
                   )}
 
                   {!liveRun && conn.status === 'error' && conn.last_error_summary && (
-                    <div role="alert" className="p-2.5 rounded border border-bad/30 bg-bad/5 text-xs text-ink flex items-start gap-2">
-                      <AlertTriangle size={13} className="text-bad shrink-0 mt-0.5" aria-hidden="true" />
+                    <div role="alert" className="p-2.5 rounded border border-accent/30 bg-accent/5 text-xs text-ink flex items-start gap-2">
+                      <AlertTriangle size={13} className="text-accent shrink-0 mt-0.5" aria-hidden="true" />
                       <span className="break-words">{conn.last_error_summary}</span>
                     </div>
                   )}
@@ -1531,7 +1629,7 @@ export default function Posture() {
                         type="button"
                         onClick={() => void handleDisconnect(conn)}
                         disabled={busyConnId === conn.id}
-                        className="btn-mini inline-flex items-center gap-1.5 touch-target text-warn sm:ml-auto"
+                        className="btn-mini inline-flex items-center gap-1.5 touch-target !text-warn sm:ml-auto"
                         data-testid={`disconnect-btn-${conn.id}`}
                         title={suspended ? 'Disconnect remains available while paused so credentials can always be revoked' : undefined}
                       >
@@ -1674,7 +1772,7 @@ export default function Posture() {
                             type="button"
                             onClick={() => setSelectedCheck(check)}
                             className="btn-mini touch-target"
-                            aria-label={`Inspect ${check.title}`}
+                            aria-label={`Inspect ${check.title} for ${envName}`}
                           >
                             INSPECT
                           </button>

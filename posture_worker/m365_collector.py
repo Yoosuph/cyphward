@@ -502,7 +502,7 @@ async def _check_mfa_registration(
         pct = round(((members_total - members_no_mfa) / members_total) * 100, 1)
         c_usr = _make_check(
             usr_key, title=usr_title, status="fail", reason_code="users_missing_mfa",
-            summary=f"{members_no_mfa} of {members_total} member account(s) lack MFA registration ({pct}% coverage).",
+            summary=f"{members_no_mfa} of {members_total} member account(s) lack MFA registration.",
             resources_evaluated=members_total, resources_failing=members_no_mfa,
             evidence={"members_total": members_total, "members_with_mfa": members_total - members_no_mfa,
                       "members_without_mfa": members_no_mfa, "coverage_percent": pct, "truncated": truncated},
@@ -533,7 +533,7 @@ async def _check_mfa_registration(
     else:
         c_usr = _make_check(
             usr_key, title=usr_title, status="pass", reason_code="all_members_mfa_registered",
-            summary=f"All {members_total} Microsoft 365 member account(s) have MFA registered (100% coverage).",
+            summary=f"All {members_total} Microsoft 365 member account(s) have MFA registered.",
             resources_evaluated=members_total, resources_failing=0,
             evidence={"members_total": members_total, "members_with_mfa": members_total,
                       "members_without_mfa": 0, "coverage_percent": 100.0},

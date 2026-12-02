@@ -184,8 +184,8 @@ try {
   page.on('console', m => {
     if (m.type() !== 'error') return;
     const t = m.text();
-    // Expected browser network logs from intentional 403/404 test cases and aborted off-origin font requests.
-    if (/Failed to load resource: (net::ERR_FAILED|the server responded with a status of (403|404))/.test(t)) return;
+    // Expected browser network logs from intentional 403/404/503 test cases and aborted off-origin font requests.
+    if (/Failed to load resource: (net::ERR_FAILED|the server responded with a status of (403|404|503))/.test(t)) return;
     errors.push(`console.error: ${t}`);
   });
 
@@ -197,6 +197,8 @@ try {
   }, user);
 
   let mode = 'ready'; // 'disabled' | 'starter' | 'ready' | 'suspended'
+  let failPrepare = false;
+  let prepareCalls = 0;
   let lastCreatedPayload = null;
   let runPolls = 0;
 
@@ -231,6 +233,8 @@ try {
       return void req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     }
     if (p.endsWith('/posture/connections/aws/prepare')) {
+      prepareCalls += 1;
+      if (failPrepare) return void req.respond({ status: 503, contentType: 'application/json', body: '{"detail":"Temporarily unavailable"}' });
       return void req.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(AWS_PREP) });
     }
     if (p.endsWith('/posture/connections') && req.method() === 'POST') {
@@ -446,6 +450,13 @@ try {
   await page.waitForSelector('[data-testid="aws-connect-form"]', { timeout: 10000 });
   const awsText = await page.evaluate(() => document.body.innerText);
   assert.ok(awsText.includes(AWS_PREP.external_id), 'AWS ExternalId rendered');
+  // Verify Terraform HCL uses jsonencode(...) rather than <<EOF heredoc.
+  await page.evaluate(() => {
+    const btn = [...document.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Terraform HCL');
+    btn?.click();
+  });
+  const tfText = await page.evaluate(() => document.body.innerText);
+  assert.ok(tfText.includes('jsonencode(') && !tfText.includes('<<EOF'), 'Terraform uses jsonencode without <<EOF');
   await clickVisible('[data-testid="provider-pick-m365"]');
   await page.waitForSelector('[data-testid="m365-connect-form"]', { timeout: 10000 });
   const m365Text = await page.evaluate(() => document.body.innerText);
@@ -460,10 +471,48 @@ try {
   await page.waitForFunction(() => !document.querySelector('.drawer.open'), { timeout: 10000 });
   assert.equal(lastCreatedPayload?.provider, 'microsoft_365');
   assert.equal(lastCreatedPayload?.display_name, 'Treasury M365');
-  console.log('  ok  AWS & M365 setup drawers render, validate, and submit cleanly');
+  // H-2: Plaintext secret MUST NOT linger anywhere in DOM after drawer closes.
+  const leakedSetup = await page.evaluate(() => document.body.innerHTML.includes('SuperSecret~Fixture123'));
+  assert.equal(leakedSetup, false, 'M365 secret must not linger in DOM after SetupDrawer closes');
+  console.log('  ok  AWS (jsonencode) & M365 setup drawers render, submit, and clear secrets cleanly');
+
+  // 4b. Wait for live run poll to complete & re-enable Edit, then verify H-2 Edit drawer secret wipe + H-1 prepare 503 non-loop.
+  await page.waitForFunction(
+    id => {
+      const btn = document.querySelector(`[data-testid="edit-btn-${id}"]`);
+      return Boolean(btn && !btn.disabled);
+    },
+    { timeout: 10000 },
+    CONNECTIONS[1].id,
+  );
+  assert.ok(runPolls >= 1, 'Live run poll should have completed and re-enabled Edit');
+  await clickVisible(`[data-testid="edit-btn-${CONNECTIONS[1].id}"]`);
+  await waitDrawerInView();
+  await page.waitForSelector('[data-testid="edit-connection-form"]', { timeout: 10000 });
+  await page.type('[data-testid="edit-connection-form"] input[type="password"]', 'RotatedSecret~ShouldWipe99');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.drawer.open'), { timeout: 10000 });
+  const leakedEdit = await page.evaluate(() =>
+    [...document.querySelectorAll('input')].some(i => i.value.includes('RotatedSecret~ShouldWipe99'))
+    || document.body.innerHTML.includes('RotatedSecret~ShouldWipe99'),
+  );
+  assert.equal(leakedEdit, false, 'EditConnectionDrawer must wipe secret from DOM immediately on close');
+
+  failPrepare = true;
+  prepareCalls = 0;
+  await page.goto(`${baseUrl}/posture?case=prep-fail`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.waitForSelector('[data-testid="connect-environment-btn"]', { timeout: 20000 });
+  await page.click('[data-testid="connect-environment-btn"]');
+  await waitDrawerInView();
+  await new Promise(r => setTimeout(r, 600));
+  assert.equal(prepareCalls, 1, `AWS prepare failure must fire once, not loop (got ${prepareCalls})`);
+  failPrepare = false;
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.querySelector('.drawer.open'), { timeout: 10000 });
+  console.log('  ok  Edit drawer wipes secrets on close and AWS prepare failure does not loop');
 
   // 5. Check Detail Drawer + Escape close.
-  await clickVisible('[aria-label="Inspect S3 default encryption enabled"]');
+  await clickVisible('[aria-label="Inspect S3 default encryption enabled for AWS Production"]');
   await waitDrawerInView();
   await page.waitForSelector('[data-testid="check-detail-drawer"]', { timeout: 10000 });
   const detailText = await page.$eval('[data-testid="check-detail-drawer"]', el => el.textContent || '');

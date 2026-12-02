@@ -278,7 +278,7 @@ function RequirementRow({ req, zone, told }: { req: ComplianceRequirement; zone:
                         </span>
                         <span className="flex flex-wrap items-center gap-2">
                           <span className="uppercase"><StatusChip level={chip.level}>{chip.label}</StatusChip></span>
-                          {c.expired && <span className="tag uppercase text-warn">Expired</span>}
+                          {c.expired && <span className="tag uppercase !text-warn">Expired</span>}
                         </span>
                       </div>
                       <p className="text-xs text-soft mt-1.5 break-words">

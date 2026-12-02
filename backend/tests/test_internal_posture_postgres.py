@@ -31,6 +31,7 @@ from psycopg.rows import dict_row
 from backend.app.core import config, sessions
 from backend.app.main import app
 from backend.app.posture import crypto, store as posture_store
+from backend.app.snapshots import builder as snapshot_builder
 from backend.tests.test_owner_phase1_postgres import _admin, _customer_token, more  # noqa: F401
 from backend.tests.test_owner_views_postgres import ORIGIN, _signed_in, urls, world  # noqa: F401
 
@@ -719,7 +720,8 @@ def test_compliance_snapshot_pack_and_reviewer_end_to_end(env, urls, world):
         pdf1 = client.get(f"/api/v1/packs/{pack1['id']}/pdf", headers=hdrs)
         assert pdf1.status_code == 200 and pdf1.content.startswith(b"%PDF-")
 
-        # Adding a new posture check changes POSTURE_FENCE_SQL -> next pack creates a new snapshot!
+        # Adding a new posture check changes POSTURE_FENCE_SQL -> fence changes and next pack creates a new snapshot!
+        fence_before = snapshot_builder.fence(org_id)
         assert client.post(f"/api/v1/posture/connections/{aws_id}/collect", headers=hdrs).status_code == 202
         j2 = client.post("/api/v1/posture-worker/claim", headers=_worker_headers()).json()
         assert client.post(
@@ -740,9 +742,25 @@ def test_compliance_snapshot_pack_and_reviewer_end_to_end(env, urls, world):
                 ],
             },
         ).status_code == 202
+        fence_after = snapshot_builder.fence(org_id)
+        assert fence_after != fence_before
         p2 = client.post("/api/v1/packs", headers=hdrs, json={"kind": "readiness_pack"})
         assert p2.status_code == 201, p2.text
         assert p2.json()["pack"]["snapshot_id"] != pack1["snapshot_id"]
+
+        # 3b. Growth sees internal_posture on snapshot reads, Starter downgrade NEVER leaks it (H-3).
+        snap_growth = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
+        assert snap_growth.status_code == 200 and "internal_posture" in snap_growth.json()["snapshot"]["content"]
+        with _admin(urls) as conn:
+            conn.execute("UPDATE organizations SET plan = 'starter' WHERE id = %s", (org_id,))
+        try:
+            snap_starter = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
+            assert snap_starter.status_code == 200, snap_starter.text
+            assert "internal_posture" not in snap_starter.json()["snapshot"]["content"]
+            assert "Core Banking AWS Account" not in snap_starter.text
+        finally:
+            with _admin(urls) as conn:
+                conn.execute("UPDATE organizations SET plan = 'growth' WHERE id = %s", (org_id,))
 
         # 4. External Reviewer receives allow-listed internal_posture summary with ZERO sensitive leakage.
         with _admin(urls) as conn:

@@ -239,7 +239,7 @@ def _attach_policy_mentions(views: List[Dict[str, Any]]) -> None:
                                                        "url": domain["details"].get("url")})
 
 
-def overview(org: Dict[str, Any]) -> Dict[str, Any]:
+def _overview_with_ctx(org: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any]]:
     org_id = str(org["id"])
     plan = _plan(org)
     ctx = _context(org_id)
@@ -256,7 +256,7 @@ def overview(org: Dict[str, Any]) -> Dict[str, Any]:
             "requirements": [] if locked else items,
             "requirement_count": len(items),
         })
-    return {
+    return ({
         "disclaimer": DISCLAIMER,
         "note": C1_NOTE + (BROWSER_NOTE if browser_observation.enabled() else "") + (posture_observation.POSTURE_NOTE if posture_observation.enabled() else ""),
         "register": {"version": REGISTER["version"], "title": REGISTER["title"],
@@ -265,7 +265,11 @@ def overview(org: Dict[str, Any]) -> Dict[str, Any]:
         "readiness": mapping.readiness(v["status"] for v in views),
         "domains": [{"id": str(d["id"]), "domain": d["domain"]} for d in ctx["domains"]],
         "groups": groups,
-    }
+    }, ctx)
+
+
+def overview(org: Dict[str, Any]) -> Dict[str, Any]:
+    return _overview_with_ctx(org)[0]
 
 
 def requirement_detail(org: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:

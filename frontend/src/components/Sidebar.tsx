@@ -37,7 +37,7 @@ const NAV = [
   { to: '/settings', label: 'SETTINGS', idx: '10', icon: Sliders, end: false },
 ];
 
-const STAFF_NAV = { to: '/platform', label: 'PLATFORM', idx: '09', icon: Terminal, end: false };
+const STAFF_NAV = { to: '/platform', label: 'PLATFORM', idx: '11', icon: Terminal, end: false };
 
 interface SidebarProps {
   open?: boolean;

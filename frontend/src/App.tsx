@@ -81,10 +81,10 @@ const SECTION_BY_PATH: Record<string, { idx: string; label: string }> = {
   '/domains': { idx: '05', label: 'DOMAINS' },
   '/remediation': { idx: '06', label: 'REMEDIATION' },
   '/reports': { idx: '07', label: 'REPORTS' },
-  '/settings': { idx: '08', label: 'SETTINGS' },
-  '/platform': { idx: '09', label: 'PLATFORM' },
-  '/comply': { idx: '10', label: 'COMPLIANCE' },
-  '/posture': { idx: '11', label: 'INTERNAL POSTURE' },
+  '/posture': { idx: '08', label: 'INTERNAL POSTURE' },
+  '/comply': { idx: '09', label: 'COMPLIANCE' },
+  '/settings': { idx: '10', label: 'SETTINGS' },
+  '/platform': { idx: '11', label: 'PLATFORM' },
 };
 
 /** Fallback while a route-split page chunk downloads. */

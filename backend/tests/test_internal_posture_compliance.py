@@ -8,6 +8,7 @@ from backend.app.compliance import posture_observation, register as compliance_r
 from backend.app.core import config
 from backend.app.packs import document as pack_doc, render as pack_render
 from backend.app.posture import contracts
+from backend.app.snapshots import store as snapshot_store
 
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
@@ -558,8 +559,7 @@ def test_reviewer_overview_includes_allowlisted_internal_posture(monkeypatch):
             }
         ],
     }
-    monkeypatch.setattr(compliance_status, "overview", lambda org: fake_overview)
-    monkeypatch.setattr(posture_observation, "load_context", lambda org_id: p_ctx)
+    monkeypatch.setattr(compliance_status, "_overview_with_ctx", lambda org: (fake_overview, {"posture": p_ctx}))
     monkeypatch.setattr(reviewer, "_answer_values", lambda org_id: {})
     monkeypatch.setattr(reviewer, "execute_one", lambda *a, **k: {"reviewed": [], "clauses": []})
 
@@ -593,3 +593,80 @@ def test_posture_observation_static_text_has_no_verdict_language():
         lowered = text.lower()
         for word in BANNED:
             assert word not in lowered, f"banned word {word!r} in {text!r}"
+
+
+def test_starter_snapshot_for_plan_strips_internal_posture():
+    snap = _pack_snapshot(with_posture=True)
+    assert "internal_posture" in snapshot_store.for_plan(snap, starter=False)
+    starter_view = snapshot_store.for_plan(snap, starter=True)
+    assert "internal_posture" not in starter_view
+    assert starter_view["compliance"]["locked"] is True
+
+
+def test_prioritised_gaps_ranks_critical_cloud_gap_above_low_external_finding():
+    low_ext = {
+        "key": "ndpa.s39.web_security_headers",
+        "group": "security",
+        "status": "gap",
+        "findings": [{"severity": "low"}],
+        "cloud_checks": [],
+    }
+    crit_cloud = {
+        "key": "ndpa.s39.access_control_mfa",
+        "group": "internal_security",
+        "status": "gap",
+        "findings": [],
+        "cloud_checks": [{"severity": "critical", "status": "fail"}],
+    }
+    ordered = pack_doc.prioritised_gaps([low_ext, crit_cloud])
+    assert ordered[0]["key"] == "ndpa.s39.access_control_mfa"
+
+
+def test_pack_uses_human_status_labels_and_zero_percent_signs():
+    snap_row = {"id": "snap-h", "seq": 2, "content_sha256": "b" * 64}
+    snap = _pack_snapshot(with_posture=True)
+    snap["internal_posture"]["checks"].append({
+        "connection_id": "a1",
+        "connection_name": "AWS Prod",
+        "provider": "microsoft_365",
+        "provider_label": "Microsoft 365",
+        "check_key": "m365.identity.user_mfa_coverage",
+        "title": "Workforce MFA registration",
+        "severity": "high",
+        "status": "not_evaluated",
+        "reason_code": "permission_denied",
+        "summary": "2 of 10 member account(s) lack MFA registration.",
+        "resources_evaluated": 10,
+        "resources_failing": 2,
+        "observed_at": NOW.isoformat(),
+    })
+    doc = pack_doc.build_v2("readiness_pack", snap_row, snap, NOW, None, "pack-h")
+    html = pack_render.to_html(doc)
+    assert "Not evaluated" in html
+    assert "Connected" in html
+    assert "not_evaluated" not in html
+    assert "s-gap" in html and "s-present" in html and "s-await" in html
+    pdf_bytes = pack_render.to_pdf(doc)
+    assert pdf_bytes.startswith(b"%PDF-")
+    extracted = pack_render.pdf_extract_text(pdf_bytes)
+    assert "%" not in extracted and "percent" not in extracted.lower()
+
+
+def test_posture_observation_defensive_edge_cases():
+    # Naive `now` normalized cleanly; `enabled=False` returns awaiting_input
+    req = _req("ndpa.s39.backup_recovery")
+    naive_now = datetime(2026, 12, 2, 12, 0)
+    ctx_disabled = {"enabled": False, "connections": [_conn("a1", "aws")], "checks": [_check_row("a1", "aws.rds.encrypted_and_backed_up", "fail")]}
+    assert posture_observation.requirement_status(req, ctx_disabled, now=naive_now)["status"] == "awaiting_input"
+    assert posture_observation.frozen_snapshot_section(ctx_disabled) is None
+
+    # Disconnected connections & orphaned checks stripped from frozen snapshot section
+    ctx_mixed = {
+        "enabled": True,
+        "connections": [_conn("a1", "aws", status="disconnected")],
+        "checks": [_check_row("a1", "aws.rds.encrypted_and_backed_up", "pass")],
+    }
+    assert posture_observation.frozen_snapshot_section(ctx_mixed) is None
+
+    # Non-UTC ISO strings normalize to UTC
+    assert posture_observation._iso("2026-12-02T13:00:00+01:00") == "2026-12-02T12:00:00+00:00"
