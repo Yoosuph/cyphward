@@ -66,6 +66,7 @@ const Reports = lazy(appPageLoaders['/reports']);
 const Platform = lazy(appPageLoaders['/platform']);
 const Compliance = lazy(appPageLoaders['/comply']);
 const Reviews = lazy(() => import('./pages/Reviews'));
+const ReviewAccept = lazy(() => import('./pages/ReviewAccept'));
 import CyphBotDrawer from './components/CyphBotDrawer';
 import CyphBotFloatingButton from './components/CyphBotFloatingButton';
 import MobileMenuSheet from './components/MobileMenuSheet';
@@ -181,7 +182,8 @@ function AppShell() {
   // on create-org, which silently skipped verify-domain on reload.
   const onboardingRoute: Record<string, string> = {
     verify_email: '/onboarding/verify-email',
-    create_org: '/onboarding/create-org',
+    // The set-up layout decides: a person with a reviewer invitation or grant goes to /reviews instead.
+    create_org: '/onboarding',
     add_domain: '/onboarding/add-domain',
     verify_domain: '/onboarding/verify-domain',
   };
@@ -361,6 +363,8 @@ export default function App() {
 
             {/* Reviewer area (C6): outside AppShell, whose onboarding gate would send a reviewer without a workspace to setup. */}
             <Route path="/reviews" element={<Reviews />} />
+            {/* The emailed invitation: public, shows only the organisation's name, the reviewer type and the end date. */}
+            <Route path="/reviews/accept" element={<ReviewAccept />} />
 
             {/* Authenticated App Routes — Protected inside AppShell */}
             <Route element={<AppShell />}>

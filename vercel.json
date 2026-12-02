@@ -165,6 +165,17 @@
       "permanent": false
     },
     {
+      "source": "/reviews/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "cyphward.com"
+        }
+      ],
+      "destination": "https://app.cyphward.com/reviews/:path*",
+      "permanent": false
+    },
+    {
       "source": "/(overview|assets|findings|scans|domains|remediation|reports|settings|analytics|comply|reviews|dashboard|copilot|detect|score|academy|sso|platform)",
       "has": [
         {
@@ -184,6 +195,17 @@
         }
       ],
       "destination": "https://app.cyphward.com/onboarding/:path*",
+      "permanent": false
+    },
+    {
+      "source": "/reviews/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "auth.cyphward.com"
+        }
+      ],
+      "destination": "https://app.cyphward.com/reviews/:path*",
       "permanent": false
     },
     {
@@ -268,6 +290,10 @@
     },
     {
       "source": "/onboarding/:path*",
+      "destination": "/app.html"
+    },
+    {
+      "source": "/reviews/:path*",
       "destination": "/app.html"
     },
     {

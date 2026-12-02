@@ -13,7 +13,13 @@ learns nothing about which organisations, grants or accounts exist.
 
 A reviewer can do two things, both append-only and both audited (without the free text): record that they
 reviewed a requirement, and mark an organisation's clause reference as reviewed. Neither changes any
-evidence status.
+evidence status. The workspace saves both in one request (`record_combined`): one transaction, both records
+and both audit rows, or nothing.
+
+Reviewer experience (20261108100000): the owner chooses a reviewer type when granting; on their first visit the
+reviewer gives their firm name and, for a DPCO practitioner, their NDPC licence number. Those details are stored on
+the grant as provided and always labelled so. Only the Cyphward owner console records a licence check
+(compliance/reviewer_licence.py, kept out of this module so it never touches the owner tables).
 """
 import logging
 import re
@@ -40,7 +46,17 @@ DENIED = "Reviewer access is not available for this organisation."
 EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 ACTIONS = {"granted": "compliance.reviewer.granted", "replaced": "compliance.reviewer.replaced",
            "revoked": "compliance.reviewer.revoked", "session": "compliance.reviewer.session",
-           "review": "compliance.reviewer.review_recorded", "clause": "compliance.reviewer.clause_recorded"}
+           "review": "compliance.reviewer.review_recorded", "clause": "compliance.reviewer.clause_recorded",
+           "details": "compliance.reviewer.details_provided", "details_edit": "compliance.reviewer.details_updated",
+           "invited": "compliance.reviewer.invitation_sent"}
+REVIEWER_TYPES = practitioner.REVIEWER_TYPES
+EXPIRING_SOON_DAYS = 7
+FIRM_MAX = 120
+LICENCE_MAX = 40
+# Letters in any script, digits, spaces and the punctuation firm names use. The licence number is free text because the
+# official format cannot be confirmed: only its length and characters are checked, never a pattern.
+FIRM_CHARS = re.compile(r"^[^\W_](?:[\w &.,'()/+-]*[\w.)])?$")
+LICENCE_CHARS = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 /.-]{2,39}$")
 
 
 class GrantError(ValueError):
@@ -78,6 +94,8 @@ def normalise_email(value: Optional[str]) -> str:
 
 ACTIVE_SQL = """
     SELECT g.id AS grant_id, g.org_id, g.purpose, g.expires_at, g.granted_at,
+           g.reviewer_type, g.firm_name, g.licence_number, g.details_provided_at,
+           g.licence_check_at, g.licence_check_withdrawn_at,
            p.id AS user_id, p.full_name, p.email
     FROM compliance_reviewer_grants g
     JOIN profiles p ON p.id = %(uid)s AND lower(p.email) = g.reviewer_email AND p.email_verified_at IS NOT NULL
@@ -104,7 +122,9 @@ def _uuid(value: Any) -> Optional[str]:
 def active_grants(user_id: str, session_id: Optional[str]) -> List[Dict[str, Any]]:
     """Every organisation this account may review right now, with the organisation's name."""
     rows = execute_query(
-        "SELECT a.grant_id, a.org_id, a.purpose, a.expires_at, o.name AS org_name "
+        "SELECT a.grant_id, a.org_id, a.purpose, a.expires_at, a.reviewer_type, a.firm_name, a.licence_number, "
+        "a.details_provided_at, o.name AS org_name, "
+        "GREATEST(0, CEIL(EXTRACT(EPOCH FROM (a.expires_at - clock_timestamp())) / 86400))::int AS days_left "
         f"FROM ({ACTIVE_SQL}) a JOIN organizations o ON o.id = a.org_id ORDER BY o.name, a.grant_id",
         {"uid": str(user_id), "sid": _uuid(session_id)}) or []
     return rows
@@ -176,10 +196,13 @@ def _lock(conn, key: str) -> None:
 GRANT_COLUMNS = "id, org_id, reviewer_email, purpose, granted_by, granted_at, expires_at, revoked_at, revoked_by"
 
 
-def grant_access(org: Dict[str, Any], owner_id: str, email: str, days: int, purpose: str) -> Dict[str, Any]:
+def grant_access(org: Dict[str, Any], owner_id: str, email: str, days: int, purpose: str,
+                 reviewer_type: str = "dpco_practitioner") -> Dict[str, Any]:
     """Grant (or replace) one reviewer's access in ONE transaction: the previous grant for the same person is
     revoked, the new one inserted and both audited, or nothing happens. A grant is never extended in place."""
     reviewer = normalise_email(email)
+    if reviewer_type not in REVIEWER_TYPES:
+        raise GrantError("Choose DPCO practitioner or Outsourced DPO.")
     if not MIN_DAYS <= int(days) <= MAX_DAYS:
         raise GrantError(f"Access can last from {MIN_DAYS} to {MAX_DAYS} days.")
     try:
@@ -202,8 +225,8 @@ def grant_access(org: Dict[str, Any], owner_id: str, email: str, days: int, purp
                     "RETURNING id, expires_at, revoked_at", (owner_id, org_id, reviewer)).fetchall()
                 row = conn.execute(
                     f"INSERT INTO compliance_reviewer_grants (org_id, reviewer_email, purpose, granted_by, granted_at, "
-                    f"expires_at) VALUES (%s, %s, %s, %s, now(), now() + make_interval(days => %s)) "
-                    f"RETURNING {GRANT_COLUMNS}", (org_id, reviewer, text, owner_id, int(days))).fetchone()
+                    f"expires_at, reviewer_type) VALUES (%s, %s, %s, %s, now(), now() + make_interval(days => %s), %s) "
+                    f"RETURNING {GRANT_COLUMNS}", (org_id, reviewer, text, owner_id, int(days), reviewer_type)).fetchone()
                 for prior in old:
                     conn.execute(
                         "INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata) "
@@ -215,7 +238,7 @@ def grant_access(org: Dict[str, Any], owner_id: str, email: str, days: int, purp
                     "VALUES (%s, %s, %s, 'reviewer_grant', %s, %s)",
                     (org_id, owner_id, ACTIONS["granted"], str(row["id"]),
                      Jsonb({"grant_id": str(row["id"]), "days": int(days), "expires_at": row["expires_at"].isoformat(),
-                            "replaced_grant_ids": [str(p["id"]) for p in old]})))
+                            "reviewer_type": reviewer_type, "replaced_grant_ids": [str(p["id"]) for p in old]})))
     except psycopg.errors.LockNotAvailable as exc:
         raise Busy("Another change to this reviewer's access is in progress.") from exc
     return row
@@ -265,18 +288,58 @@ def grant_status(row: Dict[str, Any], used: bool, now: datetime) -> str:
     return "active" if used else "pending"
 
 
+def days_left(expires_at: datetime, now: datetime) -> int:
+    """Whole days until the grant ends, rounded up (0 once it has ended)."""
+    seconds = (expires_at - now).total_seconds()
+    return max(0, int(-(-seconds // 86400)))
+
+
 def list_grants(org_id: str) -> List[Dict[str, Any]]:
+    """Every grant of the organisation, newest first, for the owner's grant cards. Every key is always present (null
+    when it does not apply), so a new grant reads the same whether or not the address has an account."""
     now = (execute_one("SELECT clock_timestamp() AS t") or {})["t"]
     rows = execute_query(
-        f"SELECT {GRANT_COLUMNS}, (SELECT full_name FROM profiles WHERE id = granted_by) AS granted_by_name "
-        "FROM compliance_reviewer_grants WHERE org_id = %s ORDER BY granted_at DESC, id LIMIT 200", (str(org_id),)) or []
-    used = {r["resource_id"] for r in execute_query(
-        "SELECT DISTINCT resource_id FROM audit_log WHERE org_id = %s AND action = %s",
+        f"SELECT {GRANT_COLUMNS}, g.reviewer_type, g.firm_name, g.licence_number, g.details_provided_at, "
+        "g.licence_check_at, g.licence_check_withdrawn_at, "
+        "(SELECT full_name FROM profiles WHERE id = g.granted_by) AS granted_by_name, "
+        "(SELECT count(DISTINCT requirement_key) FROM compliance_practitioner_reviews r WHERE r.grant_id = g.id) AS reviewed, "
+        "(SELECT count(DISTINCT requirement_key) FROM compliance_clause_verifications c WHERE c.grant_id = g.id) AS clause_checks, "
+        "GREATEST((SELECT max(reviewed_at) FROM compliance_practitioner_reviews r WHERE r.grant_id = g.id), "
+        "         (SELECT max(verified_at) FROM compliance_clause_verifications c WHERE c.grant_id = g.id), "
+        "         g.details_provided_at) AS last_record_at "
+        "FROM compliance_reviewer_grants g WHERE g.org_id = %s ORDER BY g.granted_at DESC, g.id LIMIT 200",
+        (str(org_id),)) or []
+    seen = {r["resource_id"]: r["at"] for r in execute_query(
+        "SELECT resource_id, max(created_at) AS at FROM audit_log WHERE org_id = %s AND action = %s GROUP BY resource_id",
         (str(org_id), ACTIONS["session"])) or []}
-    return [{"id": str(r["id"]), "reviewer_email": r["reviewer_email"], "purpose": r["purpose"],
-             "status": grant_status(r, str(r["id"]) in used, now), "granted_at": _iso(r["granted_at"]),
-             "granted_by_name": r.get("granted_by_name"), "expires_at": _iso(r["expires_at"]),
-             "revoked_at": _iso(r["revoked_at"])} for r in rows]
+    invited = {r["resource_id"]: r for r in execute_query(
+        "SELECT resource_id, max(created_at) AS at, count(*) AS n FROM audit_log WHERE org_id = %s AND action = %s "
+        "GROUP BY resource_id", (str(org_id), ACTIONS["invited"])) or []}
+    out = []
+    for r in rows:
+        gid = str(r["id"])
+        state = grant_status(r, gid in seen, now)
+        live = state in ("pending", "active")
+        last = max([t for t in (r.get("last_record_at"), seen.get(gid)) if t is not None], default=None)
+        left = days_left(r["expires_at"], now) if live else 0
+        details = practitioner.reviewer_details(r)
+        out.append({
+            "id": gid, "reviewer_email": r["reviewer_email"], "purpose": r["purpose"],
+            "status": state, "granted_at": _iso(r["granted_at"]),
+            "granted_by_name": r.get("granted_by_name"), "expires_at": _iso(r["expires_at"]),
+            "revoked_at": _iso(r["revoked_at"]),
+            "reviewer_type": r.get("reviewer_type"), "reviewer_type_label": REVIEWER_TYPES.get(r.get("reviewer_type") or ""),
+            "firm_name": details["firm_name"] if details else None,
+            "licence_number": details["licence_number"] if details else None,
+            "details_provided_at": _iso(r.get("details_provided_at")),
+            "details_label": details["label"] if details else None,
+            "days_left": left, "expiring_soon": live and left <= EXPIRING_SOON_DAYS,
+            "progress": {"reviewed": int(r.get("reviewed") or 0), "clause_checks": int(r.get("clause_checks") or 0)},
+            "last_activity_at": _iso(last),
+            "invitation": {"sent_count": int((invited.get(gid) or {}).get("n") or 0),
+                           "last_sent_at": _iso((invited.get(gid) or {}).get("at"))},
+        })
+    return out
 
 
 def activity(org_id: str, limit: int = 100) -> List[Dict[str, Any]]:
@@ -330,8 +393,21 @@ DOMAIN_KEYS = ("status", "status_label", "source", "source_label", "reason", "re
 ANSWER_KEYS = ("question_key", "status", "status_label", "reason", "reason_text", "answered", "owner_name", "expires_at")
 
 
+REVIEW_KEYS = ("outcome", "outcome_label", "reviewer_name", "reviewer_domain", "reviewed_at", "comment", "label")
+CLAUSE_KEYS = ("verified", "reviewer_name", "reviewer_domain", "at", "note", "label")
+
+
+def _nested(value: Optional[Dict[str, Any]], keys: tuple) -> Optional[Dict[str, Any]]:
+    """The notes on file are allow-listed too: another reviewer's firm and licence number never reach a reviewer."""
+    return {k: value.get(k) for k in keys if k in value} if value else value
+
+
 def _project(view: Dict[str, Any], values: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     out = {k: view.get(k) for k in REQUIREMENT_KEYS if k in view}
+    if "practitioner_review" in out:
+        out["practitioner_review"] = _nested(out["practitioner_review"], REVIEW_KEYS)
+    if "clause_review" in out:
+        out["clause_review"] = _nested(out["clause_review"], CLAUSE_KEYS)
     out["sources"] = [{k: x.get(k) for k in SOURCE_KEYS} for x in view.get("sources") or []]
     out["answers"] = [{**{k: a.get(k) for k in ANSWER_KEYS}, **values.get(a["question_key"], {"value": None, "date": None})}
                       for a in view.get("answers") or []]
@@ -353,7 +429,31 @@ def overview(ctx: Dict[str, Any]) -> Dict[str, Any]:
     return {"disclaimer": data["disclaimer"], "note": data["note"], "register": data["register"],
             "readiness": data["readiness"], "groups": groups, "domain_count": len(data["domains"]),
             "organisation": {"id": str(org["id"]), "name": org["name"]},
-            "grant": {"id": str(ctx["grant_id"]), "purpose": ctx["purpose"], "expires_at": _iso(ctx["expires_at"])}}
+            "grant": {"id": str(ctx["grant_id"]), "purpose": ctx["purpose"], "expires_at": _iso(ctx["expires_at"]),
+                      **grant_profile(ctx)},
+            "progress": progress(ctx)}
+
+
+def grant_profile(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """The reviewer's own grant: its type and the details they gave (their own, so shown back to them as stored)."""
+    kind = ctx.get("reviewer_type")
+    return {"reviewer_type": kind, "reviewer_type_label": REVIEWER_TYPES.get(kind or ""),
+            "licence_number_asked": kind == "dpco_practitioner",
+            "details": ({"firm_name": ctx["firm_name"], "licence_number": ctx.get("licence_number"),
+                         "provided_at": _iso(ctx.get("details_provided_at")),
+                         "label": practitioner.licence_label(ctx)} if ctx.get("firm_name") else None),
+            "details_required": not ctx.get("firm_name")}
+
+
+def progress(ctx: Dict[str, Any]) -> Dict[str, Any]:
+    """What this grant has recorded so far: the requirements reviewed and the clause references looked at."""
+    row = execute_one(
+        "SELECT (SELECT coalesce(array_agg(DISTINCT requirement_key ORDER BY requirement_key), '{}') "
+        "          FROM compliance_practitioner_reviews WHERE org_id = %(o)s AND grant_id = %(g)s) AS reviewed, "
+        "       (SELECT coalesce(array_agg(DISTINCT requirement_key ORDER BY requirement_key), '{}') "
+        "          FROM compliance_clause_verifications WHERE org_id = %(o)s AND grant_id = %(g)s) AS clauses",
+        {"o": str(ctx["org_id"]), "g": str(ctx["grant_id"])}) or {}
+    return {"reviewed_keys": list(row.get("reviewed") or []), "clause_keys": list(row.get("clauses") or [])}
 
 
 def requirement_detail(ctx: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:
@@ -383,57 +483,100 @@ def _same_request(row: Dict[str, Any], grant_id: str, key: str, columns: str, va
         raise GrantError("That request_key was already used for a different request.")
 
 
-def _write(ctx: Dict[str, Any], table: str, columns: str, values: tuple, action: str, resource_type: str,
-           meta: Dict[str, Any], key: str, request_key: Optional[str]) -> Dict[str, Any]:
-    """Insert one record under a SHARE lock on the grant, which makes a concurrent revocation wait, and audit it
-    in the same transaction. The table's own trigger re-checks the grant and the writer as the last line. A retry
-    with the same request key returns the record already written (and writes and audits nothing again)."""
+def _check_key(key: str, request_key: Optional[str]) -> None:
     if register_requirement(key) is None:
         raise NotFound()
     if request_key is not None and not KEY.match(request_key):
         raise GrantError("request_key must be 8-80 letters, digits or . _ : -")
+
+
+def _hold_grant_and_session(conn, ctx: Dict[str, Any], for_update: bool = False) -> None:
+    """Inside the caller's transaction: a lock on the live grant (FOR UPDATE when the caller will update the grant row
+    so concurrent calls never deadlock upgrading FOR SHARE -> FOR UPDATE; FOR SHARE otherwise so a concurrent
+    revocation waits) and a SHARE lock on the live session (a takeover that revokes it waits until this transaction
+    ends). Either one missing is NoAccess."""
+    conn.execute(f"SET LOCAL lock_timeout = '{LOCK_WAIT_MS}ms'")
+    lock = "FOR UPDATE" if for_update else "FOR SHARE"
+    live = conn.execute(
+        f"SELECT 1 FROM compliance_reviewer_grants WHERE id = %s AND org_id = %s AND revoked_at IS NULL "
+        f"AND expires_at > clock_timestamp() {lock}", (str(ctx["grant_id"]), str(ctx["org_id"]))).fetchone()
+    session = conn.execute(
+        "SELECT 1 FROM auth_sessions WHERE id = %s AND user_id = %s AND revoked_at IS NULL "
+        "AND expires_at > clock_timestamp() FOR SHARE", (ctx.get("session_id"), str(ctx["user_id"]))).fetchone()
+    if not live or not session:
+        raise NoAccess()
+
+
+def _prior(conn, table: str, org_id: str, request_key: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not request_key:
+        return None
+    return conn.execute(f"SELECT * FROM {table} WHERE org_id = %s AND request_key = %s", (org_id, request_key)).fetchone()
+
+
+def _insert(conn, ctx: Dict[str, Any], table: str, columns: str, values: tuple, action: str, resource_type: str,
+            meta: Dict[str, Any], key: str, request_key: Optional[str]) -> Dict[str, Any]:
+    """Insert one record and its audit row in the caller's transaction (after _hold_grant_and_session). The table's own
+    trigger re-checks the grant and the writer as the last line. A retry with the same request key returns the record
+    already written and writes and audits nothing again."""
     org_id, grant_id, user_id = str(ctx["org_id"]), str(ctx["grant_id"]), str(ctx["user_id"])
     domain = (ctx["email"].rsplit("@", 1)[-1].lower() or "unknown")[:253]
+    again = _prior(conn, table, org_id, request_key)
+    if again:
+        _same_request(again, grant_id, key, columns, values)
+        return again
+    placeholders = ", ".join(["%s"] * (len(values) + 7))
+    row = conn.execute(
+        f"INSERT INTO {table} (org_id, requirement_key, grant_id, reviewer_user_id, reviewer_name, "
+        f"reviewer_domain, request_key, {columns}) VALUES ({placeholders}) "
+        f"ON CONFLICT (org_id, request_key) WHERE request_key IS NOT NULL DO NOTHING RETURNING *",
+        (org_id, key, grant_id, user_id, _display_name(ctx), domain, request_key) + values).fetchone()
+    if row is None:  # a concurrent request with the same key won: return its record, write nothing
+        again = _prior(conn, table, org_id, request_key)
+        _same_request(again, grant_id, key, columns, values)
+        return again
+    conn.execute(
+        "INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (org_id, user_id, action, resource_type, str(row["id"]),
+         Jsonb({"grant_id": grant_id, "requirement_key": key, **meta})))
+    return row
+
+
+def _in_transaction(work):
+    """Run work(conn) in one transaction, mapping a lock wait to Busy and a trigger refusal to NoAccess."""
     try:
         with database.get_db() as conn:
             with conn.transaction():
-                conn.execute(f"SET LOCAL lock_timeout = '{LOCK_WAIT_MS}ms'")
-                live = conn.execute(
-                    "SELECT 1 FROM compliance_reviewer_grants WHERE id = %s AND org_id = %s AND revoked_at IS NULL "
-                    "AND expires_at > clock_timestamp() FOR SHARE", (grant_id, org_id)).fetchone()
-                # The session must still be live, and stays so until this write commits (a takeover that revokes it waits).
-                session = conn.execute(
-                    "SELECT 1 FROM auth_sessions WHERE id = %s AND user_id = %s AND revoked_at IS NULL "
-                    "AND expires_at > clock_timestamp() FOR SHARE", (ctx.get("session_id"), user_id)).fetchone()
-                if not live or not session:
-                    raise NoAccess()
-                if request_key:
-                    again = conn.execute(f"SELECT * FROM {table} WHERE org_id = %s AND request_key = %s",
-                                         (org_id, request_key)).fetchone()
-                    if again:
-                        _same_request(again, grant_id, key, columns, values)
-                        return again
-                placeholders = ", ".join(["%s"] * (len(values) + 7))
-                row = conn.execute(
-                    f"INSERT INTO {table} (org_id, requirement_key, grant_id, reviewer_user_id, reviewer_name, "
-                    f"reviewer_domain, request_key, {columns}) VALUES ({placeholders}) "
-                    f"ON CONFLICT (org_id, request_key) WHERE request_key IS NOT NULL DO NOTHING RETURNING *",
-                    (org_id, key, grant_id, user_id, _display_name(ctx), domain, request_key) + values).fetchone()
-                if row is None:  # a concurrent request with the same key won: return its record, write nothing
-                    again = conn.execute(f"SELECT * FROM {table} WHERE org_id = %s AND request_key = %s",
-                                         (org_id, request_key)).fetchone()
-                    _same_request(again, grant_id, key, columns, values)
-                    return again
-                conn.execute(
-                    "INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata) "
-                    "VALUES (%s, %s, %s, %s, %s, %s)",
-                    (org_id, user_id, action, resource_type, str(row["id"]),
-                     Jsonb({"grant_id": grant_id, "requirement_key": key, **meta})))
+                return work(conn)
     except psycopg.errors.LockNotAvailable as exc:
         raise Busy("The grant is being changed right now. Try again in a moment.") from exc
     except psycopg.errors.CheckViolation as exc:
         raise NoAccess() from exc
-    return row
+
+
+def _write(ctx: Dict[str, Any], table: str, columns: str, values: tuple, action: str, resource_type: str,
+           meta: Dict[str, Any], key: str, request_key: Optional[str]) -> Dict[str, Any]:
+    """One record under the grant and session locks, audited in the same transaction."""
+    _check_key(key, request_key)
+
+    def work(conn):
+        _hold_grant_and_session(conn, ctx)
+        return _insert(conn, ctx, table, columns, values, action, resource_type, meta, key, request_key)
+
+    return _in_transaction(work)
+
+
+REVIEW_TABLE, CLAUSE_TABLE = "compliance_practitioner_reviews", "compliance_clause_verifications"
+
+
+def _review_args(outcome: str, text: Optional[str], extra: Optional[Dict[str, Any]] = None):
+    return (REVIEW_TABLE, "outcome, comment", (outcome, text), ACTIONS["review"], "practitioner_review",
+            {"outcome": outcome, "has_comment": text is not None, **(extra or {})})
+
+
+def _clause_args(verified: bool, text: Optional[str], extra: Optional[Dict[str, Any]] = None):
+    return (CLAUSE_TABLE, "verified, note", (bool(verified), text), ACTIONS["clause"], "clause_verification",
+            {"verified": bool(verified), "has_note": text is not None, **(extra or {})})
 
 
 def record_review(ctx: Dict[str, Any], key: str, outcome: str, comment: Optional[str],
@@ -441,14 +584,145 @@ def record_review(ctx: Dict[str, Any], key: str, outcome: str, comment: Optional
     if outcome not in practitioner.OUTCOMES:
         raise GrantError("Choose one of the listed outcomes.")
     text = practitioner.clean_text(comment, "Comment")
-    row = _write(ctx, "compliance_practitioner_reviews", "outcome, comment", (outcome, text), ACTIONS["review"],
-                 "practitioner_review", {"outcome": outcome, "has_comment": text is not None}, key, request_key)
+    row = _write(ctx, *_review_args(outcome, text), key, request_key)
     return practitioner.review_view(row)
 
 
 def record_clause(ctx: Dict[str, Any], key: str, verified: bool, note: Optional[str],
                   request_key: Optional[str] = None) -> Dict[str, Any]:
     text = practitioner.clean_text(note, "Note")
-    row = _write(ctx, "compliance_clause_verifications", "verified, note", (bool(verified), text), ACTIONS["clause"],
-                 "clause_verification", {"verified": bool(verified), "has_note": text is not None}, key, request_key)
+    row = _write(ctx, *_clause_args(verified, text), key, request_key)
     return practitioner.clause_view(row)
+
+
+SAME_KEY_DIFFERENT = "That request_key was already used for a different request."
+
+
+def record_combined(ctx: Dict[str, Any], key: str, outcome: str, comment: Optional[str],
+                    clause_verified: Optional[bool], request_key: Optional[str] = None) -> Dict[str, Any]:
+    """The workspace's one action: the review and, when chosen, the clause reference check, in ONE transaction (both
+    records and both audit rows, or nothing), under the same grant and session locks as a single write. Both tables
+    stay append-only. The same request key is used in both tables (each has its own unique index), so a retry returns
+    what was written; a retry that differs in any part, including adding or dropping the clause check, is refused."""
+    if outcome not in practitioner.OUTCOMES:
+        raise GrantError("Choose one of the listed outcomes.")
+    text = practitioner.clean_text(comment, "Comment")
+    if outcome == "reviewed_with_comments" and text is None:
+        raise GrantError("Add a comment, or choose Reviewed.")
+    _check_key(key, request_key)
+    extra = {"combined": True}
+    review_args = _review_args(outcome, text, extra)
+    clause_args = _clause_args(bool(clause_verified), None, extra) if clause_verified is not None else None
+    org_id, grant_id = str(ctx["org_id"]), str(ctx["grant_id"])
+
+    def work(conn):
+        _hold_grant_and_session(conn, ctx)
+        if request_key:
+            _lock(conn, f"reviewer-record:{org_id}:{request_key}")
+        old_review = _prior(conn, REVIEW_TABLE, org_id, request_key)
+        old_clause = _prior(conn, CLAUSE_TABLE, org_id, request_key)
+        if old_review or old_clause:
+            if not old_review or (old_clause is None) != (clause_args is None):
+                raise GrantError(SAME_KEY_DIFFERENT)
+        review = _insert(conn, ctx, *review_args, key, request_key)
+        clause = _insert(conn, ctx, *clause_args, key, request_key) if clause_args else None
+        if clause is None and request_key and _prior(conn, CLAUSE_TABLE, org_id, request_key):
+            raise GrantError(SAME_KEY_DIFFERENT)  # a concurrent twin with a clause part won the key
+        return review, clause
+
+    review, clause = _in_transaction(work)
+    if str(review["grant_id"]) != grant_id:
+        raise GrantError(SAME_KEY_DIFFERENT)
+    return {"practitioner_review": practitioner.review_view(review),
+            "clause_review": practitioner.clause_view(clause) if clause else None}
+
+
+# ── Reviewer details (first visit to a grant) ─────────────────────────────
+
+
+def clean_details(reviewer_type: Optional[str], firm_name: Optional[str], licence_number: Optional[str]):
+    """Firm name: 2-120 characters, letters, digits, spaces and & . , ' ( ) / + -. Licence number (DPCO practitioner
+    only, required): 3-40 letters, digits, spaces and / . -, starting with a letter or digit. No format is enforced
+    because the official one cannot be confirmed. Both are screened for conclusions: they print under Cyphward's name."""
+    firm = " ".join((firm_name or "").split())
+    if not 2 <= len(firm) <= FIRM_MAX or not FIRM_CHARS.match(firm):
+        raise GrantError(f"Enter your firm's name: 2 to {FIRM_MAX} letters, digits, spaces or & . , ' ( ) / + -.")
+    try:
+        practitioner.clean_text(firm, "Firm name", FIRM_MAX, required=True)
+    except practitioner.TextError:
+        raise GrantError("Enter the firm's name only, without words about the outcome of a review.")
+    licence = " ".join((licence_number or "").split()) or None
+    if reviewer_type == "dpco_practitioner":
+        if not licence or not LICENCE_CHARS.match(licence):
+            raise GrantError(f"Enter your NDPC licence number: 3 to {LICENCE_MAX} letters, digits, spaces, / . or -.")
+        if practitioner.violation(licence):
+            raise GrantError("Enter the licence number only.")
+    elif licence:
+        raise GrantError("A licence number is asked for only when the reviewer type is DPCO practitioner.")
+    return firm, licence
+
+
+def set_details(ctx: Dict[str, Any], firm_name: Optional[str], licence_number: Optional[str]) -> Dict[str, Any]:
+    """The reviewer's own details on their own active grant (the grant comes from require_reviewer: their verified
+    email, a live session, not a member). The first time is audited as provided, each change as updated, with the
+    values before and after; giving the same values again changes and audits nothing. Every change moves
+    details_provided_at forward, so a licence check made for earlier details stops counting."""
+    firm, licence = clean_details(ctx.get("reviewer_type"), firm_name, licence_number)
+    org_id, grant_id, user_id = str(ctx["org_id"]), str(ctx["grant_id"]), str(ctx["user_id"])
+
+    def work(conn):
+        _hold_grant_and_session(conn, ctx, for_update=True)
+        current = conn.execute(
+            "SELECT reviewer_type, firm_name, licence_number, details_provided_at, licence_check_at, "
+            "licence_check_withdrawn_at FROM compliance_reviewer_grants "
+            "WHERE id = %s AND org_id = %s", (grant_id, org_id)).fetchone()
+        if current["firm_name"] == firm and current["licence_number"] == licence:
+            return False, current
+        conn.execute("SELECT set_config('cyphward.reviewer_user_id', %s, true)", (user_id,))
+        updated = conn.execute(
+            "UPDATE compliance_reviewer_grants SET firm_name = %s, licence_number = %s, "
+            "details_provided_at = GREATEST(clock_timestamp(), coalesce(details_provided_at, '-infinity') "
+            "                               + interval '1 microsecond', coalesce(licence_check_at, '-infinity') "
+            "                               + interval '1 microsecond') "
+            "WHERE id = %s AND org_id = %s "
+            "RETURNING reviewer_type, firm_name, licence_number, details_provided_at, licence_check_at, "
+            "licence_check_withdrawn_at", (firm, licence, grant_id, org_id)).fetchone()
+        first = current["firm_name"] is None
+        conn.execute(
+            "INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata) "
+            "VALUES (%s, %s, %s, 'reviewer_grant', %s, %s)",
+            (org_id, user_id, ACTIONS["details" if first else "details_edit"], grant_id,
+             Jsonb({"grant_id": grant_id, "firm_name": firm, "licence_number": licence,
+                    **({} if first else {"previous": {"firm_name": current["firm_name"],
+                                                      "licence_number": current["licence_number"]}})})))
+        return True, updated
+
+    changed, row = _in_transaction(work)
+    return {"changed": changed, "details": {"firm_name": row["firm_name"], "licence_number": row["licence_number"],
+                                            "provided_at": _iso(row["details_provided_at"]),
+                                            "label": practitioner.licence_label(row)}}
+
+
+# ── Public invitation page (/reviews/accept) ──────────────────────────────
+
+
+def invitation(grant_id: str) -> Optional[Dict[str, Any]]:
+    """What a signed-out visitor holding the emailed link may see: the organisation's name, the reviewer type and
+    the end date of an active grant. Nothing else (no email address, no purpose, no evidence). None, for every other
+    case alike: unknown, revoked, expired, a deleted organisation, or one no longer on the Growth plan."""
+    gid = _uuid(grant_id)
+    if not gid:
+        return None
+    row = execute_one(
+        "SELECT g.reviewer_type, g.expires_at, o.id AS org_id, o.name AS org_name FROM compliance_reviewer_grants g "
+        "JOIN organizations o ON o.id = g.org_id WHERE g.id = %s AND g.revoked_at IS NULL "
+        "AND g.expires_at > clock_timestamp() AND NOT EXISTS (SELECT 1 FROM organization_suspensions os "
+        "WHERE os.org_id = g.org_id AND os.status = 'deleted')", (gid,))
+    if not row:
+        return None
+    org = execute_one("SELECT * FROM organizations WHERE id = %s", (row["org_id"],))
+    if not org or status.is_starter(org):
+        return None
+    return {"organisation_name": row["org_name"], "reviewer_type": row["reviewer_type"],
+            "reviewer_type_label": REVIEWER_TYPES.get(row["reviewer_type"] or ""),
+            "expires_at": _iso(row["expires_at"])}

@@ -1,7 +1,7 @@
-// Reviewer access (packet C6) against a stubbed API: the owner's "Reviewer access" tab (grant form with a native date
-// field, list, revoke with confirm, activity) and the reviewer's limited Reviews page (organisation list, read-only
-// readiness view, record practitioner review, verify clause reference). Desktop, 390px and 320px, keyboard use,
-// no verdict language and no horizontal overflow.
+// Reviewer access (packet C6 + reviewer experience) against a stubbed API: the owner's "Reviewer access" tab (grant
+// form with reviewer type and native date field, current/ended grant lists, revoke with confirm, activity) and the
+// reviewer's Reviews workspace (client switcher, read-only readiness view, combined review + clause reference save).
+// Desktop, 390px and 320px, keyboard use, no verdict language and no horizontal overflow.
 import assert from "node:assert/strict";
 import { createServer } from "vite";
 import puppeteer from "puppeteer-core";
@@ -46,12 +46,16 @@ try {
   let activity = [];
   let myGrants = [];
   let reqState = requirement();
+  let reviewedKeys = [];
   const writes = [];
   const reset = () => {
     grants = [{ id: "g-old", reviewer_email: "old@practice.test", purpose: "Last year", status: "expired", granted_at: "2025-10-01T00:00:00Z",
-      granted_by_name: "Olu Owner", expires_at: "2025-11-01T00:00:00Z", revoked_at: null }];
+      granted_by_name: "Olu Owner", expires_at: "2025-11-01T00:00:00Z", revoked_at: null, reviewer_type: "dpco_practitioner",
+      reviewer_type_label: "DPCO practitioner", firm_name: null, licence_number: null, details_provided_at: null, details_label: null,
+      days_left: 0, expiring_soon: false, progress: { reviewed: 0, clause_checks: 0 }, last_activity_at: null, invitation: { sent_count: 1, last_sent_at: "2025-10-01T00:00:00Z" } }];
     activity = [];
     reqState = requirement();
+    reviewedKeys = [];
     writes.length = 0;
   };
   const json = (request, status, body) => void request.respond({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -70,7 +74,12 @@ try {
       const body = JSON.parse(request.postData() || "{}");
       writes.push({ path, body });
       const g = { id: `g-${writes.length}`, reviewer_email: body.email, purpose: body.purpose, status: "pending", granted_at: new Date().toISOString(),
-        granted_by_name: "Olu Owner", expires_at: new Date(Date.now() + body.days * 86400000).toISOString(), revoked_at: null };
+        granted_by_name: "Olu Owner", expires_at: new Date(Date.now() + body.days * 86400000).toISOString(), revoked_at: null,
+        reviewer_type: body.reviewer_type || "dpco_practitioner",
+        reviewer_type_label: body.reviewer_type === "outsourced_dpo" ? "Outsourced DPO" : "DPCO practitioner",
+        firm_name: null, licence_number: null, details_provided_at: null, details_label: null,
+        days_left: body.days, expiring_soon: false, progress: { reviewed: 0, clause_checks: 0 }, last_activity_at: null,
+        invitation: { sent_count: 1, last_sent_at: new Date().toISOString() } };
       grants.unshift(g);
       return json(request, 201, { grant: g });
     }
@@ -89,23 +98,26 @@ try {
         plan: "growth", readiness: { with_evidence: 1, present: 1, gap: 0, awaiting_input: 0, not_assessed: 0, applicable: 1 }, domains: [],
         groups: [{ key: "lawful_basis", title: "Lawful basis", locked: false, counts: { with_evidence: 1, present: 1, gap: 0, awaiting_input: 0, not_assessed: 0, applicable: 1 },
           requirement_count: 1, requirements: [reqState] }],
-        organisation: { id: org.id, name: org.name }, grant: { id: "g1", purpose: "Annual readiness review", expires_at: "2026-11-20T00:00:00Z" }, reviewer_note: NOTE });
+        organisation: { id: org.id, name: org.name },
+        grant: { id: "g1", purpose: "Annual readiness review", expires_at: "2026-11-20T00:00:00Z", reviewer_type: "dpco_practitioner",
+          reviewer_type_label: "DPCO practitioner", licence_number_asked: true, details_required: false,
+          details: { firm_name: "Adeyemi & Co.", licence_number: "NDPC/DPCO/2024-117", provided_at: "2026-11-01T00:00:00Z", label: "As provided by the reviewer. Not checked by Cyphward." } },
+        progress: { reviewed_keys: reviewedKeys, clause_keys: reqState.clause_review ? [reqState.key] : [] },
+        reviewer_note: NOTE });
     }
-    if (/\/compliance\/reviewer\/requirements\/[^/]+\/review$/.test(path)) {
+    if (/\/compliance\/reviewer\/requirements\/[^/]+\/record$/.test(path)) {
       const body = JSON.parse(request.postData() || "{}");
       assert.equal(request.headers()["x-organization-id"], org.id);
       writes.push({ path, body });
+      reviewedKeys = [reqState.key];
       reqState.practitioner_review = { outcome: body.outcome, outcome_label: body.outcome === "reviewed" ? "Reviewed" : "Reviewed, with comments", reviewer_name: "Dr Ada Reviewer",
         reviewed_at: new Date().toISOString(), comment: body.comment, label: "Practitioner review recorded by Dr Ada Reviewer (practice.test), a reviewer named by this organisation, on 2026-10-19" };
-      return json(request, 201, { practitioner_review: reqState.practitioner_review });
-    }
-    if (/\/compliance\/reviewer\/requirements\/[^/]+\/clause-reference$/.test(path)) {
-      const body = JSON.parse(request.postData() || "{}");
-      writes.push({ path, body });
-      reqState.clause_review = { verified: body.verified, reviewer_name: "Dr Ada Reviewer", at: new Date().toISOString(), note: body.note,
-        label: body.verified ? "reference reviewed by Dr Ada Reviewer (practice.test), a reviewer named by this organisation, 2026-10-19" : "reference marked as not confirmed by Dr Ada Reviewer (practice.test), 2026-10-19" };
-      reqState.clause_label = body.verified ? `NDPA 2023 s.25 · ${reqState.clause_review.label}` : reqState.clause_label;
-      return json(request, 201, { clause_review: reqState.clause_review });
+      if (body.clause) {
+        reqState.clause_review = { verified: body.clause.verified, reviewer_name: "Dr Ada Reviewer", at: new Date().toISOString(), note: null,
+          label: body.clause.verified ? "reference reviewed by Dr Ada Reviewer (practice.test), a reviewer named by this organisation, 2026-10-19" : "reference marked as not confirmed by Dr Ada Reviewer (practice.test), 2026-10-19" };
+        reqState.clause_label = body.clause.verified ? `NDPA 2023 s.25 · ${reqState.clause_review.label}` : reqState.clause_label;
+      }
+      return json(request, 201, { practitioner_review: reqState.practitioner_review, clause_review: reqState.clause_review });
     }
     if (path.endsWith("/compliance/overview")) {
       return json(request, 200, { disclaimer: DISCLAIMER, note: "n", register: { version: "v1", title: "Register", references_pending_review: 1 }, plan: "growth",
@@ -174,7 +186,10 @@ try {
     assert.equal(dayDiff(attrs.min), 1, `${name}: earliest end date is tomorrow`);
     assert.equal(dayDiff(attrs.max), 90, `${name}: latest end date is 90 days out`);
     assert.equal(dayDiff(attrs.value), 30, `${name}: default is 30 days`);
-    assert.ok((await bodyText()).includes("Nobody") === false && (await bodyText()).includes("Last year"), `${name}: existing grants listed`);
+    // Ended grants are grouped below under the expandable section.
+    await page.evaluate(() => document.querySelector('[data-testid="ended-toggle"]').click());
+    await page.waitForSelector('[data-testid="grant-list-ended"]');
+    assert.ok((await bodyText()).includes("Last year"), `${name}: existing ended grants listed`);
     assert.ok(await overflowOf() <= 0, `${name}: overflow on the tab`);
 
     // Keyboard: Tab from the email field reaches the date field, then the purpose field, then the submit button.
@@ -192,6 +207,7 @@ try {
     await page.waitForSelector('[data-testid="grant-error"]');
     assert.equal(writes.length, 0, `${name}: nothing sent`);
 
+    await page.evaluate(() => document.querySelector('[data-testid="type-dpco_practitioner"]').click());
     await setVal("#rv-email", "dpco@practice.test");
     await setVal("#rv-purpose", "Annual readiness review");
     await clickExact("GIVE ACCESS", '[data-testid="grant-form"]');
@@ -208,7 +224,7 @@ try {
     await clickExact("GIVE ACCESS", '[role="dialog"]');
     await page.waitForSelector('[data-testid="grant-pending"]', { timeout: 5000 });
     assert.equal(writes.length, 1, `${name}: one grant sent`);
-    assert.deepEqual(writes[0].body, { email: "dpco@practice.test", days: 30, purpose: "Annual readiness review" }, `${name}: grant body`);
+    assert.deepEqual(writes[0].body, { email: "dpco@practice.test", days: 30, purpose: "Annual readiness review", reviewer_type: "dpco_practitioner" }, `${name}: grant body`);
     const listed = await page.evaluate(() => document.querySelector('[data-testid="grant-pending"]').innerText);
     assert.ok(listed.includes("dpco@practice.test") && /waiting for the reviewer/i.test(listed), `${name}: pending shown without saying whether an account exists`);
     assert.ok(await overflowOf() <= 0, `${name}: overflow after granting`);
@@ -264,49 +280,26 @@ try {
     reset();
     me = reviewerUser;
     memberships = [];
-    myGrants = [{ org_id: org.id, org_name: org.name, purpose: "Annual readiness review", expires_at: "2026-11-20T00:00:00Z" }];
+    myGrants = [{ org_id: org.id, org_name: org.name, purpose: "Annual readiness review", expires_at: "2026-11-20T00:00:00Z",
+      grant_id: "g1", reviewer_type: "dpco_practitioner", reviewer_type_label: "DPCO practitioner", days_left: 20, details_required: false }];
     await page.goto(`${origin}/reviews`, { waitUntil: "networkidle0" });
-    await page.waitForSelector('[data-testid="review-orgs"]', { timeout: 10000 });
+    await page.waitForSelector('[data-testid="review-org"]', { timeout: 10000 });
     assert.equal(new URL(page.url()).pathname, "/reviews", `${name}: a reviewer without a workspace stays on /reviews`);
     let text = await bodyText();
-    assert.ok(text.includes("Acme Traders") && text.includes("Annual readiness review") && text.includes("not a") && text.includes("member"), `${name}: organisation listed with the limits`);
-    await clickText("Acme Traders");
-    await page.waitForSelector('[data-testid="review-org"]');
-    assert.ok((await page.evaluate(() => document.querySelector('[data-testid="review-readiness"]').innerText)).includes("1 of 1 requirements have evidence"), `${name}: read-only readiness`);
-    assert.ok(await clickText("Lawful basis documented"));
-    await page.waitForSelector('[data-testid="record-review"]');
-    text = await bodyText();
+    assert.ok(text.includes("Acme Traders") && text.includes("Annual readiness review") && text.includes("not a member"), `${name}: organisation shown with the limits`);
     assert.ok(text.includes("lawful_basis.documented: yes") && text.includes("Ada Obi"), `${name}: answer value and owner shown`);
     assert.ok(await overflowOf() <= 0, `${name}: overflow in the reviewer view`);
 
-    // Record practitioner review: copy first, then the write.
-    assert.ok(await clickText("RECORD PRACTITIONER REVIEW"));
-    await page.waitForSelector('[data-testid="dialog-review"]');
-    const rtext = await dialogText();
-    assert.ok(rtext.includes("does not change its status") && rtext.includes("says nothing about the organisation"), `${name}: review copy`);
-    assert.equal(writes.length, 0);
-    await page.keyboard.press("Escape");
-    await waitDialogGone();
-    assert.equal(writes.length, 0, `${name}: escape closes without writing`);
-    await clickText("RECORD PRACTITIONER REVIEW");
-    await page.waitForSelector('[data-testid="dialog-review"]');
-    await page.evaluate(() => [...document.querySelectorAll('[role="dialog"] label')].find((l) => l.textContent.trim() === "Reviewed, with comments").querySelector("input").click());
-    await setVal("#rv-text", "Read the clause and the guidance");
-    await clickExact("RECORD REVIEW", '[role="dialog"]');
-    await waitDialogGone();
-    assert.deepEqual(writes[0].body, { outcome: "reviewed_with_comments", comment: "Read the clause and the guidance" }, `${name}: review body`);
-    await page.waitForSelector('[data-testid="existing-note"]');
+    // Record practitioner review and clause reference together in the single action panel.
+    await page.evaluate(() => [...document.querySelectorAll('[data-testid="action-panel"] label')].find((l) => l.textContent.trim() === "Reviewed, with comments").querySelector("input").click());
+    await page.evaluate(() => [...document.querySelectorAll('[data-testid="action-panel"] label')].find((l) => l.textContent.trim() === "I reviewed this clause reference").querySelector("input").click());
+    await setVal('[data-testid="comment"]', "Read the clause and the guidance");
+    await page.evaluate(() => document.querySelector('[data-testid="save"]').click());
+    await page.waitForSelector('[data-testid="existing-note"]', { timeout: 5000 });
+    assert.equal(writes.length, 1, `${name}: one combined request`);
+    assert.deepEqual({ ...writes[0].body, request_key: "k" },
+      { outcome: "reviewed_with_comments", comment: "Read the clause and the guidance", clause: { verified: true }, request_key: "k" }, `${name}: combined body`);
     assert.ok((await page.evaluate(() => document.querySelector('[data-testid="existing-note"]').innerText)).includes("Practitioner review recorded by Dr Ada Reviewer (practice.test), a reviewer named by this organisation, on 2026-10-19"), `${name}: note on file`);
-
-    // Verify clause reference.
-    assert.ok(await clickText("VERIFY CLAUSE REFERENCE"));
-    await page.waitForSelector('[data-testid="dialog-clause"]');
-    const ctext = await dialogText();
-    assert.ok(ctext.includes("citation shown for this requirement") && ctext.includes("does not change the register for anyone else"), `${name}: clause copy`);
-    await noVerdicts(`${name} clause dialog`);
-    await clickExact("RECORD REFERENCE", '[role="dialog"]');
-    await waitDialogGone();
-    assert.deepEqual(writes[1].body, { verified: true, note: null }, `${name}: clause body`);
     await page.waitForFunction(() => document.body.innerText.includes("reference reviewed by Dr Ada Reviewer (practice.test), a reviewer named by this organisation, 2026-10-19"), { timeout: 5000 });
     assert.ok(await overflowOf() <= 0, `${name}: overflow after recording`);
     await noVerdicts(`${name} reviewer page`);
@@ -315,7 +308,7 @@ try {
     const focusable = await page.evaluate(() => [...document.querySelectorAll("main button")].every((b) => b.tabIndex >= 0));
     assert.ok(focusable, `${name}: buttons are keyboard-focusable`);
 
-    // A member of an organisation who also has a grant sees the header link, and an ordinary member without one does not.
+    // A member of an organisation who also has a grant sees the header switch, and an ordinary member without one does not.
     me = owner;
     memberships = [{ org: { ...org }, role: "owner", domains: [domain] }];
     myGrants = [{ org_id: "other", org_name: "Other Org", purpose: "p", expires_at: "2026-11-20T00:00:00Z" }];

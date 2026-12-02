@@ -62,6 +62,14 @@ const REVIEWED_DETAILS: (string | RegExp)[] = [
   'The 30-day restore window has not passed yet, so this organization cannot be purged. Nothing was changed.',
   'Type the word DELETE in capitals to confirm the purge. Nothing was changed.',
   'Some records of this organization are still inside their retention period, so it cannot be purged yet. Nothing was changed.',
+  // Reviewer licence checks (backend/app/compliance/reviewer_licence.py)
+  'The licence number you typed does not match this grant. Nothing was changed.',
+  'This grant has no licence number to check. Nothing was changed.',
+  'A licence check is already recorded for these details. Nothing was changed.',
+  'There is no licence check in force on this grant. Nothing was changed.',
+  'Describe what you looked at, without words that state a conclusion. Nothing was changed.',
+  'Write a note of 5 to 300 characters.',
+  'Grant not found.',
   // Reads (backend/app/core/owner_reads.py)
   'This view took too long to load. Narrow the filters or try again in a moment.',
   // First sign-in setup (backend/app/api/owner.py)

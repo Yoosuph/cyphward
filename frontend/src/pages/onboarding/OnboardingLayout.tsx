@@ -4,7 +4,8 @@ import { ShieldCheck, Building, Globe, CheckCircle2, Radar, MailCheck } from 'lu
 import { useAuth } from '../../lib/auth';
 import StrataField from '../../components/StrataField';
 import CyphwardLogo from '../../components/CyphwardLogo';
-import { useReviewGrants } from '../../lib/reviewerGrants';
+import { useReviewGrantsState } from '../../lib/reviewerGrants';
+import { reviewIntent, reviewsPath } from '../../lib/reviewIntent';
 
 const STEPS = [
   { key: 'verify_email', label: 'Email', icon: MailCheck },
@@ -17,7 +18,10 @@ const STEPS = [
 export default function OnboardingLayout() {
   const { tenant, user, organization, primaryDomain, onboardingStep, loading } = useAuth();
   const location = useLocation();
-  const reviewGrants = useReviewGrants();
+  // Do not fetch or cache grants before email verification: unverified accounts always get [], and staying mounted
+  // across verify-email -> create-org would otherwise skip the post-verification grant check.
+  const { grants: reviewGrants, loaded: grantsLoaded } = useReviewGrantsState(onboardingStep !== 'verify_email');
+  const reviewId = reviewIntent(location.search);
 
   if (loading) {
     // The same hand-off loader as the app shell while the session is checked.
@@ -43,6 +47,14 @@ export default function OnboardingLayout() {
 
   if (onboardingStep === 'verify_email' && !location.pathname.endsWith('/verify-email')) {
     return <Navigate to={{ pathname: "/onboarding/verify-email", search: location.search }} replace />;
+  }
+
+  // No organisation yet: someone who came from a reviewer invitation, or who holds an active reviewer grant, goes to
+  // /reviews and is never pushed into creating an organisation. They can still choose to set one up (?new=1).
+  if (onboardingStep === 'create_org' && new URLSearchParams(location.search).get('new') !== '1') {
+    if (reviewId) return <Navigate to={reviewsPath(reviewId)} replace />;
+    if (!grantsLoaded) return <LoadingScreen label="Checking your workspace" />;
+    if (reviewGrants.length > 0) return <Navigate to="/reviews" replace />;
   }
 
   // The index route points at create-org; if state says a later step (fresh

@@ -68,6 +68,14 @@ FILES = (
     "components/Topbar.tsx",
     # Notifications on phones: the sheet, swipe to clear and the Clear button (docs/notifications-mobile-2026-11-01).
     "components/NotificationRow.tsx",
+    # Reviewer experience (docs/reviewer-experience-2026-11-08): accept page, workspace, owner cards and licence checks.
+    "pages/ReviewAccept.tsx",
+    "pages/Reviews.tsx",
+    "pages/compliance/ReviewerAccess.tsx",
+    "components/WorkspaceSwitch.tsx",
+    "lib/reviewIntent.ts",
+    "lib/reviewerGrants.ts",
+    "owner/reviewersView.tsx",
 )
 
 

@@ -39,6 +39,7 @@ from backend.app.api import (
     owner_actions,
     owner_analytics,
     owner_exports,
+    owner_reviewers,
     compliance,
     compliance_reviewer,
     snapshots,
@@ -160,6 +161,7 @@ app.include_router(owner_views.router)
 app.include_router(owner_actions.router)
 app.include_router(owner_analytics.router)
 app.include_router(owner_exports.router)
+app.include_router(owner_reviewers.router)
 app.include_router(compliance.router)
 app.include_router(compliance_reviewer.owner_router)
 app.include_router(compliance_reviewer.router)

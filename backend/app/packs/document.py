@@ -37,6 +37,10 @@ SOURCE_BULLET_NAMED = ("Source labels: Tool observed and Externally observed com
 NOTES_PARA = ("A practitioner review is a note from a reviewer named by this organisation, whose licence Cyphward does not "
               "check, that they reviewed a requirement. It does not change any status above and is not a statement about "
               "your obligations.")
+NOTES_PARA_WITH_CHECK = ("A practitioner review is a note from a reviewer named by this organisation that they reviewed "
+                         "a requirement; each row states whether Cyphward checked the reviewer's licence number against "
+                         "the NDPC published list. It does not change any status above and is not a statement about your "
+                         "obligations.")
 
 
 def _has_named_notes(reqs: List[Dict[str, Any]]) -> bool:
@@ -323,6 +327,20 @@ def _marked(req: Dict[str, Any]) -> str:
     return f"{req['clause']} {MARK}"
 
 
+MAX_DETAILS_CHARS = 400  # the reviewer's details line in a Note cell (a cell cannot split across PDF pages)
+
+
+def _review_note(review: Dict[str, Any]) -> str:
+    """The Note cell of the branded pack: the review label and, only when the snapshot froze them (reviewer
+    experience), the reviewer's details as they gave them, with the label that says whether Cyphward checked the
+    licence number. A snapshot without them prints exactly what it printed before."""
+    label = _note(review["label"])
+    line = practitioner.details_line(review.get("reviewer_details"))
+    if not line:
+        return label
+    return f"{label}. Reviewer details: {_short(_note(flat(line, True)), MAX_DETAILS_CHARS)}"
+
+
 def build_v2(kind: str, snapshot_row: Dict[str, Any], snapshot: Dict[str, Any], issued_at: datetime,
              dpo: Optional[Dict[str, Any]], pack_id: str) -> Dict[str, Any]:
     """The branded pack: cover, summary, body with one legend, closing page with the frozen-record line.
@@ -389,10 +407,11 @@ def build_v2(kind: str, snapshot_row: Dict[str, Any], snapshot: Dict[str, Any], 
             body.append({"type": "table", "head": ["Requirement", "Status", "Source", "Evidence reference"],
                          "rows": _requirement_rows(reqs, key, attestations)})
         if reviewed:
+            has_checked = any((r["practitioner_review"].get("reviewer_details") or {}).get("licence_checked") for r in reviewed)
             body += [{"type": "heading", "text": "Practitioner review notes"},
-                     {"type": "para", "text": NOTES_PARA},
+                     {"type": "para", "text": NOTES_PARA_WITH_CHECK if has_checked else NOTES_PARA},
                      {"type": "table", "head": ["Requirement", "Note", "Comment"], "rows": [
-                         [r["title"], _note(r["practitioner_review"]["label"]),
+                         [r["title"], _review_note(r["practitioner_review"]),
                           _note(r["practitioner_review"].get("comment")) or "No comment"] for r in reviewed]}]
         body.append({"type": "heading", "text": "Prioritised gaps and open items"})
         if gaps:

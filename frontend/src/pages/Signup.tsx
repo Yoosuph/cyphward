@@ -2,6 +2,7 @@ import { FormEvent, useState, useEffect } from 'react';
 import AuthSidePanel from '../components/AuthSidePanel';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Lock, Eye, EyeOff, Sun, Moon, Check, Globe, AlertCircle, User } from 'lucide-react';
+import { clearReviewIntent, reviewIntent, reviewsPath } from '../lib/reviewIntent';
 import { useAuth } from '../lib/auth';
 import { startGoogleOneTap } from '../lib/googleOneTap';
 import { signInWithGooglePopup } from '../lib/googlePopup';
@@ -32,14 +33,22 @@ export default function Signup() {
     const p = (searchParams.get('plan') || '').toLowerCase();
     return p === 'starter' || p === 'growth' ? p : '';
   })();
+  // From an emailed reviewer invitation: the new account skips organisation set-up and lands in /reviews once its
+  // email is confirmed (routing only; access is still decided by the server on every request).
+  const [reviewId] = useState(() => reviewIntent(searchParams));
+  const loginQuery = reviewId ? `?review=${reviewId}` : inviteParam;
   const carryParams = (() => {
     const q = new URLSearchParams();
     const invite = searchParams.get('invite');
     if (invite) q.set('invite', invite);
     if (planParam) q.set('plan', planParam);
+    if (reviewId) q.set('review', reviewId);
     const s = q.toString();
     return s ? `?${s}` : '';
   })();
+  useEffect(() => {
+    if (tenant) clearReviewIntent();
+  }, [tenant]);
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -68,16 +77,18 @@ export default function Signup() {
             if (cancelled) return;
             const c = tokens as MfaChallenge;
             stashMfaChallenge(c.mfa_token, c.email_hint || '');
-            nav(`/login${inviteParam}`, { replace: true });
+            nav(`/login${loginQuery}`, { replace: true });
             return;
           }
           const step = await completeExternalLogin(tokens as AuthTokens);
           if (step && step !== 'complete' && step !== 'none') {
+            clearReviewIntent();
             nav(`/onboarding${carryParams}`, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please try again.');
           } else {
-            nav(`/overview${inviteParam}`, { replace: true });
+            clearReviewIntent();
+            nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
           }
         } catch {
           setError('Google sign-in failed. Please try again.');
@@ -104,7 +115,7 @@ export default function Signup() {
     if (onboardingStep !== 'none' && onboardingStep !== 'complete') {
       return <Navigate to={`/onboarding${carryParams}`} replace />;
     }
-    return <Navigate to={`/overview${inviteParam}`} replace />;
+    return <Navigate to={(reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`)} replace />;
   }
 
   const submit = async (e: FormEvent) => {
@@ -123,10 +134,11 @@ export default function Signup() {
 
     const first = (name || '').trim().split(' ')[0] || email.split('@')[0];
     toast(`Welcome to Cyphward${first ? `, ${first}` : ''}! Check your inbox for your welcome email.`);
+    clearReviewIntent();
     if (result.needsOnboarding) {
       nav(`/onboarding${carryParams}`, { replace: true });
     } else {
-      nav(`/overview${inviteParam}`, { replace: true });
+      nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
     }
   };
 
@@ -146,7 +158,7 @@ export default function Signup() {
       }
       if (result.mfa_token) {
         stashMfaChallenge(result.mfa_token, result.email_hint || '');
-        nav(`/login${inviteParam}`, { replace: true });
+        nav(`/login${loginQuery}`, { replace: true });
         return;
       }
       if (result.otc) {
@@ -154,11 +166,13 @@ export default function Signup() {
           const tokens = await exchangeOtp(result.otc);
           const step = await completeExternalLogin(tokens);
           if (step && step !== 'complete' && step !== 'none') {
+            clearReviewIntent();
             nav(`/onboarding${carryParams}`, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please try again.');
           } else {
-            nav(`/overview${inviteParam}`, { replace: true });
+            clearReviewIntent();
+            nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
           }
         } catch {
           setError('Google sign-up failed. Please try again.');
@@ -370,7 +384,7 @@ export default function Signup() {
                   <div className="mt-4 pt-3.5 border-t border-line text-center">
                     <span className="text-xs mono text-soft">
                       Already have an account?{' '}
-                      <Link to={`/login${inviteParam}`} className="tap-inline text-accent underline font-medium ml-1">
+                      <Link to={reviewId ? `/login?review=${reviewId}` : `/login${inviteParam}`} className="tap-inline text-accent underline font-medium ml-1">
                         Sign In
                       </Link>
                     </span>

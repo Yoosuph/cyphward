@@ -1332,3 +1332,7 @@ def test_the_api_roles_hold_nothing_and_the_app_role_only_its_minimal_grants_and
             ("compliance_clause_verifications", None, "cyphward_app", "INSERT"), ("compliance_clause_verifications", None, "cyphward_app", "SELECT"),
         ], key=str)
         assert sorted(app, key=str) == expected
+        # Re-running 20261019200001 dropped the later column grants of 20261108100000 (REVOKE ALL on a table also
+        # revokes its column privileges); re-apply that migration so later tests run on the current schema.
+        later = pathlib.Path(__file__).resolve().parents[2] / "supabase/migrations/20261108100000_reviewer_experience.sql"
+        conn.execute(later.read_text())

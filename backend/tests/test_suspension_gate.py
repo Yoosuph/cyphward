@@ -59,7 +59,10 @@ ALLOWED = {
         "organizations/{org_id}/members/restore", "scans/{scan_id}/cancel", "users/{user_id}/sign-out",
         "notifications/read-all", "notifications/{notification_id}/read",
         # Delete organisation (docs/admin-delete-org): owner session + console Origin (test_admin_delete_org.py).
-        "organizations/{org_id}/delete", "organizations/{org_id}/restore", "organizations/{org_id}/purge")},
+        "organizations/{org_id}/delete", "organizations/{org_id}/restore", "organizations/{org_id}/purge",
+        # Reviewer licence checks (reviewer experience): owner session + console Origin + typed licence number
+        # (test_reviewer_experience_postgres.py).
+        "reviewer-grants/{grant_id}/licence-check", "reviewer-grants/{grant_id}/licence-check/withdraw")},
     **{("POST", f"/api/v1/newsletter/{p}"): _PUBLIC for p in ("subscribe", "confirm", "unsubscribe")},
     ("POST", "/api/v1/newsletter/drafts"): "newsletter draft upload with the drafts key; no organisation",
     ("POST", "/api/v1/newsletter/drafts/{issue_id}/send"): "owner or newsletter staff send; no organisation",
@@ -123,6 +126,8 @@ def test_the_named_write_paths_are_gated():
         ("POST", "/api/v1/compliance/evidence-files"), ("DELETE", "/api/v1/compliance/evidence-files/{file_id}"),
         ("POST", "/api/v1/compliance/reviewer/requirements/{key}/review"),
         ("POST", "/api/v1/compliance/reviewer/requirements/{key}/clause-reference"),
+        ("POST", "/api/v1/compliance/reviewer/requirements/{key}/record"), ("PUT", "/api/v1/compliance/reviewer/details"),
+        ("POST", "/api/v1/compliance/reviewer-grants/{grant_id}/resend"),
         ("POST", "/api/v1/packs"), ("POST", "/api/v1/snapshots"), ("PUT", "/api/v1/snapshots/retention"),
         ("POST", "/api/v1/reports"), ("POST", "/api/v1/remediation/{task_id}/verify"),
     ]:
@@ -175,7 +180,7 @@ def test_a_suspended_organisation_is_refused_on_every_gated_route(client, store,
         if not _refused(resp):
             leaks.append((method, path, resp.status_code, resp.text[:120]))
     assert not leaks, leaks
-    assert len(gated_routes()) == 34
+    assert len(gated_routes()) == 37  # +3: reviewer details, combined record, invitation resend
 
 
 def test_the_refusal_names_no_internal_detail(client, store, auth_headers):

@@ -4,7 +4,7 @@ import { ownerNotificationLink, ownerNotifications } from './ownerApi';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
   Activity, BarChart3, Building2, CreditCard, LogOut, Mail, Menu, Moon, PanelLeftClose, PanelLeftOpen, Radar, ScrollText,
-  Server, Sun, Users, X, type LucideIcon,
+  Server, Sun, UserCheck, Users, X, type LucideIcon,
 } from 'lucide-react';
 import CyphwardLogo from '../components/CyphwardLogo';
 import StatusChip from '../components/StatusChip';
@@ -29,6 +29,7 @@ export const OWNER_NAV: NavEntry[] = [
   { to: '/users', label: 'USERS', icon: Users, end: false, dock: true },
   { to: '/subscriptions', label: 'SUBSCRIPTIONS', icon: CreditCard, end: false },
   { to: '/scans', label: 'SCANS', icon: Radar, end: false, dock: true },
+  { to: '/reviewers', label: 'REVIEWERS', icon: UserCheck, end: false },
   { to: '/newsletter', label: 'NEWSLETTER', icon: Mail, end: false },
   { to: '/logs', label: 'LOGS', icon: ScrollText, end: false },
   { to: '/system', label: 'SYSTEM', icon: Server, end: false },

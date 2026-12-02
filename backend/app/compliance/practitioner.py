@@ -171,37 +171,99 @@ def _who(row: Dict[str, Any]) -> str:
 
 def review_view(row: Dict[str, Any]) -> Dict[str, Any]:
     name = row["reviewer_name"]
-    return {"outcome": row["outcome"], "outcome_label": OUTCOMES[row["outcome"]], "reviewer_name": name,
-            "reviewer_domain": _domain(row),
-            "reviewed_at": _iso(row["reviewed_at"]), "comment": safe_text(row.get("comment")),
-            "label": f"Practitioner review recorded by {_who(row)} on {_day(row['reviewed_at'])}"}
+    out = {"outcome": row["outcome"], "outcome_label": OUTCOMES[row["outcome"]], "reviewer_name": name,
+           "reviewer_domain": _domain(row),
+           "reviewed_at": _iso(row["reviewed_at"]), "comment": safe_text(row.get("comment")),
+           "label": f"Practitioner review recorded by {_who(row)} on {_day(row['reviewed_at'])}"}
+    details = reviewer_details(row)
+    if details:  # only when the reviewer gave them: a view without them is exactly as it was before
+        out["reviewer_details"] = details
+    return out
 
 
 def clause_view(row: Dict[str, Any]) -> Dict[str, Any]:
     name = row["reviewer_name"]
     day = _day(row["verified_at"])
     who = _who(row)
-    return {"verified": bool(row["verified"]), "reviewer_name": name, "reviewer_domain": _domain(row),
-            "at": _iso(row["verified_at"]), "note": safe_text(row.get("note")),
-            "label": (f"reference reviewed by {who} {day}" if row["verified"]
-                      else f"reference marked as not confirmed by {who} {day}")}
+    out = {"verified": bool(row["verified"]), "reviewer_name": name, "reviewer_domain": _domain(row),
+           "at": _iso(row["verified_at"]), "note": safe_text(row.get("note")),
+           "label": (f"reference reviewed by {who} {day}" if row["verified"]
+                     else f"reference marked as not confirmed by {who} {day}")}
+    details = reviewer_details(row)
+    if details:
+        out["reviewer_details"] = details
+    return out
+
+
+# ── Reviewer details (reviewer experience): as the reviewer gave them, labelled as such ──
+REVIEWER_TYPES = {"dpco_practitioner": "DPCO practitioner", "outsourced_dpo": "Outsourced DPO"}
+DETAILS_AS_PROVIDED = "As provided by the reviewer. Not checked by Cyphward."
+LICENCE_CHECKED = "Licence number checked by Cyphward against the NDPC published list on {day}"
+FIRM_WITHHELD = "Firm name withheld"
+LICENCE_WITHHELD = "Licence number withheld"
+# The grant columns the views read, joined onto a review or clause row.
+GRANT_DETAIL_COLUMNS = ("g.reviewer_type, g.firm_name, g.licence_number, g.details_provided_at, g.licence_check_at, "
+                        "g.licence_check_withdrawn_at")
+
+
+def licence_check_current(row: Dict[str, Any]) -> bool:
+    """A licence check counts only while it is not withdrawn and is not older than the details it was made for (any
+    edit by the reviewer moves details_provided_at forward, so an earlier check stops counting)."""
+    checked, provided = row.get("licence_check_at"), row.get("details_provided_at")
+    return bool(checked and provided and row.get("licence_number") and not row.get("licence_check_withdrawn_at")
+                and checked >= provided)
+
+
+def licence_label(row: Dict[str, Any]) -> str:
+    if licence_check_current(row):
+        return LICENCE_CHECKED.format(day=_day(row["licence_check_at"]))
+    return DETAILS_AS_PROVIDED
+
+
+def reviewer_details(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The grant's reviewer details for display, or None when the reviewer has not given any. Text a person typed is
+    screened again when shown (it appears in packs under Cyphward's name)."""
+    if not row.get("firm_name"):
+        return None
+    kind = row.get("reviewer_type")
+    licence = row.get("licence_number")
+    checked = licence_check_current(row)
+    return {"reviewer_type": kind, "reviewer_type_label": REVIEWER_TYPES.get(kind or ""),
+            "firm_name": FIRM_WITHHELD if violation(row["firm_name"]) else row["firm_name"],
+            "licence_number": (LICENCE_WITHHELD if licence and violation(licence) else licence),
+            "licence_checked": checked,
+            "licence_checked_on": _day(row["licence_check_at"]) if checked else None,
+            "label": licence_label(row)}
+
+
+def details_line(details: Optional[Dict[str, Any]]) -> Optional[str]:
+    """One line for a pack cell: type, firm, licence number and the label that says who checked what."""
+    if not details:
+        return None
+    parts = [p for p in (details.get("reviewer_type_label"), f"firm: {details['firm_name']}") if p]
+    if details.get("licence_number"):
+        parts.append(f"NDPC licence number: {details['licence_number']}")
+    head = ", ".join(parts).rstrip(".")
+    return f"{head}. {details['label'].rstrip('.')}."
 
 
 def latest_reviews(org_id: str) -> Dict[str, Dict[str, Any]]:
-    """Newest practitioner review per requirement key, as shown."""
+    """Newest practitioner review per requirement key, as shown, with the grant's reviewer details when given."""
     rows = execute_query(
-        "SELECT DISTINCT ON (requirement_key) requirement_key, outcome, reviewer_name, reviewer_domain, reviewed_at, comment "
-        "FROM compliance_practitioner_reviews WHERE org_id = %s "
-        "ORDER BY requirement_key, reviewed_at DESC, id DESC", (str(org_id),)) or []
+        "SELECT DISTINCT ON (r.requirement_key) r.requirement_key, r.outcome, r.reviewer_name, r.reviewer_domain, "
+        f"r.reviewed_at, r.comment, {GRANT_DETAIL_COLUMNS} "
+        "FROM compliance_practitioner_reviews r LEFT JOIN compliance_reviewer_grants g ON g.id = r.grant_id "
+        "WHERE r.org_id = %s ORDER BY r.requirement_key, r.reviewed_at DESC, r.id DESC", (str(org_id),)) or []
     return {r["requirement_key"]: review_view(r) for r in rows}
 
 
 def latest_clauses(org_id: str) -> Dict[str, Dict[str, Any]]:
     """Newest clause verification per requirement key (the overlay: newest row wins)."""
     rows = execute_query(
-        "SELECT DISTINCT ON (requirement_key) requirement_key, verified, reviewer_name, reviewer_domain, verified_at, note "
-        "FROM compliance_clause_verifications WHERE org_id = %s "
-        "ORDER BY requirement_key, verified_at DESC, id DESC", (str(org_id),)) or []
+        "SELECT DISTINCT ON (c.requirement_key) c.requirement_key, c.verified, c.reviewer_name, c.reviewer_domain, "
+        f"c.verified_at, c.note, {GRANT_DETAIL_COLUMNS} "
+        "FROM compliance_clause_verifications c LEFT JOIN compliance_reviewer_grants g ON g.id = c.grant_id "
+        "WHERE c.org_id = %s ORDER BY c.requirement_key, c.verified_at DESC, c.id DESC", (str(org_id),)) or []
     return {r["requirement_key"]: clause_view(r) for r in rows}
 
 

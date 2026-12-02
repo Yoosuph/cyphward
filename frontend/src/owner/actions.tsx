@@ -18,7 +18,7 @@ import { SessionEndedContext, fmtDate } from './ui';
 
 const REASON_MIN = 5;
 
-function ActionDialog({ open, onClose, title, danger, confirmLabel, summary, children, ready = true, typedName, typedWhat, typedWord, run, testId }: {
+export function ActionDialog({ open, onClose, title, danger, confirmLabel, summary, children, ready = true, typedName, typedWhat, typedWord, reasonMax = 500, run, testId }: {
   open: boolean;
   onClose: () => void;
   title: string;
@@ -33,6 +33,8 @@ function ActionDialog({ open, onClose, title, danger, confirmLabel, summary, chi
   typedWhat?: string;
   /** A second exact word to type (the purge's DELETE), in its own field after the name. */
   typedWord?: string;
+  /** Maximum characters for the reason/note field (defaults to 500). */
+  reasonMax?: number;
   /** Receives the reason and the text the owner typed; organization actions send the typed text as confirm_name. */
   run: (reason: string, typed: string, word: string) => Promise<string>;
   testId?: string;
@@ -96,7 +98,7 @@ function ActionDialog({ open, onClose, title, danger, confirmLabel, summary, chi
           <textarea
             id="owner-action-reason"
             rows={3}
-            maxLength={500}
+            maxLength={reasonMax}
             value={reason}
             onChange={e => setReason(e.target.value)}
             placeholder="e.g. Customer asked by email, ticket 42"
@@ -129,7 +131,7 @@ function ActionDialog({ open, onClose, title, danger, confirmLabel, summary, chi
   );
 }
 
-function ActionButton({ icon: Icon, label, onClick, danger, testId, disabled, describedBy, large }: {
+export function ActionButton({ icon: Icon, label, onClick, danger, testId, disabled, describedBy, large }: {
   icon: LucideIcon; label: string; onClick: () => void; danger?: boolean; testId?: string;
   disabled?: boolean; describedBy?: string; large?: boolean;
 }) {

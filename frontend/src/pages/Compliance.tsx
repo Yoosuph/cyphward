@@ -147,10 +147,24 @@ function RequirementRow({ req, zone, told }: { req: ComplianceRequirement; zone:
                   {req.practitioner_review.comment && <> “{req.practitioner_review.comment}”</>}
                 </p>
               )}
+              {req.practitioner_review?.reviewer_details && (
+                <p className="text-xs text-ink break-words" data-testid="reviewer-details">
+                  {req.practitioner_review.reviewer_details.reviewer_type_label ? `${req.practitioner_review.reviewer_details.reviewer_type_label} · ` : ''}firm: {req.practitioner_review.reviewer_details.firm_name}
+                  {req.practitioner_review.reviewer_details.licence_number && <> · NDPC licence number: <span className="mono">{req.practitioner_review.reviewer_details.licence_number}</span></>}
+                  <span className={`block text-[11px] mt-0.5 ${req.practitioner_review.reviewer_details.licence_checked ? 'text-ok' : 'text-soft'}`} data-testid="reviewer-details-label">{req.practitioner_review.reviewer_details.label}</span>
+                </p>
+              )}
               {req.clause_review && (
                 <p className="text-xs text-ink break-words">
                   Clause reference: {req.clause_review.label}.
                   {req.clause_review.note && <> “{req.clause_review.note}”</>}
+                </p>
+              )}
+              {req.clause_review?.reviewer_details && JSON.stringify(req.clause_review.reviewer_details) !== JSON.stringify(req.practitioner_review?.reviewer_details) && (
+                <p className="text-xs text-ink break-words" data-testid="reviewer-details">
+                  {req.clause_review.reviewer_details.reviewer_type_label ? `${req.clause_review.reviewer_details.reviewer_type_label} · ` : ''}firm: {req.clause_review.reviewer_details.firm_name}
+                  {req.clause_review.reviewer_details.licence_number && <> · NDPC licence number: <span className="mono">{req.clause_review.reviewer_details.licence_number}</span></>}
+                  <span className={`block text-[11px] mt-0.5 ${req.clause_review.reviewer_details.licence_checked ? 'text-ok' : 'text-soft'}`} data-testid="reviewer-details-label">{req.clause_review.reviewer_details.label}</span>
                 </p>
               )}
             </div>
