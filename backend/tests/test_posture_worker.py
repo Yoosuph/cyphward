@@ -564,22 +564,13 @@ def _healthy_m365_routes(
     recent_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     return {
         "/v1.0/organization": lambda r: httpx.Response(200, json={"value": [{"id": tenant_id}]}),
-        "/v1.0/reports/authenticationMethods/userRegistrationDetails": lambda r: httpx.Response(
-            200,
-            json={
-                "value": (
-                    [
-                        {
-                            "id": "u1",
-                            "userPrincipalName": "ada.lovelace@bank.example.com",
-                            "userDisplayName": "Ada Lovelace",
-                            "isAdmin": True,
-                            "isMfaRegistered": True,
-                            "userType": "member",
-                        }
-                    ]
-                    if "isAdmin" in str(r.url.query)
-                    else [
+        "/v1.0/reports/authenticationMethods/userRegistrationDetails": lambda r: (
+            (_ for _ in ()).throw(AssertionError("Invalid Graph filter/top on userRegistrationDetails"))
+            if ("$filter=" in str(r.url.query) or "$top=" in str(r.url.query))
+            else httpx.Response(
+                200,
+                json={
+                    "value": [
                         {
                             "id": "u1",
                             "userPrincipalName": "ada.lovelace@bank.example.com",
@@ -597,8 +588,8 @@ def _healthy_m365_routes(
                             "userType": "member",
                         },
                     ]
-                )
-            },
+                },
+            )
         ),
         "/v1.0/policies/identitySecurityDefaultsEnforcementPolicy": lambda r: httpx.Response(
             200, json={"isEnabled": security_defaults}
@@ -608,7 +599,7 @@ def _healthy_m365_routes(
             200,
             json={"value": [{"id": _GA_ROLE_ID, "roleTemplateId": m365_collector.GLOBAL_ADMIN_TEMPLATE_ID}]},
         ),
-        f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers": lambda r: httpx.Response(
+        f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members": lambda r: httpx.Response(
             200,
             json={
                 "value": [
@@ -702,7 +693,7 @@ def test_m365_all_7_checks_fail_conditions():
             ]
         },
     )
-    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers"] = lambda r: httpx.Response(
+    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members"] = lambda r: httpx.Response(
         200, json={"value": [{"@odata.type": "#microsoft.graph.user", "id": f"ga{i}", "accountEnabled": True} for i in range(6)]}
     )
     routes["/v1.0/policies/authorizationPolicy"] = lambda r: httpx.Response(200, json={"allowInvitesFrom": "everyone"})
@@ -715,7 +706,7 @@ def test_m365_all_7_checks_fail_conditions():
     assert by_key["m365.identity.global_admin_count"].reason_code == "too_many_global_admins"
 
     # Also test < 2 Global Admins (single break-glass failure)
-    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers"] = lambda r: httpx.Response(
+    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members"] = lambda r: httpx.Response(
         200, json={"value": [{"@odata.type": "#microsoft.graph.user", "id": "ga1", "accountEnabled": True}]}
     )
     payload2 = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
@@ -730,7 +721,7 @@ def test_m365_403_and_pagination_cap_return_not_evaluated(monkeypatch):
         "/v1.0/policies/identitySecurityDefaultsEnforcementPolicy",
         "/v1.0/identity/conditionalAccess/policies",
         "/v1.0/directoryRoles",
-        f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers",
+        f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members",
         "/v1.0/policies/authorizationPolicy",
         "/v1.0/auditLogs/directoryAudits",
         "/v1.0/auditLogs/signIns",
@@ -741,7 +732,7 @@ def test_m365_403_and_pagination_cap_return_not_evaluated(monkeypatch):
     assert all(c.status == "not_evaluated" and c.reason_code == "permission_or_license_required" for c in payload.checks)
 
     # Pagination cap with passing rows -> must return not_evaluated, never false pass
-    monkeypatch.setattr(m365_collector, "MAX_GRAPH_PAGES", 1)
+    monkeypatch.setattr(m365_collector, "MAX_MFA_REPORT_PAGES", 1)
     routes2 = _healthy_m365_routes()
     routes2["/v1.0/reports/authenticationMethods/userRegistrationDetails"] = lambda r: httpx.Response(
         200,
@@ -752,6 +743,8 @@ def test_m365_403_and_pagination_cap_return_not_evaluated(monkeypatch):
     )
     payload2 = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes2)))
     by_key = _check_map(payload2)
+    assert by_key["m365.identity.admin_mfa_enforced"].status == "not_evaluated"
+    assert by_key["m365.identity.admin_mfa_enforced"].reason_code == "pagination_cap_reached"
     assert by_key["m365.identity.user_mfa_coverage"].status == "not_evaluated"
     assert by_key["m365.identity.user_mfa_coverage"].reason_code == "pagination_cap_reached"
 
@@ -1362,16 +1355,24 @@ def test_h3_aws_cooperative_cancellation_stops_querying_on_lease_loss():
 
 
 def test_m1_global_admin_transitive_groups_dedup_and_truncation(monkeypatch):
-    """M-1: Expands role-assignable groups, excludes group objects, dedups, and returns not_evaluated on <=5 truncation."""
+    """M-1 + R-1: Uses /directoryRoles/{id}/members + /groups/{gid}/transitiveMembers, dedups, fails closed on unexpanded groups & truncation."""
     pub, priv = crypto.generate_keypair("k1")
+    grp_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
     routes = _healthy_m365_routes()
-    # 1 group container + 6 expanded user members (with 1 duplicate id) = 6 active admins -> fail
-    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers"] = lambda r: httpx.Response(
+    # Direct members: 1 user + 1 role-assignable group; group expands via /groups/{gid}/transitiveMembers to 5 more users + 1 duplicate = 6 active -> fail
+    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members"] = lambda r: httpx.Response(
         200,
         json={
             "value": [
-                {"@odata.type": "#microsoft.graph.group", "id": "grp-1"},
                 {"@odata.type": "#microsoft.graph.user", "id": "u1", "accountEnabled": True},
+                {"@odata.type": "#microsoft.graph.group", "id": grp_id},
+            ]
+        },
+    )
+    routes[f"/v1.0/groups/{grp_id}/transitiveMembers"] = lambda r: httpx.Response(
+        200,
+        json={
+            "value": [
                 {"@odata.type": "#microsoft.graph.user", "id": "u1", "accountEnabled": True},
                 {"@odata.type": "#microsoft.graph.user", "id": "u2", "accountEnabled": True},
                 {"@odata.type": "#microsoft.graph.user", "id": "u3", "accountEnabled": True},
@@ -1386,8 +1387,16 @@ def test_m1_global_admin_transitive_groups_dedup_and_truncation(monkeypatch):
     assert ga.status == "fail" and ga.reason_code == "too_many_global_admins"
     assert ga.evidence["active_global_admins"] == 6
 
+    # Unexpandable group (403 on /groups/{gid}/transitiveMembers) with <=5 direct admins -> MUST be not_evaluated, never false pass!
+    routes[f"/v1.0/groups/{grp_id}/transitiveMembers"] = lambda r: httpx.Response(
+        403, json={"error": {"code": "Authorization_RequestDenied"}}
+    )
+    payload_unexp = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
+    ga_unexp = _check_map(payload_unexp)["m365.identity.global_admin_count"]
+    assert ga_unexp.status == "not_evaluated" and ga_unexp.reason_code == "role_assignable_group_unexpanded"
+
     # Truncated with only 3 active admins seen -> MUST be not_evaluated (not false fail or false pass)
-    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers"] = lambda r: httpx.Response(
+    routes[f"/v1.0/directoryRoles/{_GA_ROLE_ID}/members"] = lambda r: httpx.Response(
         200,
         json={
             "value": [
@@ -1395,7 +1404,7 @@ def test_m1_global_admin_transitive_groups_dedup_and_truncation(monkeypatch):
                 {"@odata.type": "#microsoft.graph.user", "id": "u2", "accountEnabled": True},
                 {"@odata.type": "#microsoft.graph.user", "id": "u3", "accountEnabled": True},
             ],
-            "@odata.nextLink": f"https://graph.microsoft.com/v1.0/directoryRoles/{_GA_ROLE_ID}/transitiveMembers?$skiptoken=p2",
+            "@odata.nextLink": f"https://graph.microsoft.com/v1.0/directoryRoles/{_GA_ROLE_ID}/members?$skiptoken=p2",
         },
     )
     payload2 = asyncio.run(m365_collector.collect_m365(_m365_job(pub), private_keys_spec=priv, transport=_m365_transport(routes)))
@@ -1453,8 +1462,8 @@ def test_m5_next_link_encoded_traversal_cross_endpoint_pivot_and_valid_skiptoken
                 expected_path="/v1.0/reports/authenticationMethods/userRegistrationDetails",
             )
 
-    # Legitimate Graph $skiptoken with percent-encoded base64 slash/dot in query string MUST pass!
-    valid = "https://graph.microsoft.com/v1.0/reports/authenticationMethods/userRegistrationDetails?$skiptoken=abc%2Fdef%2E123"
+    # Legitimate Graph $skiptoken with percent-encoded base64 slash/dot + normalized path casing MUST pass!
+    valid = "https://graph.microsoft.com/v1.0/Reports/AuthenticationMethods/UserRegistrationDetails?$skiptoken=abc%2Fdef%2E123"
     assert m365_collector._validate_next_link(
         valid,
         expected_path="/v1.0/reports/authenticationMethods/userRegistrationDetails",

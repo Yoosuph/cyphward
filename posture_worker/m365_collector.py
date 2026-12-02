@@ -34,6 +34,9 @@ GLOBAL_ADMIN_TEMPLATE_ID = "62e90394-69f5-4237-9190-012177145e10"
 
 MAX_GRAPH_PAGES = 20
 MAX_GRAPH_ITEMS = 2000
+MAX_MFA_REPORT_PAGES = 50
+MAX_MFA_REPORT_ITEMS = 10_000
+MAX_ROLE_GROUPS_TO_EXPAND = 10
 MAX_RESPONSE_BYTES = 4 * 1024 * 1024  # 4 MiB per Graph response ceiling
 MAX_TOKEN_RESPONSE_BYTES = 64 * 1024  # 64 KiB ceiling for Entra OAuth token responses
 AUDIT_RECENCY_DAYS = 30
@@ -87,7 +90,7 @@ def _validate_next_link(url: str, *, expected_path: Optional[str] = None) -> str
         or any(seg in ("..", ".") for seg in decoded_segments)
     ):
         raise _GraphHttpError(0, "invalid_next_link")
-    if expected_path is not None and parts.path != expected_path:
+    if expected_path is not None and parts.path.lower() != expected_path.lower():
         raise _GraphHttpError(0, "invalid_next_link")
     return url
 
@@ -407,122 +410,135 @@ async def _check_mfa_registration(
     usr_title = "Microsoft 365 workforce MFA registration coverage"
     usr_hint = "Require MFA registration for all active member accounts via Security Defaults or Conditional Access."
 
-    # 1. Targeted admin query so large tenants (>2,000 users) still evaluate all admins accurately.
-    try:
-        admin_rows, adm_truncated = await _graph_get_paginated(
-            http,
-            "/reports/authenticationMethods/userRegistrationDetails?$filter=isAdmin eq true&$select=isAdmin,isMfaRegistered",
-            access_token,
-            max_pages=5,
-            max_items=500,
-        )
-    except Exception as exc:
-        c_adm = _not_evaluated(adm_key, title=adm_title, exc=exc, remediation_hint=adm_hint, observed_at=now)
-    else:
-        admins_total = 0
-        admins_no_mfa = 0
-        for r in admin_rows:
-            if not bool(r.get("isAdmin", True)):
-                continue
-            admins_total += 1
-            if not bool(r.get("isMfaRegistered")):
-                admins_no_mfa += 1
-        if admins_no_mfa > 0:
-            c_adm = _make_check(
-                adm_key, title=adm_title, status="fail", reason_code="admins_missing_mfa",
-                summary=f"{admins_no_mfa} of {admins_total} Microsoft 365 administrator(s) do not have MFA registered.",
-                resources_evaluated=admins_total, resources_failing=admins_no_mfa,
-                evidence={"admins_total": admins_total, "admins_with_mfa": admins_total - admins_no_mfa,
-                          "admins_without_mfa": admins_no_mfa, "truncated": adm_truncated},
-                remediation_hint=adm_hint, observed_at=now,
-            )
-        elif adm_truncated:
-            c_adm = _make_check(
-                adm_key, title=adm_title, status="not_evaluated", reason_code="pagination_cap_reached",
-                summary="Administrator MFA registration report exceeded the pagination cap; admin MFA coverage could not be fully verified.",
-                resources_evaluated=admins_total, resources_failing=0,
-                evidence={"admins_evaluated": admins_total, "truncated": True},
-                remediation_hint=adm_hint, observed_at=now,
-            )
-        elif admins_total == 0:
-            c_adm = _make_check(
-                adm_key, title=adm_title, status="not_evaluated", reason_code="no_admins_reported",
-                summary="No administrator accounts appeared in the authentication methods registration report.",
-                resources_evaluated=0, resources_failing=0, evidence={"admins_total": 0},
-                remediation_hint=adm_hint, observed_at=now,
-            )
-        else:
-            c_adm = _make_check(
-                adm_key, title=adm_title, status="pass", reason_code="all_admins_mfa_registered",
-                summary=f"All {admins_total} Microsoft 365 administrator(s) have MFA registered.",
-                resources_evaluated=admins_total, resources_failing=0,
-                evidence={"admins_total": admins_total, "admins_with_mfa": admins_total, "admins_without_mfa": 0},
-                remediation_hint=adm_hint, observed_at=now,
-            )
+    # Single unfiltered server-paged streaming pass (Graph v1.0 does not support `$filter=isAdmin eq true`
+    # on userRegistrationDetails). Accumulates counts page-by-page in O(1) memory up to 10,000 accounts.
+    path = "/reports/authenticationMethods/userRegistrationDetails?$select=isAdmin,isMfaRegistered,userType"
+    url = f"{GRAPH_BASE_URL}{path}"
+    expected_path = "/v1.0/reports/authenticationMethods/userRegistrationDetails"
 
-    # 2. Workforce member MFA coverage query.
-    try:
-        rows, truncated = await _graph_get_paginated(
-            http,
-            "/reports/authenticationMethods/userRegistrationDetails?$top=999&$select=isMfaRegistered,userType",
-            access_token,
-        )
-    except Exception as exc:
-        c_usr = _not_evaluated(usr_key, title=usr_title, exc=exc, remediation_hint=usr_hint, observed_at=now)
-    else:
-        members_total = 0
-        members_no_mfa = 0
-        any_user_type = False
-        for r in rows:
-            utype = str(r.get("userType") or "").strip().lower()
-            if utype:
-                any_user_type = True
-            if utype == "member":
-                members_total += 1
-                if not bool(r.get("isMfaRegistered")):
-                    members_no_mfa += 1
+    rows_seen = 0
+    admins_total = 0
+    admins_no_mfa = 0
+    members_total = 0
+    members_no_mfa = 0
+    any_user_type = False
+    truncated = False
 
-        if members_no_mfa > 0:
-            pct = round(((members_total - members_no_mfa) / members_total) * 100, 1)
-            c_usr = _make_check(
-                usr_key, title=usr_title, status="fail", reason_code="users_missing_mfa",
-                summary=f"{members_no_mfa} of {members_total} member account(s) lack MFA registration ({pct}% coverage).",
-                resources_evaluated=members_total, resources_failing=members_no_mfa,
-                evidence={"members_total": members_total, "members_with_mfa": members_total - members_no_mfa,
-                          "members_without_mfa": members_no_mfa, "coverage_percent": pct, "truncated": truncated},
-                remediation_hint=usr_hint, observed_at=now,
-            )
-        elif truncated:
-            c_usr = _make_check(
-                usr_key, title=usr_title, status="not_evaluated", reason_code="pagination_cap_reached",
-                summary="User authentication registration report exceeded the pagination cap; full workforce MFA coverage could not be verified.",
-                resources_evaluated=members_total, resources_failing=0,
-                evidence={"members_evaluated": members_total, "truncated": True},
-                remediation_hint=usr_hint, observed_at=now,
-            )
-        elif members_total == 0 and rows and not any_user_type:
-            c_usr = _make_check(
-                usr_key, title=usr_title, status="not_evaluated", reason_code="missing_user_type",
-                summary="Authentication methods registration report did not include userType attributes.",
-                resources_evaluated=0, resources_failing=0, evidence={"rows_seen": len(rows)},
-                remediation_hint=usr_hint, observed_at=now,
-            )
-        elif members_total == 0:
-            c_usr = _make_check(
-                usr_key, title=usr_title, status="not_applicable", reason_code="no_member_users",
-                summary="No member accounts were reported in this Entra tenant.",
-                resources_evaluated=0, resources_failing=0, evidence={"members_total": 0},
-                remediation_hint=usr_hint, observed_at=now,
-            )
+    try:
+        for _ in range(MAX_MFA_REPORT_PAGES):
+            data = await _graph_get_json(http, url, access_token, expected_path=expected_path)
+            batch = data.get("value")
+            if not isinstance(batch, list):
+                raise _GraphHttpError(502, "missing_value_list")
+            for r in batch:
+                if rows_seen >= MAX_MFA_REPORT_ITEMS:
+                    truncated = True
+                    break
+                if not isinstance(r, dict):
+                    continue
+                rows_seen += 1
+                is_mfa = bool(r.get("isMfaRegistered"))
+                if bool(r.get("isAdmin")):
+                    admins_total += 1
+                    if not is_mfa:
+                        admins_no_mfa += 1
+                utype = str(r.get("userType") or "").strip().lower()
+                if utype:
+                    any_user_type = True
+                if utype == "member":
+                    members_total += 1
+                    if not is_mfa:
+                        members_no_mfa += 1
+            if truncated:
+                break
+            next_link = data.get("@odata.nextLink")
+            if not next_link:
+                break
+            url = _validate_next_link(str(next_link), expected_path=expected_path)
         else:
-            c_usr = _make_check(
-                usr_key, title=usr_title, status="pass", reason_code="all_members_mfa_registered",
-                summary=f"All {members_total} Microsoft 365 member account(s) have MFA registered (100% coverage).",
-                resources_evaluated=members_total, resources_failing=0,
-                evidence={"members_total": members_total, "members_with_mfa": members_total,
-                          "members_without_mfa": 0, "coverage_percent": 100.0},
-                remediation_hint=usr_hint, observed_at=now,
-            )
+            truncated = True
+    except Exception as exc:
+        return [
+            _not_evaluated(adm_key, title=adm_title, exc=exc, remediation_hint=adm_hint, observed_at=now),
+            _not_evaluated(usr_key, title=usr_title, exc=exc, remediation_hint=usr_hint, observed_at=now),
+        ]
+
+    # 1. Administrator MFA check
+    if admins_no_mfa > 0:
+        c_adm = _make_check(
+            adm_key, title=adm_title, status="fail", reason_code="admins_missing_mfa",
+            summary=f"{admins_no_mfa} of {admins_total} Microsoft 365 administrator(s) do not have MFA registered.",
+            resources_evaluated=admins_total, resources_failing=admins_no_mfa,
+            evidence={"admins_total": admins_total, "admins_with_mfa": admins_total - admins_no_mfa,
+                      "admins_without_mfa": admins_no_mfa, "truncated": truncated},
+            remediation_hint=adm_hint, observed_at=now,
+        )
+    elif truncated:
+        c_adm = _make_check(
+            adm_key, title=adm_title, status="not_evaluated", reason_code="pagination_cap_reached",
+            summary="User authentication registration report exceeded the pagination cap; admin MFA coverage could not be fully verified.",
+            resources_evaluated=admins_total, resources_failing=0,
+            evidence={"admins_evaluated": admins_total, "rows_seen": rows_seen, "truncated": True},
+            remediation_hint=adm_hint, observed_at=now,
+        )
+    elif admins_total == 0:
+        c_adm = _make_check(
+            adm_key, title=adm_title, status="not_evaluated", reason_code="no_admins_reported",
+            summary="No administrator accounts appeared in the authentication methods registration report.",
+            resources_evaluated=0, resources_failing=0, evidence={"admins_total": 0},
+            remediation_hint=adm_hint, observed_at=now,
+        )
+    else:
+        c_adm = _make_check(
+            adm_key, title=adm_title, status="pass", reason_code="all_admins_mfa_registered",
+            summary=f"All {admins_total} Microsoft 365 administrator(s) have MFA registered.",
+            resources_evaluated=admins_total, resources_failing=0,
+            evidence={"admins_total": admins_total, "admins_with_mfa": admins_total, "admins_without_mfa": 0},
+            remediation_hint=adm_hint, observed_at=now,
+        )
+
+    # 2. Workforce member MFA coverage check
+    if members_no_mfa > 0:
+        pct = round(((members_total - members_no_mfa) / members_total) * 100, 1)
+        c_usr = _make_check(
+            usr_key, title=usr_title, status="fail", reason_code="users_missing_mfa",
+            summary=f"{members_no_mfa} of {members_total} member account(s) lack MFA registration ({pct}% coverage).",
+            resources_evaluated=members_total, resources_failing=members_no_mfa,
+            evidence={"members_total": members_total, "members_with_mfa": members_total - members_no_mfa,
+                      "members_without_mfa": members_no_mfa, "coverage_percent": pct, "truncated": truncated},
+            remediation_hint=usr_hint, observed_at=now,
+        )
+    elif truncated:
+        c_usr = _make_check(
+            usr_key, title=usr_title, status="not_evaluated", reason_code="pagination_cap_reached",
+            summary="User authentication registration report exceeded the pagination cap; full workforce MFA coverage could not be verified.",
+            resources_evaluated=members_total, resources_failing=0,
+            evidence={"members_evaluated": members_total, "rows_seen": rows_seen, "truncated": True},
+            remediation_hint=usr_hint, observed_at=now,
+        )
+    elif members_total == 0 and rows_seen > 0 and not any_user_type:
+        c_usr = _make_check(
+            usr_key, title=usr_title, status="not_evaluated", reason_code="missing_user_type",
+            summary="Authentication methods registration report did not include userType attributes.",
+            resources_evaluated=0, resources_failing=0, evidence={"rows_seen": rows_seen},
+            remediation_hint=usr_hint, observed_at=now,
+        )
+    elif members_total == 0:
+        c_usr = _make_check(
+            usr_key, title=usr_title, status="not_applicable", reason_code="no_member_users",
+            summary="No member accounts were reported in this Entra tenant.",
+            resources_evaluated=0, resources_failing=0, evidence={"members_total": 0},
+            remediation_hint=usr_hint, observed_at=now,
+        )
+    else:
+        c_usr = _make_check(
+            usr_key, title=usr_title, status="pass", reason_code="all_members_mfa_registered",
+            summary=f"All {members_total} Microsoft 365 member account(s) have MFA registered (100% coverage).",
+            resources_evaluated=members_total, resources_failing=0,
+            evidence={"members_total": members_total, "members_with_mfa": members_total,
+                      "members_without_mfa": 0, "coverage_percent": 100.0},
+            remediation_hint=usr_hint, observed_at=now,
+        )
 
     return [c_adm, c_usr]
 
@@ -647,34 +663,66 @@ async def _check_global_admin_count(
                 resources_evaluated=0, resources_failing=0, evidence={}, remediation_hint=hint, observed_at=now,
             )
         role_id = _strict_uuid(ga_role["id"], "directory_role_id")
-        # Use /transitiveMembers without subtype-only $select so Graph v1.0 expands role-assignable
-        # security groups and returns polymorphic user/servicePrincipal entries cleanly.
-        members, truncated = await _graph_get_paginated(
-            http, f"/directoryRoles/{role_id}/transitiveMembers", access_token, max_pages=3, max_items=100
+        # Graph v1.0 directoryRole supports /members (not /transitiveMembers). Omit subtype-only
+        # $select so polymorphic directoryObject responses work cleanly without HTTP 400.
+        direct_members, truncated = await _graph_get_paginated(
+            http, f"/directoryRoles/{role_id}/members", access_token, max_pages=3, max_items=100
         )
     except Exception as exc:
         return _not_evaluated(key, title=title, exc=exc, remediation_hint=hint, observed_at=now)
 
     seen_ids = set()
     active_count = 0
-    for idx, m in enumerate(members):
-        odata_type = str(m.get("@odata.type") or "").strip().lower()
-        # Exclude group container objects because transitiveMembers already expands their members.
-        if odata_type == "#microsoft.graph.group":
-            continue
-        mid = str(m.get("id") or f"idx-{idx}")
-        if mid in seen_ids:
-            continue
-        seen_ids.add(mid)
-        if m.get("accountEnabled", True) is not False:
-            active_count += 1
+    group_ids: List[str] = []
+
+    def _record_principals(entries: List[Dict[str, Any]], *, collect_groups: bool) -> None:
+        nonlocal active_count
+        for idx, m in enumerate(entries):
+            odata_type = str(m.get("@odata.type") or "").strip().lower()
+            if odata_type == "#microsoft.graph.group":
+                if collect_groups and m.get("id"):
+                    group_ids.append(str(m["id"]).strip())
+                continue
+            mid = str(m.get("id") or f"idx-{idx}-{len(seen_ids)}")
+            if mid in seen_ids:
+                continue
+            seen_ids.add(mid)
+            if m.get("accountEnabled", True) is not False:
+                active_count += 1
+
+    _record_principals(direct_members, collect_groups=True)
+
+    # Expand any role-assignable groups via the valid Graph v1.0 /groups/{id}/transitiveMembers endpoint.
+    unexpanded_groups = 0
+    if len(group_ids) > MAX_ROLE_GROUPS_TO_EXPAND:
+        unexpanded_groups += len(group_ids) - MAX_ROLE_GROUPS_TO_EXPAND
+        group_ids = group_ids[:MAX_ROLE_GROUPS_TO_EXPAND]
+    for raw_gid in group_ids:
+        try:
+            gid = _strict_uuid(raw_gid, "group_id")
+            g_members, g_trunc = await _graph_get_paginated(
+                http, f"/groups/{gid}/transitiveMembers", access_token, max_pages=3, max_items=100
+            )
+            _record_principals(g_members, collect_groups=False)
+            if g_trunc:
+                truncated = True
+        except Exception:
+            unexpanded_groups += 1
 
     if active_count > 5:
         return _make_check(
             key, title=title, status="fail", reason_code="too_many_global_admins",
-            summary=f"{active_count}{'+' if truncated else ''} active Global Administrator(s) found (recommended maximum is 5).",
+            summary=f"{active_count}{'+' if (truncated or unexpanded_groups) else ''} active Global Administrator(s) found (recommended maximum is 5).",
             resources_evaluated=active_count, resources_failing=active_count - 5,
-            evidence={"active_global_admins": active_count, "truncated": truncated},
+            evidence={"active_global_admins": active_count, "truncated": truncated, "unexpanded_groups": unexpanded_groups},
+            remediation_hint=hint, observed_at=now,
+        )
+    if unexpanded_groups > 0:
+        return _make_check(
+            key, title=title, status="not_evaluated", reason_code="role_assignable_group_unexpanded",
+            summary=f"{unexpanded_groups} role-assignable Global Administrator group(s) could not be expanded; total admin count could not be verified.",
+            resources_evaluated=active_count, resources_failing=0,
+            evidence={"active_global_admins_seen": active_count, "unexpanded_groups": unexpanded_groups},
             remediation_hint=hint, observed_at=now,
         )
     if truncated:
