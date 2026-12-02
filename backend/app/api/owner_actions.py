@@ -479,11 +479,13 @@ CANCEL_ACTIVE_POSTURE_RUNS_SQL = """
 @router.post("/organizations/{org_id}/delete")
 def delete_organization(org_id: str, body: OrgActionBody, request: Request,
                         owner: Dict[str, Any] = Depends(owner_mod.require_owner_mutation)) -> Dict[str, Any]:
-    """Soft delete: mark the organization deleted (reversible with /restore for 30 days). Nothing is removed.
+    """Soft delete: mark the organization deleted (reversible with /restore for 30 days). Customer records stay
+    stored until purge; active internal posture connections are disconnected immediately (wiping sealed credentials)
+    and must be reconnected if the organization is restored.
 
     Customers lose sight of it at once (it leaves their memberships; its routes answer 404), it leaves the owner
-    lists by default, its queued scans are cancelled, a running scan finishes and scheduled scans skip it. Refused
-    while it has an active paid subscription, and for a protected organization (core/org_guard.py)."""
+    lists by default, its queued scans and active posture runs are cancelled, a running scan finishes and scheduled
+    scans skip it. Refused while it has an active paid subscription, and for a protected organization (core/org_guard.py)."""
     org_id = _uuid(org_id)
 
     def work(cur):
@@ -507,10 +509,17 @@ def delete_organization(org_id: str, body: OrgActionBody, request: Request,
             raise HTTPException(status_code=409, detail="The organization changed; reload and try again.")
         cur.execute(CANCEL_QUEUED_SCANS_SQL, (org_id,))
         cancelled = [str(r["id"]) for r in cur.fetchall()]
-        cur.execute(DISCONNECT_POSTURE_CONNECTIONS_SQL, (org_id,))
-        posture_disconnected = [str(r["id"]) for r in cur.fetchall()]
-        cur.execute(CANCEL_ACTIVE_POSTURE_RUNS_SQL, (org_id,))
-        posture_runs_cancelled = [str(r["id"]) for r in cur.fetchall()]
+        cur.execute(
+            "SELECT to_regclass('public.posture_connections') IS NOT NULL "
+            "AND to_regclass('public.posture_runs') IS NOT NULL AS ok"
+        )
+        posture_disconnected: List[str] = []
+        posture_runs_cancelled: List[str] = []
+        if (cur.fetchone() or {}).get("ok"):
+            cur.execute(DISCONNECT_POSTURE_CONNECTIONS_SQL, (org_id,))
+            posture_disconnected = [str(r["id"]) for r in cur.fetchall()]
+            cur.execute(CANCEL_ACTIVE_POSTURE_RUNS_SQL, (org_id,))
+            posture_runs_cancelled = [str(r["id"]) for r in cur.fetchall()]
         return {"result": {"organization_id": org_id, "deleted": True, "deleted_at": _iso(row["deleted_at"]),
                            "restore_until": _iso(row["restore_until"]), "queued_scans_cancelled": len(cancelled),
                            "posture_connections_disconnected": len(posture_disconnected),
@@ -530,7 +539,8 @@ def delete_organization(org_id: str, body: OrgActionBody, request: Request,
 def restore_organization(org_id: str, body: OrgActionBody, request: Request,
                          owner: Dict[str, Any] = Depends(owner_mod.require_owner_mutation)) -> Dict[str, Any]:
     """Undo a soft delete inside the 30-day window. The organization returns to the status it had before (a
-    suspended one comes back suspended). Scans cancelled by the delete stay cancelled."""
+    suspended one comes back suspended). Scans cancelled by the delete stay cancelled, and internal posture
+    connections disconnected by the delete stay disconnected so credentials must be re-added deliberately."""
     org_id = _uuid(org_id)
 
     def work(cur):

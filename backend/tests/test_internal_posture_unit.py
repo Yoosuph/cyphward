@@ -80,6 +80,38 @@ def test_key_rotation_and_fail_closed_configuration(monkeypatch):
     with pytest.raises(crypto.PostureCryptoNotConfigured):
         crypto.seal_secret("secret-value", org_id=org_id, connection_id=conn_id, provider="microsoft_365")
 
+    # Duplicate kid in private key list fails closed.
+    with pytest.raises(crypto.PostureCryptoNotConfigured):
+        crypto.unseal_secret(env1, org_id=org_id, connection_id=conn_id, provider="microsoft_365",
+                             private_keys_spec=f"{priv1},{priv1}")
+
+    # Trailing newline in kid rejected (\Z anchor).
+    with pytest.raises(ValueError):
+        crypto.generate_keypair("k1\n")
+
+    # Corrupted base64url with stray characters fails closed (never silently stripped).
+    bad_pub = f"k1:{pub1.split(':')[1]}!@#"
+    with pytest.raises(crypto.PostureCryptoNotConfigured):
+        crypto.seal_secret("secret-value", org_id=org_id, connection_id=conn_id, provider="microsoft_365",
+                           public_key_spec=bad_pub)
+
+    # All-zero low-order X25519 public key raises PostureCryptoNotConfigured (not unhandled ValueError).
+    zero_pub = "kzero:" + crypto._b64u_encode(b"\x00" * 32)
+    with pytest.raises(crypto.PostureCryptoNotConfigured):
+        crypto.seal_secret("secret-value", org_id=org_id, connection_id=conn_id, provider="microsoft_365",
+                           public_key_spec=zero_pub)
+
+    # Delimiter injection in AAD rejected.
+    with pytest.raises(crypto.PostureSealError):
+        crypto.seal_secret("secret-value", org_id="a:b", connection_id=conn_id, provider="microsoft_365",
+                           public_key_spec=pub1)
+
+    # Modifying envelope kid fails AEAD authentication (kid is bound in AAD).
+    _, _, payload_b64 = env1.split(":")
+    with pytest.raises(crypto.PostureSealError):
+        crypto.unseal_secret(f"cw-seal-v1:k2026b:{payload_b64}", org_id=org_id, connection_id=conn_id,
+                             provider="microsoft_365", private_keys_spec=combined)
+
 
 def test_secret_hint_masks_short_secrets():
     assert crypto.secret_hint("short") == "****"
@@ -142,14 +174,37 @@ def test_worker_result_contracts_reject_unknown_keys_bad_counts_and_secret_field
     with pytest.raises(ValidationError):
         contracts.CheckResultInput.model_validate({**base, "extra_field": "nope"})
 
-    # Forbidden secret-like keys rejected even when nested.
+    # Forbidden secret-like keys rejected even when nested or in camelCase/SDK naming.
     for bad_ev in (
         {"client_secret": "leak"},
-        {"nested": [{"access_token": "leak"}]},
-        {"deep": {"private_key": "leak"}},
+        {"clientSecret": "leak"},
+        {"SecretAccessKey": "leak"},
+        {"SessionToken": "leak"},
+        {"nested": [{"accessToken": "leak"}]},
+        {"deep": {"private-key": "leak"}},
+        {"raw": "cw-seal-v1:k1:abcdef"},
+        {"pem": "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----"},
+        {"nan_val": float("nan")},
+        {"inf_val": float("inf")},
+        {"nul": "abc\x00def"},
+        {"c1": "abc\x85def"},
+        {"oversized": ["x" * 500 for _ in range(50)] + ["y" * 500]},
     ):
         with pytest.raises(ValidationError):
             contracts.CheckResultInput.model_validate({**base, "evidence": bad_ev})
+
+    # Oversized single-check evidence (>28 KB JSON) rejected even within item/string caps.
+    big_ev = {f"k{i}": ["z" * 400 for _ in range(5)] for i in range(16)}
+    with pytest.raises(ValidationError):
+        contracts.CheckResultInput.model_validate({**base, "evidence": big_ev})
+
+    # Severity downgrade vs canonical CHECK_CATALOG rejected.
+    with pytest.raises(ValidationError):
+        contracts.CheckResultInput.model_validate({**base, "severity": "low"})
+
+    # Unicode C1 control chars rejected in text fields.
+    with pytest.raises(ValidationError):
+        contracts.CheckResultInput.model_validate({**base, "title": "Root MFA\x85enabled"})
 
     # Duplicate check keys in a single run rejected.
     with pytest.raises(ValidationError):
@@ -253,3 +308,45 @@ def test_worker_auth_guards(client, monkeypatch):
     assert client.get("/api/v1/posture-worker/protocol", headers=_hdrs(**{"X-Scanner-Capabilities": "privacy_browser"})).status_code == 403
     assert client.get("/api/v1/posture-worker/protocol", headers=_hdrs(**{"X-Scanner-Id": "pw-other"})).status_code == 403
     assert client.get("/api/v1/posture-worker/protocol", headers=_hdrs(**{"X-Scanner-Id": "local:dev"})).status_code == 400
+
+
+def test_validation_errors_never_echo_client_secret(client, store, auth_headers, monkeypatch):
+    monkeypatch.setattr(config, "INTERNAL_POSTURE_ENABLED", True)
+    store.organizations[ORG_A]["plan"] = "growth"
+    hdrs = auth_headers(ALICE, org=ORG_A)
+
+    # Case 1: too-short client_secret -> 422 must redact secret value.
+    short_secret = "tiny99"
+    r1 = client.post("/api/v1/posture/connections", headers=hdrs, json={
+        "provider": "microsoft_365",
+        "display_name": "Entra ID",
+        "tenant_id": str(uuid4()),
+        "client_id": str(uuid4()),
+        "client_secret": short_secret,
+    })
+    assert r1.status_code == 422
+    assert short_secret not in r1.text
+
+    # Case 2: invalid union discriminator alongside full client_secret -> 422 must redact secret value.
+    full_secret = "M365~NeverEchoThisSecretIn422Body!!"
+    r2 = client.post("/api/v1/posture/connections", headers=hdrs, json={
+        "provider": "invalid_provider",
+        "display_name": "Entra ID",
+        "tenant_id": str(uuid4()),
+        "client_id": str(uuid4()),
+        "client_secret": full_secret,
+    })
+    assert r2.status_code == 422
+    assert full_secret not in r2.text
+
+
+def test_aws_self_assumption_blocks_collector_account_even_without_extra_env(monkeypatch):
+    monkeypatch.setattr(config, "POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN", "arn:aws:iam::313092058955:role/collector")
+    monkeypatch.setattr(config, "POSTURE_CYPHWARD_AWS_ACCOUNT_ID", "")
+    assert "313092058955" in store._blocked_aws_account_ids()
+
+    # Malformed collector principal ARN fails closed (503).
+    monkeypatch.setattr(config, "POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN", "not-an-arn")
+    with pytest.raises(Exception) as exc:
+        store._blocked_aws_account_ids()
+    assert exc.value.status_code == 503

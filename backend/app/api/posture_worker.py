@@ -88,6 +88,8 @@ def _guard(fn, *args):
         return fn(*args)
     except ClaimLost as exc:
         raise HTTPException(409, "Run claim is expired, revoked or superseded.") from exc
+    except store.AccountMismatchError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.get("/protocol")
@@ -131,13 +133,13 @@ async def complete_run(run_id: str, request: Request, claim: RunAuthority) -> di
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > contracts.MAX_RESULT_BODY_BYTES:
         raise HTTPException(413, "Result too large.")
-    body = b""
+    buf = bytearray()
     async for chunk in request.stream():
-        body += chunk
-        if len(body) > contracts.MAX_RESULT_BODY_BYTES:
+        buf.extend(chunk)
+        if len(buf) > contracts.MAX_RESULT_BODY_BYTES:
             raise HTTPException(413, "Result too large.")
     try:
-        payload = contracts.RunCompletionPayload.model_validate_json(body)
+        payload = contracts.RunCompletionPayload.model_validate_json(bytes(buf))
     except ValidationError:
         raise HTTPException(422, "Result does not match the posture completion schema.")
     summary = await run_in_threadpool(_guard, store.complete_run, run_id, claim, payload)

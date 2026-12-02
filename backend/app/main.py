@@ -1,10 +1,13 @@
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.openapi.docs import get_swagger_ui_html, get_redoc_html
 
 import asyncio
 import logging
+import re
 
 from backend.app.core.config import CORS_ORIGINS, SCHEDULER_ENABLED
 from backend.app.core.runtime_guard import (
@@ -115,6 +118,41 @@ async def database_busy_handler(request: Request, exc: PoolTimeout):
             "instance": request.url.path,
         },
     )
+
+
+_SECRET_INPUT_KEYS = frozenset({
+    "clientsecret", "secret", "password", "newpassword", "currentpassword",
+    "refreshtoken", "accesstoken", "apikey", "privatekey", "token",
+})
+
+
+def _redact_validation_value(value):
+    if isinstance(value, dict):
+        return {
+            k: ("[REDACTED]" if re.sub(r"[^a-z0-9]", "", str(k).lower()) in _SECRET_INPUT_KEYS
+                else _redact_validation_value(v))
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_validation_value(item) for item in value]
+    return value
+
+
+@app.exception_handler(RequestValidationError)
+async def sanitized_validation_handler(request: Request, exc: RequestValidationError):
+    """Preserve FastAPI 422 structure while never echoing credential inputs (including union mismatches)."""
+    sanitized = []
+    for err in exc.errors():
+        item = dict(err)
+        loc = item.get("loc") or ()
+        if "input" in item:
+            last = re.sub(r"[^a-z0-9]", "", str(loc[-1]).lower()) if loc else ""
+            if last in _SECRET_INPUT_KEYS:
+                item["input"] = "[REDACTED]"
+            else:
+                item["input"] = _redact_validation_value(item["input"])
+        sanitized.append(item)
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(sanitized)})
 
 
 # RFC 9457 Global Exception Handler — never leak internals to clients

@@ -2,20 +2,22 @@
 
 Gated behind:
 - Feature flag: INTERNAL_POSTURE_ENABLED (404 when off).
-- Plan gate: Growth plan (403 on Starter, matching Compliance full access).
-- Suspension gate: all mutations use `require_active_admin` (403 while suspended).
-- Strict secret isolation: client secrets are write-only, sealed asymmetrically
-  with POSTURE_SEAL_PUBLIC_KEY, and never returned on any read endpoint.
+- Plan gate: Growth plan (403 on Starter, matching Compliance full access) — except
+  DELETE /connections/{id}, which stays open for any admin (even on Starter or while
+  suspended) so customers can always disconnect and wipe stored credentials.
+- Suspension gate: all other mutations use `require_active_admin` (403 while suspended).
+- Strict secret isolation: client secrets use `SecretStr`, are sealed asymmetrically
+  with POSTURE_SEAL_PUBLIC_KEY, and are never returned on any response.
 """
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from backend.app.compliance import status as compliance_status
 from backend.app.core import config
-from backend.app.core.auth import get_current_org
+from backend.app.core.auth import get_current_org, require_admin
 from backend.app.core.rate_limit import check_rate_limit
 from backend.app.core.suspension import require_active_admin
 from backend.app.posture import contracts, store
@@ -27,9 +29,13 @@ _PREPARE_LIMIT_PER_HOUR = 30
 _WRITE_LIMIT_PER_HOUR = 60
 
 
-def _require_enabled_and_plan(org: Dict[str, Any]) -> None:
+def _require_enabled(org: Dict[str, Any]) -> None:
     if not config.INTERNAL_POSTURE_ENABLED:
         raise HTTPException(404, "Not found.")
+
+
+def _require_enabled_and_plan(org: Dict[str, Any]) -> None:
+    _require_enabled(org)
     if compliance_status.is_starter(org):
         raise HTTPException(403, GROWTH_DETAIL)
 
@@ -51,7 +57,7 @@ class CreateM365ConnectionBody(_Strict):
     display_name: str = Field(min_length=2, max_length=100)
     tenant_id: str = Field(min_length=32, max_length=64)
     client_id: str = Field(min_length=32, max_length=64)
-    client_secret: str = Field(min_length=8, max_length=512, repr=False)
+    client_secret: SecretStr = Field(min_length=8, max_length=512)
     secret_expires_at: Optional[datetime] = None
 
 
@@ -64,7 +70,7 @@ CreateConnectionBody = Annotated[
 class UpdateConnectionBody(_Strict):
     display_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
     regions: Optional[List[str]] = Field(default=None, min_length=1, max_length=contracts.MAX_AWS_REGIONS)
-    client_secret: Optional[str] = Field(default=None, min_length=8, max_length=512, repr=False)
+    client_secret: Optional[SecretStr] = Field(default=None, min_length=8, max_length=512)
     secret_expires_at: Optional[datetime] = None
     clear_secret_expiry: bool = False
 
@@ -73,6 +79,13 @@ class UpdateConnectionBody(_Strict):
 def list_providers(org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, Any]:
     """Return supported read-only posture providers and minimal permission profiles."""
     _require_enabled_and_plan(org)
+    aws_configured = False
+    if config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN:
+        try:
+            contracts.parse_aws_principal_account_id(config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN)
+            aws_configured = True
+        except ValueError:
+            aws_configured = False
     return {
         "providers": [
             {
@@ -80,8 +93,8 @@ def list_providers(org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, 
                 "name": "Amazon Web Services (AWS)",
                 "auth_mode": "cross_account_assume_role",
                 "requires_static_secret": False,
-                "configured": bool(config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN),
-                "collector_principal_arn": config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN or None,
+                "configured": aws_configured,
+                "collector_principal_arn": config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN if aws_configured else None,
                 "allowed_regions": sorted(contracts.AWS_ALLOWED_REGIONS),
                 "max_regions": contracts.MAX_AWS_REGIONS,
                 "minimal_iam_policy": contracts.AWS_MINIMAL_IAM_POLICY,
@@ -144,7 +157,7 @@ def create_connection(
         display_name=body.display_name,
         tenant_id=body.tenant_id,
         client_id=body.client_id,
-        client_secret=body.client_secret,
+        client_secret=body.client_secret.get_secret_value(),
         secret_expires_at=body.secret_expires_at,
     )
 
@@ -165,7 +178,7 @@ def update_connection(
         user_id,
         display_name=body.display_name,
         regions=body.regions,
-        client_secret=body.client_secret,
+        client_secret=body.client_secret.get_secret_value() if body.client_secret is not None else None,
         secret_expires_at=body.secret_expires_at,
         clear_secret_expiry=body.clear_secret_expiry,
     )
@@ -175,10 +188,15 @@ def update_connection(
 @router.delete("/connections/{connection_id}")
 def disconnect_connection(
     connection_id: str,
-    org: Dict[str, Any] = Depends(require_active_admin),
+    org: Dict[str, Any] = Depends(require_admin),
 ) -> Dict[str, Any]:
-    """Disconnect a connection, immediately wipe any sealed secret, and cancel active runs."""
-    _require_enabled_and_plan(org)
+    """Protective action: disconnect a connection, wipe any sealed secret, and cancel active runs.
+
+    Intentionally remains open on downgraded/lapsed plans and while suspended (matching
+    revoking reviewer grants and cancelling subscriptions) so customers can always revoke
+    cloud/identity access and wipe stored credentials.
+    """
+    _require_enabled(org)
     user_id = str(org["current_user_id"]) if org.get("current_user_id") else None
     return store.disconnect_connection(str(org["id"]), connection_id, user_id)
 

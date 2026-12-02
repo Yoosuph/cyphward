@@ -35,6 +35,8 @@ ALLOWED = {
     # Protective changes stay open while suspended (founder decision, 2026-10-31).
     ("POST", "/api/v1/billing/subscription/cancel"): "cancelling only stops future cost; a customer can always stop paying",
     ("POST", "/api/v1/compliance/reviewer-grants/{grant_id}/revoke"): "revoking outside access only reduces it",
+    ("DELETE", "/api/v1/posture/connections/{connection_id}"):
+        "disconnecting an internal posture connection only removes access and wipes stored credentials",
     ("DELETE", "/api/v1/members/invites/{invite_id}"): "withdrawing a pending invitation only removes access",
     ("PATCH", "/api/v1/members/{user_id}"):
         "the same route lowers and raises roles: the handler allows lowering and refuses a promotion with "
@@ -135,7 +137,6 @@ def test_the_named_write_paths_are_gated():
         ("POST", "/api/v1/posture/connections/aws/prepare"),
         ("POST", "/api/v1/posture/connections"),
         ("PATCH", "/api/v1/posture/connections/{connection_id}"),
-        ("DELETE", "/api/v1/posture/connections/{connection_id}"),
         ("POST", "/api/v1/posture/connections/{connection_id}/test"),
         ("POST", "/api/v1/posture/connections/{connection_id}/collect"),
     ]:
@@ -188,7 +189,7 @@ def test_a_suspended_organisation_is_refused_on_every_gated_route(client, store,
         if not _refused(resp):
             leaks.append((method, path, resp.status_code, resp.text[:120]))
     assert not leaks, leaks
-    assert len(gated_routes()) == 43  # +6: internal posture connection & run writes
+    assert len(gated_routes()) == 42  # +5: internal posture connection & run writes (disconnect is protective)
 
 
 def test_the_refusal_names_no_internal_detail(client, store, auth_headers):
@@ -287,8 +288,10 @@ def test_the_sweep_and_the_claim_leave_suspended_and_deleted_organisations_out_i
     from backend.app.core import scan_execution
     from backend.app.workflows import inngest_workflow as wf
     from backend.app.core import browser_jobs, scan_recovery
+    from backend.app.posture import store as posture_store
     for source in (inspect.getsource(wf._daily_scan_sweep), inspect.getsource(scan_execution.claim_recon),
-                   scan_recovery.LOCAL_QUEUE_SQL, inspect.getsource(browser_jobs.claim)):
+                   scan_recovery.LOCAL_QUEUE_SQL, inspect.getsource(browser_jobs.claim),
+                   inspect.getsource(posture_store.claim_next_run)):
         flat = " ".join(source.split())
         assert "NOT EXISTS (SELECT 1 FROM organization_suspensions os" in flat
         assert "status IN ('suspended', 'deleted')" in flat.replace(" = ", "="), source[:80]

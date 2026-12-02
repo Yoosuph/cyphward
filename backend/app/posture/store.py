@@ -1,24 +1,28 @@
 """Database operations for Internal Read-Only Posture connections, runs, and results.
 
-Security invariants enforced here:
+Security & concurrency invariants enforced here:
 - Every customer query filters explicitly by `org_id`.
 - Customer read queries never select `secret_ciphertext`.
 - AWS connections always carry a server-generated, unique `external_id` minted via
   an HMAC-signed short-lived `prepare_token` (confused-deputy defense) and store
-  zero customer secrets.
+  zero customer secrets. Self-assumption of Cyphward's AWS collector account (and
+  optional POSTURE_CYPHWARD_AWS_ACCOUNT_ID) fails closed.
 - Microsoft 365 client secrets are sealed on write with X25519+AES-256-GCM bound
-  via AEAD AAD to `(org_id, connection_id, provider)`. The API holds only the
-  public sealing key and can never decrypt any stored secret.
-- Worker claims use `FOR UPDATE SKIP LOCKED`, SHA-256 hashed claim tokens,
-  monotonic `claim_generation`, lease expiry checked against PostgreSQL's
-  `clock_timestamp()`, and compare-and-set completion fencing.
+  via AEAD AAD to `(kid, org_id, connection_id, provider)`. The API holds only
+  the public sealing key and can never decrypt any stored secret.
+- Global lock hierarchy (`organizations` -> `posture_connections` -> `posture_runs`)
+  prevents AB-BA deadlocks across disconnect, org soft-delete, complete, and fail.
+- `claim_next_run` serializes on `pg_advisory_xact_lock(hashtext('posture_claim'))`
+  for the global concurrency cap and locks both `posture_runs` (FOR UPDATE SKIP LOCKED)
+  and `posture_connections` (FOR SHARE SKIP LOCKED) so a disconnecting connection
+  can never dispatch a stale ciphertext.
 """
 import json
 import secrets
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from uuid import UUID, uuid4
 
 import jwt
@@ -58,7 +62,11 @@ class RunClaim:
     run_id: str
     owner: str
     generation: int
-    token: str
+    token: str = field(repr=False)
+
+
+class AccountMismatchError(RuntimeError):
+    """Raised after permanently failing a run whose verified account ID mismatched."""
 
 
 def _timeouts(cur) -> None:
@@ -70,7 +78,7 @@ def _clean_text(value: str, *, field: str, min_len: int, max_len: int) -> str:
     cleaned = (value or "").strip()
     if len(cleaned) < min_len or len(cleaned) > max_len:
         raise HTTPException(422, f"{field} must be between {min_len} and {max_len} characters.")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+    if contracts.contains_control_chars(cleaned):
         raise HTTPException(422, f"{field} contains invalid control characters.")
     return cleaned
 
@@ -80,6 +88,24 @@ def _parse_uuid(value: str, *, label: str = "identifier") -> str:
         return str(UUID(str(value).strip()))
     except (TypeError, ValueError, AttributeError):
         raise HTTPException(422, f"Invalid {label}.")
+
+
+def _blocked_aws_account_ids() -> Set[str]:
+    """Fail-closed set of Cyphward-owned AWS account IDs customers may never connect."""
+    principal_arn = (config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN or "").strip()
+    if not principal_arn:
+        raise HTTPException(503, "AWS posture collector principal is not configured on the server.")
+    try:
+        collector_acct = contracts.parse_aws_principal_account_id(principal_arn)
+    except ValueError as exc:
+        raise HTTPException(503, "AWS posture collector principal configuration is invalid.") from exc
+    blocked = {collector_acct}
+    extra = (config.POSTURE_CYPHWARD_AWS_ACCOUNT_ID or "").strip()
+    if extra:
+        if not contracts.AWS_ACCOUNT_ID_RE.match(extra):
+            raise HTTPException(503, "POSTURE_CYPHWARD_AWS_ACCOUNT_ID configuration is invalid.")
+        blocked.add(extra)
+    return blocked
 
 
 def _serialize_connection(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -151,9 +177,8 @@ def _serialize_result(row: Dict[str, Any]) -> Dict[str, Any]:
 
 # ── AWS ExternalId preparation (confused-deputy defense) ──────────────────
 def prepare_aws_connection(org_id: str) -> Dict[str, Any]:
-    principal_arn = config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN
-    if not principal_arn:
-        raise HTTPException(503, "AWS posture collector principal is not configured on the server.")
+    _blocked_aws_account_ids()  # validates POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN & optional account ID
+    principal_arn = config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN.strip()
     if not config.AUTH_JWT_SECRET:
         raise HTTPException(503, "Server signing key is not configured.")
     external_id = f"cw-ext-{secrets.token_urlsafe(32)}"
@@ -223,12 +248,13 @@ def create_aws_connection(
     prepare_token: str,
 ) -> Dict[str, Any]:
     name = _clean_text(display_name, field="display_name", min_len=2, max_len=100)
+    blocked_accounts = _blocked_aws_account_ids()
     try:
         account_id, canonical_arn = contracts.parse_aws_role_arn(role_arn)
         clean_regions = contracts.validate_aws_regions(regions)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    if config.POSTURE_CYPHWARD_AWS_ACCOUNT_ID and account_id == config.POSTURE_CYPHWARD_AWS_ACCOUNT_ID:
+    if account_id in blocked_accounts:
         raise HTTPException(400, "This AWS account cannot be connected.")
     external_id = verify_aws_prepare_token(prepare_token, org_id)
 
@@ -244,7 +270,7 @@ def create_aws_connection(
                         (org_id, provider, display_name, external_account_id, config, external_id, status, created_by)
                         VALUES (%s, 'aws', %s, %s, %s::jsonb, %s, 'pending', %s)
                         RETURNING {PUBLIC_CONNECTION_COLUMNS}""",
-                        (org_id, name, account_id, json.dumps(cfg), external_id, user_id),
+                        (org_id, name, account_id, json.dumps(cfg, allow_nan=False), external_id, user_id),
                     )
                     conn_row = cur.fetchone()
                 except psycopg.errors.UniqueViolation as exc:
@@ -289,7 +315,7 @@ def create_m365_connection(
             org_id=str(org_id),
             connection_id=conn_id,
             provider="microsoft_365",
-            public_key_spec=config.POSTURE_SEAL_PUBLIC_KEY or None,
+            public_key_spec=config.POSTURE_SEAL_PUBLIC_KEY,
         )
     except crypto.PostureCryptoNotConfigured as exc:
         raise HTTPException(503, "Credential sealing key is not configured on the server.") from exc
@@ -307,7 +333,7 @@ def create_m365_connection(
                      secret_ciphertext, secret_hint, secret_expires_at, status, created_by)
                     VALUES (%s, %s, 'microsoft_365', %s, %s, %s::jsonb, %s, %s, %s, 'pending', %s)
                     RETURNING {PUBLIC_CONNECTION_COLUMNS}""",
-                    (conn_id, org_id, name, clean_tenant, json.dumps(cfg),
+                    (conn_id, org_id, name, clean_tenant, json.dumps(cfg, allow_nan=False),
                      sealed, hint, secret_expires_at, user_id),
                 )
                 conn_row = cur.fetchone()
@@ -374,7 +400,7 @@ def update_connection(
                         raise HTTPException(422, str(exc)) from exc
                     new_cfg = {**(existing.get("config") or {}), "regions": clean_regions}
                     sets.append("config = %s::jsonb")
-                    params.append(json.dumps(new_cfg))
+                    params.append(json.dumps(new_cfg, allow_nan=False))
                     audit_fields.append("regions")
 
                 secret_rotated = False
@@ -388,7 +414,7 @@ def update_connection(
                             org_id=str(org_id),
                             connection_id=cid,
                             provider="microsoft_365",
-                            public_key_spec=config.POSTURE_SEAL_PUBLIC_KEY or None,
+                            public_key_spec=config.POSTURE_SEAL_PUBLIC_KEY,
                         )
                     except crypto.PostureCryptoNotConfigured as exc:
                         raise HTTPException(503, "Credential sealing key is not configured on the server.") from exc
@@ -431,6 +457,7 @@ def disconnect_connection(org_id: str, connection_id: str, user_id: Optional[str
         with conn.transaction():
             with conn.cursor() as cur:
                 _timeouts(cur)
+                # Lock order: posture_connections -> posture_runs (matches org delete, complete_run, fail_run).
                 cur.execute(
                     f"SELECT {PUBLIC_CONNECTION_COLUMNS} FROM posture_connections "
                     "WHERE id = %s AND org_id = %s FOR UPDATE",
@@ -592,13 +619,9 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
         with conn.transaction():
             with conn.cursor() as cur:
                 _timeouts(cur)
-                cur.execute(
-                    "SELECT count(*) AS n FROM posture_runs "
-                    "WHERE status = 'running' AND lease_expires_at > clock_timestamp()"
-                )
-                if (cur.fetchone() or {}).get("n", 0) >= config.POSTURE_MAX_RUNNING_JOBS:
-                    return None
-                # Housekeeping: fail exhausted runs or cancel runs for disconnected connections / inactive orgs.
+                # Serialize concurrent claimers so POSTURE_MAX_RUNNING_JOBS cannot be bypassed under READ COMMITTED.
+                cur.execute("SELECT pg_advisory_xact_lock(hashtext('posture_claim'))")
+                # Housekeeping first: fail exhausted expired runs and surface the error on active connections.
                 cur.execute(
                     """UPDATE posture_runs r
                     SET status = 'failed', completed_at = clock_timestamp(),
@@ -607,8 +630,33 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
                         error_summary = COALESCE(r.error_summary, 'Run expired before completion.')
                     WHERE r.status IN ('queued', 'running')
                       AND (r.status = 'queued' OR r.lease_expires_at < clock_timestamp())
-                      AND r.attempts >= r.max_attempts"""
+                      AND r.attempts >= r.max_attempts
+                    RETURNING r.id, r.org_id, r.connection_id, r.kind, r.error_code, r.error_summary"""
                 )
+                expired_runs = cur.fetchall() or []
+                for exp in expired_runs:
+                    cur.execute(
+                        """UPDATE posture_connections c
+                        SET status = 'error',
+                            last_error_code = %s,
+                            last_error_summary = %s,
+                            last_tested_at = CASE WHEN %s = 'test' THEN clock_timestamp() ELSE last_tested_at END,
+                            updated_at = clock_timestamp()
+                        WHERE c.id = %s AND c.org_id = %s AND c.status <> 'disconnected'
+                          AND NOT EXISTS (SELECT 1 FROM organization_suspensions os
+                                          WHERE os.org_id = c.org_id AND os.status IN ('suspended', 'deleted'))
+                        RETURNING c.id""",
+                        (exp["error_code"], exp["error_summary"], exp["kind"], exp["connection_id"], exp["org_id"]),
+                    )
+                    if cur.fetchone():
+                        cur.execute(
+                            """INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata)
+                            VALUES (%s, NULL, 'posture.run.failed', 'posture_run', %s, %s::jsonb)""",
+                            (exp["org_id"], str(exp["id"]),
+                             json.dumps({"connection_id": str(exp["connection_id"]),
+                                         "kind": exp["kind"], "error_code": exp["error_code"]})),
+                        )
+
                 cur.execute(
                     """UPDATE posture_runs r
                     SET status = 'cancelled', completed_at = clock_timestamp(),
@@ -620,7 +668,17 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
                         WHERE c.id = r.connection_id AND c.org_id = r.org_id AND c.status <> 'disconnected'
                       )"""
                 )
-                # Claim next eligible run: prioritize fast 'test' runs, skip locked, exclude suspended/deleted orgs.
+
+                cur.execute(
+                    "SELECT count(*) AS n FROM posture_runs "
+                    "WHERE status = 'running' AND lease_expires_at > clock_timestamp()"
+                )
+                if (cur.fetchone() or {}).get("n", 0) >= config.POSTURE_MAX_RUNNING_JOBS:
+                    return None
+
+                # Claim next eligible run: lock BOTH posture_runs (FOR UPDATE) and posture_connections (FOR SHARE)
+                # with SKIP LOCKED so a connection currently being disconnected/deleted is skipped instead of
+                # dispatching a pre-wipe secret_ciphertext.
                 cur.execute(
                     """SELECT r.id, c.provider, c.external_id, c.config, c.secret_ciphertext
                     FROM posture_runs r
@@ -628,12 +686,11 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
                     WHERE (r.status = 'queued' OR (r.status = 'running' AND r.lease_expires_at < clock_timestamp()))
                       AND r.attempts < r.max_attempts
                       AND c.status <> 'disconnected'
-                      AND NOT EXISTS (
-                        SELECT 1 FROM organization_suspensions os
-                        WHERE os.org_id = r.org_id AND os.status IN ('suspended', 'deleted')
-                      )
+                      AND NOT EXISTS (SELECT 1 FROM organization_suspensions os
+                                      WHERE os.org_id = r.org_id AND os.status IN ('suspended', 'deleted'))
                     ORDER BY (CASE WHEN r.kind = 'test' THEN 0 ELSE 1 END), r.requested_at ASC, r.id ASC
                     FOR UPDATE OF r SKIP LOCKED
+                    FOR SHARE OF c SKIP LOCKED
                     LIMIT 1"""
                 )
                 pick = cur.fetchone()
@@ -690,6 +747,25 @@ def _lock_run(cur, run_id: str, claim: RunClaim) -> Dict[str, Any]:
     return row
 
 
+def _lock_connection_then_run(cur, run_id: str, claim: RunClaim):
+    """Acquire locks strictly in global order: posture_connections -> posture_runs (prevents AB-BA deadlocks)."""
+    _timeouts(cur)
+    cur.execute("SELECT org_id, connection_id FROM posture_runs WHERE id = %s", (run_id,))
+    ref = cur.fetchone()
+    if ref is None:
+        raise ClaimLost("Posture run claim is not held.")
+    cur.execute(
+        "SELECT id, org_id, provider, status, external_account_id FROM posture_connections "
+        "WHERE id = %s AND org_id = %s FOR UPDATE",
+        (ref["connection_id"], ref["org_id"]),
+    )
+    conn_row = cur.fetchone()
+    run = _lock_run(cur, run_id, claim)
+    if conn_row is None or str(run["connection_id"]) != str(conn_row["id"]) or str(run["org_id"]) != str(conn_row["org_id"]):
+        raise ClaimLost("Posture connection no longer matches run.")
+    return conn_row, run
+
+
 def heartbeat_run(run_id: str, claim: RunClaim, lease_seconds: Optional[int] = None) -> None:
     with get_db() as conn:
         with conn.transaction():
@@ -707,23 +783,20 @@ def complete_run(run_id: str, claim: RunClaim, payload: contracts.RunCompletionP
 
     Returns None (and cancels the run) if the connection was disconnected or the
     organisation was suspended/deleted while the worker was collecting.
+    Raises AccountMismatchError (after permanently failing the run) if the
+    verified external account ID does not match the configured connection.
     """
+    mismatch = False
     with get_db() as conn:
         with conn.transaction():
             with conn.cursor() as cur:
-                run = _lock_run(cur, run_id, claim)
+                conn_row, run = _lock_connection_then_run(cur, run_id, claim)
                 cur.execute(
-                    "SELECT id, provider, status, external_account_id FROM posture_connections "
-                    "WHERE id = %s AND org_id = %s FOR UPDATE",
-                    (run["connection_id"], run["org_id"]),
-                )
-                conn_row = cur.fetchone()
-                cur.execute(
-                    "SELECT 1 FROM organization_suspensions WHERE org_id = %s AND status IN ('suspended', 'deleted')",
+                    "SELECT status FROM organization_suspensions WHERE org_id = %s AND status IN ('suspended', 'deleted')",
                     (run["org_id"],),
                 )
                 org_inactive = cur.fetchone() is not None
-                if not conn_row or conn_row["status"] == "disconnected" or org_inactive:
+                if conn_row["status"] == "disconnected" or org_inactive:
                     cur.execute(
                         """UPDATE posture_runs
                         SET status = 'cancelled', completed_at = clock_timestamp(),
@@ -740,74 +813,120 @@ def complete_run(run_id: str, claim: RunClaim, payload: contracts.RunCompletionP
                     meta = contracts.CHECK_CATALOG.get(check.check_key)
                     if not meta or meta["provider"] != provider:
                         raise HTTPException(422, f"Check '{check.check_key}' is not valid for provider '{provider}'.")
+                    if check.severity != meta["severity"]:
+                        raise HTTPException(422, f"Severity for '{check.check_key}' must be '{meta['severity']}'.")
 
                 expected_acct = (conn_row.get("external_account_id") or "").strip().lower()
                 reported_acct = payload.verified_account_id.strip().lower()
                 if expected_acct and reported_acct != expected_acct:
-                    raise HTTPException(409, "Verified external account does not match the configured connection.")
-
-                counts = {"pass": 0, "fail": 0, "not_evaluated": 0, "not_applicable": 0}
-                for check in payload.checks:
-                    counts[check.status] += 1
-                    obs = check.observed_at
-                    if obs.tzinfo is None:
-                        obs = obs.replace(tzinfo=timezone.utc)
+                    # Permanently fail the run and commit so it never lingers until lease expiry or retries.
+                    err_summary = "Verified external account does not match the configured connection."
                     cur.execute(
-                        """INSERT INTO posture_check_results
-                        (org_id, connection_id, run_id, provider, check_key, title, severity, status,
-                         reason_code, summary, resources_evaluated, resources_failing, evidence,
-                         remediation_hint, observed_at)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)""",
-                        (
-                            run["org_id"], run["connection_id"], run_id, provider,
-                            check.check_key, check.title, check.severity, check.status,
-                            check.reason_code, check.summary, check.resources_evaluated,
-                            check.resources_failing, json.dumps(check.evidence, default=str),
-                            check.remediation_hint, obs,
-                        ),
+                        """UPDATE posture_runs
+                        SET status = 'failed', error_code = 'account_mismatch', error_summary = %s,
+                            completed_at = clock_timestamp(),
+                            claimed_by = NULL, claim_token_hash = NULL, lease_expires_at = NULL
+                        WHERE id = %s""",
+                        (err_summary, run_id),
                     )
-                summary = {
-                    "passed": counts["pass"],
-                    "failed": counts["fail"],
-                    "not_evaluated": counts["not_evaluated"],
-                    "not_applicable": counts["not_applicable"],
-                    "total": len(payload.checks),
-                }
-                cur.execute(
-                    """UPDATE posture_runs
-                    SET status = 'completed', summary = %s::jsonb,
-                        error_code = NULL, error_summary = NULL,
-                        completed_at = clock_timestamp(),
-                        claimed_by = NULL, claim_token_hash = NULL, lease_expires_at = NULL
-                    WHERE id = %s""",
-                    (json.dumps(summary), run_id),
-                )
-                ts_col = "last_tested_at" if run["kind"] == "test" else "last_collected_at"
-                cur.execute(
-                    f"""UPDATE posture_connections
-                    SET status = 'connected',
-                        {ts_col} = clock_timestamp(),
-                        last_error_code = NULL,
-                        last_error_summary = NULL,
-                        updated_at = clock_timestamp()
-                    WHERE id = %s AND org_id = %s""",
-                    (run["connection_id"], run["org_id"]),
-                )
-                cur.execute(
-                    """INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata)
-                    VALUES (%s, NULL, 'posture.run.completed', 'posture_run', %s, %s::jsonb)""",
-                    (run["org_id"], run_id, json.dumps({"connection_id": str(run["connection_id"]),
-                                                        "provider": provider, "kind": run["kind"], **summary})),
-                )
-                return summary
+                    cur.execute(
+                        """UPDATE posture_connections
+                        SET status = 'error', last_error_code = 'account_mismatch', last_error_summary = %s,
+                            last_tested_at = CASE WHEN %s = 'test' THEN clock_timestamp() ELSE last_tested_at END,
+                            updated_at = clock_timestamp()
+                        WHERE id = %s AND org_id = %s""",
+                        (err_summary, run["kind"], run["connection_id"], run["org_id"]),
+                    )
+                    cur.execute(
+                        """INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata)
+                        VALUES (%s, NULL, 'posture.run.failed', 'posture_run', %s, %s::jsonb)""",
+                        (run["org_id"], run_id, json.dumps({"connection_id": str(run["connection_id"]),
+                                                            "kind": run["kind"], "error_code": "account_mismatch"})),
+                    )
+                    mismatch = True
+                else:
+                    counts = {"pass": 0, "fail": 0, "not_evaluated": 0, "not_applicable": 0}
+                    for check in payload.checks:
+                        counts[check.status] += 1
+                        obs = check.observed_at
+                        if obs.tzinfo is None:
+                            obs = obs.replace(tzinfo=timezone.utc)
+                        cur.execute(
+                            """INSERT INTO posture_check_results
+                            (org_id, connection_id, run_id, provider, check_key, title, severity, status,
+                             reason_code, summary, resources_evaluated, resources_failing, evidence,
+                             remediation_hint, observed_at)
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)""",
+                            (
+                                run["org_id"], run["connection_id"], run_id, provider,
+                                check.check_key, check.title, check.severity, check.status,
+                                check.reason_code, check.summary, check.resources_evaluated,
+                                check.resources_failing, json.dumps(check.evidence, allow_nan=False),
+                                check.remediation_hint, obs,
+                            ),
+                        )
+                    summary = {
+                        "passed": counts["pass"],
+                        "failed": counts["fail"],
+                        "not_evaluated": counts["not_evaluated"],
+                        "not_applicable": counts["not_applicable"],
+                        "total": len(payload.checks),
+                    }
+                    cur.execute(
+                        """UPDATE posture_runs
+                        SET status = 'completed', summary = %s::jsonb,
+                            error_code = NULL, error_summary = NULL,
+                            completed_at = clock_timestamp(),
+                            claimed_by = NULL, claim_token_hash = NULL, lease_expires_at = NULL
+                        WHERE id = %s""",
+                        (json.dumps(summary, allow_nan=False), run_id),
+                    )
+                    ts_col = "last_tested_at" if run["kind"] == "test" else "last_collected_at"
+                    cur.execute(
+                        f"""UPDATE posture_connections
+                        SET status = 'connected',
+                            {ts_col} = clock_timestamp(),
+                            last_error_code = NULL,
+                            last_error_summary = NULL,
+                            updated_at = clock_timestamp()
+                        WHERE id = %s AND org_id = %s""",
+                        (run["connection_id"], run["org_id"]),
+                    )
+                    cur.execute(
+                        """INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata)
+                        VALUES (%s, NULL, 'posture.run.completed', 'posture_run', %s, %s::jsonb)""",
+                        (run["org_id"], run_id, json.dumps({"connection_id": str(run["connection_id"]),
+                                                            "provider": provider, "kind": run["kind"], **summary})),
+                    )
+                    return summary
+    if mismatch:
+        raise AccountMismatchError("Verified external account does not match the configured connection.")
+    return None
 
 
 def fail_run(run_id: str, claim: RunClaim, payload: contracts.RunFailurePayload) -> str:
-    """Record a run failure; requeue if transient and attempts remain, else mark failed."""
+    """Record a run failure; respects disconnected connections and suspended/deleted orgs."""
     with get_db() as conn:
         with conn.transaction():
             with conn.cursor() as cur:
-                run = _lock_run(cur, run_id, claim)
+                conn_row, run = _lock_connection_then_run(cur, run_id, claim)
+                cur.execute(
+                    "SELECT status FROM organization_suspensions WHERE org_id = %s AND status IN ('suspended', 'deleted')",
+                    (run["org_id"],),
+                )
+                susp = cur.fetchone()
+                org_status = susp["status"] if susp else None
+
+                if conn_row["status"] == "disconnected" or org_status == "deleted":
+                    cur.execute(
+                        """UPDATE posture_runs
+                        SET status = 'cancelled', completed_at = clock_timestamp(),
+                            claimed_by = NULL, claim_token_hash = NULL, lease_expires_at = NULL
+                        WHERE id = %s""",
+                        (run_id,),
+                    )
+                    return "cancelled"
+
                 exhausted = payload.permanent or run["attempts"] >= run["max_attempts"]
                 if exhausted:
                     cur.execute(
@@ -818,24 +937,27 @@ def fail_run(run_id: str, claim: RunClaim, payload: contracts.RunFailurePayload)
                         WHERE id = %s""",
                         (payload.error_code, payload.error_summary, run_id),
                     )
-                    cur.execute(
-                        """UPDATE posture_connections
-                        SET status = 'error',
-                            last_error_code = %s,
-                            last_error_summary = %s,
-                            last_tested_at = CASE WHEN %s = 'test' THEN clock_timestamp() ELSE last_tested_at END,
-                            updated_at = clock_timestamp()
-                        WHERE id = %s AND org_id = %s AND status <> 'disconnected'""",
-                        (payload.error_code, payload.error_summary, run["kind"],
-                         run["connection_id"], run["org_id"]),
-                    )
-                    cur.execute(
-                        """INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata)
-                        VALUES (%s, NULL, 'posture.run.failed', 'posture_run', %s, %s::jsonb)""",
-                        (run["org_id"], run_id, json.dumps({"connection_id": str(run["connection_id"]),
-                                                            "kind": run["kind"], "error_code": payload.error_code})),
-                    )
+                    # Do not mutate customer connection or audit log while suspended.
+                    if org_status != "suspended":
+                        cur.execute(
+                            """UPDATE posture_connections
+                            SET status = 'error',
+                                last_error_code = %s,
+                                last_error_summary = %s,
+                                last_tested_at = CASE WHEN %s = 'test' THEN clock_timestamp() ELSE last_tested_at END,
+                                updated_at = clock_timestamp()
+                            WHERE id = %s AND org_id = %s AND status <> 'disconnected'""",
+                            (payload.error_code, payload.error_summary, run["kind"],
+                             run["connection_id"], run["org_id"]),
+                        )
+                        cur.execute(
+                            """INSERT INTO audit_log (org_id, user_id, action, resource_type, resource_id, metadata)
+                            VALUES (%s, NULL, 'posture.run.failed', 'posture_run', %s, %s::jsonb)""",
+                            (run["org_id"], run_id, json.dumps({"connection_id": str(run["connection_id"]),
+                                                                "kind": run["kind"], "error_code": payload.error_code})),
+                        )
                     return "failed"
+
                 cur.execute(
                     """UPDATE posture_runs
                     SET status = 'queued', error_code = %s, error_summary = %s,

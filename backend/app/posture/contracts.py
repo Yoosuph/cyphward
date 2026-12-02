@@ -2,10 +2,14 @@
 
 Pure Pydantic + stdlib (no FastAPI/DB), importable from both Core API and the
 isolated posture collector worker. Every worker result is validated with
-`extra='forbid'`, bounded sizes, canonical check keys, and recursive secret-key
-rejection before anything reaches PostgreSQL.
+`extra='forbid'`, bounded sizes, canonical check keys, Unicode control-char and
+NaN/Infinity refusal, and normalized secret-key/value rejection before anything
+reaches PostgreSQL.
 """
+import json
+import math
 import re
+import unicodedata
 from datetime import datetime
 from typing import Any, Dict, FrozenSet, List, Literal, Optional, Tuple
 
@@ -16,6 +20,7 @@ POSTURE_CAPABILITY = "internal_posture"
 CAPABILITIES_HEADER = "X-Scanner-Capabilities"
 
 MAX_RESULT_BODY_BYTES = 256 * 1024
+MAX_EVIDENCE_JSON_BYTES = 28 * 1024  # comfortably under PostgreSQL's 32768 pg_column_size CHECK
 MAX_CHECKS_PER_RUN = 64
 MAX_EVIDENCE_ITEMS = 50
 MAX_AWS_REGIONS = 5
@@ -27,12 +32,15 @@ RunKind = Literal["test", "collect"]
 CheckSeverity = Literal["critical", "high", "medium", "low"]
 CheckStatus = Literal["pass", "fail", "not_evaluated", "not_applicable"]
 
-_NO_CONTROL = r"^[^\x00-\x1f\x7f]*$"
 _ID_RE = r"^[A-Za-z0-9-]{1,64}$"
 _CODE_RE = r"^[a-z0-9_]{2,64}$"
 _CHECK_KEY_RE = r"^[a-z0-9_]+(\.[a-z0-9_]+){1,4}$"
-AWS_ROLE_ARN_RE = re.compile(r"^arn:aws:iam::([0-9]{12}):role/([A-Za-z0-9+=,.@/_-]{1,512})$")
-UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+AWS_ROLE_ARN_RE = re.compile(r"^arn:aws:iam::([0-9]{12}):role/([A-Za-z0-9+=,.@/_-]{1,512})\Z")
+AWS_PRINCIPAL_ARN_RE = re.compile(
+    r"^arn:aws:(?:iam|sts)::([0-9]{12}):(?:root|(?:role|user|assumed-role)/[A-Za-z0-9+=,.@/_-]{1,512})\Z"
+)
+AWS_ACCOUNT_ID_RE = re.compile(r"^[0-9]{12}\Z")
+UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z")
 
 # Standard commercial AWS regions allowed in Phase 1 (hardcoded allowlist; no arbitrary endpoints).
 AWS_ALLOWED_REGIONS: FrozenSet[str] = frozenset({
@@ -92,7 +100,7 @@ M365_REQUIRED_GRAPH_PERMISSIONS: Tuple[Dict[str, str], ...] = (
     {"permission": "AuditLog.Read.All", "purpose": "Verify directory and sign-in audit logging is active."},
 )
 
-# Canonical Phase 1 check keys by provider -> NDPA control keys.
+# Canonical Phase 1 check keys by provider -> canonical severity & NDPA control keys.
 CHECK_CATALOG: Dict[str, Dict[str, Any]] = {
     # AWS (11 checks)
     "aws.iam.root_mfa_enabled": {"provider": "aws", "severity": "critical", "controls": ("ndpa.s39.access_control_mfa",)},
@@ -116,12 +124,28 @@ CHECK_CATALOG: Dict[str, Dict[str, Any]] = {
     "m365.audit.signin_logs_accessible": {"provider": "microsoft_365", "severity": "medium", "controls": ("ndpa.s39.audit_logging",)},
 }
 
-# Evidence blobs must never carry credential-bearing field names.
+# Normalized (alphanumeric lowercase) credential-bearing field names refused in evidence.
 _FORBIDDEN_EVIDENCE_KEYS: FrozenSet[str] = frozenset({
-    "secret", "client_secret", "password", "passwd", "access_key", "secret_key",
-    "secret_access_key", "session_token", "refresh_token", "access_token",
-    "authorization", "private_key", "secret_ciphertext",
+    "secret", "clientsecret", "password", "passwd", "accesskey", "accesskeyid",
+    "secretkey", "secretaccesskey", "awssecretaccesskey", "sessiontoken", "awssessiontoken",
+    "refreshtoken", "accesstoken", "idtoken", "apikey", "bearertoken",
+    "authorization", "privatekey", "secretciphertext", "cookie", "setcookie",
 })
+
+
+def contains_control_chars(text: str) -> bool:
+    """True when text contains any Unicode Cc control char (ASCII C0/DEL or C1 U+0080..U+009F)."""
+    return any(unicodedata.category(ch) == "Cc" for ch in text)
+
+
+def _reject_controls(value: str) -> str:
+    if contains_control_chars(value):
+        raise ValueError("control characters are not allowed")
+    return value
+
+
+def _normalize_key(key: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", key.lower())
 
 
 def _validate_evidence_tree(value: Any, depth: int = 0) -> None:
@@ -131,9 +155,9 @@ def _validate_evidence_tree(value: Any, depth: int = 0) -> None:
         if len(value) > 40:
             raise ValueError("evidence object has too many keys")
         for k, v in value.items():
-            if not isinstance(k, str) or len(k) > 64:
+            if not isinstance(k, str) or not k or len(k) > 64 or contains_control_chars(k):
                 raise ValueError("invalid evidence key")
-            if k.strip().lower() in _FORBIDDEN_EVIDENCE_KEYS:
+            if _normalize_key(k) in _FORBIDDEN_EVIDENCE_KEYS:
                 raise ValueError(f"forbidden key '{k}' in evidence")
             _validate_evidence_tree(v, depth + 1)
     elif isinstance(value, list):
@@ -142,9 +166,16 @@ def _validate_evidence_tree(value: Any, depth: int = 0) -> None:
         for item in value:
             _validate_evidence_tree(item, depth + 1)
     elif isinstance(value, str):
-        if len(value) > 512:
-            raise ValueError("evidence string value too long")
-    elif value is not None and not isinstance(value, (bool, int, float)):
+        if len(value) > 512 or contains_control_chars(value):
+            raise ValueError("invalid evidence string value")
+        if "cw-seal-v1:" in value or ("-----BEGIN" in value and "PRIVATE KEY-----" in value):
+            raise ValueError("secret material is not permitted in evidence")
+    elif isinstance(value, bool) or isinstance(value, int) or value is None:
+        return
+    elif isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("non-finite float in evidence")
+    else:
         raise ValueError("unsupported evidence value type")
 
 
@@ -171,6 +202,15 @@ def parse_aws_role_arn(role_arn: str) -> Tuple[str, str]:
     if not m:
         raise ValueError("Role ARN must match arn:aws:iam::<12-digit-account-id>:role/<role-name>.")
     return m.group(1), cleaned
+
+
+def parse_aws_principal_account_id(principal_arn: str) -> str:
+    """Extract the 12-digit AWS account ID from the configured collector principal ARN."""
+    cleaned = (principal_arn or "").strip()
+    m = AWS_PRINCIPAL_ARN_RE.match(cleaned)
+    if not m:
+        raise ValueError("Collector principal ARN must be a valid AWS IAM/STS principal ARN.")
+    return m.group(1)
 
 
 def validate_aws_regions(regions: List[str]) -> List[str]:
@@ -221,16 +261,21 @@ class PostureJob(_Strict):
 
 class CheckResultInput(_Strict):
     check_key: str = Field(min_length=4, max_length=96, pattern=_CHECK_KEY_RE)
-    title: str = Field(min_length=2, max_length=160, pattern=_NO_CONTROL)
+    title: str = Field(min_length=2, max_length=160)
     severity: CheckSeverity
     status: CheckStatus
     reason_code: str = Field(pattern=_CODE_RE)
-    summary: str = Field(min_length=2, max_length=400, pattern=_NO_CONTROL)
+    summary: str = Field(min_length=2, max_length=400)
     resources_evaluated: int = Field(default=0, ge=0, le=100_000)
     resources_failing: int = Field(default=0, ge=0, le=100_000)
     evidence: Dict[str, Any] = Field(default_factory=dict)
-    remediation_hint: str = Field(min_length=2, max_length=600, pattern=_NO_CONTROL)
+    remediation_hint: str = Field(min_length=2, max_length=600)
     observed_at: datetime
+
+    @field_validator("title", "summary", "remediation_hint")
+    @classmethod
+    def _no_controls(cls, value: str) -> str:
+        return _reject_controls(value)
 
     @field_validator("check_key")
     @classmethod
@@ -243,18 +288,29 @@ class CheckResultInput(_Strict):
     @classmethod
     def _safe_evidence(cls, value: Dict[str, Any]) -> Dict[str, Any]:
         _validate_evidence_tree(value)
+        encoded = json.dumps(value, allow_nan=False).encode("utf-8")
+        if len(encoded) > MAX_EVIDENCE_JSON_BYTES:
+            raise ValueError(f"evidence exceeds {MAX_EVIDENCE_JSON_BYTES} bytes")
         return value
 
     @model_validator(mode="after")
-    def _consistent_counts(self) -> "CheckResultInput":
+    def _consistent_counts_and_severity(self) -> "CheckResultInput":
         if self.resources_failing > self.resources_evaluated:
             raise ValueError("resources_failing cannot exceed resources_evaluated")
+        expected_severity = CHECK_CATALOG[self.check_key]["severity"]
+        if self.severity != expected_severity:
+            raise ValueError(f"severity for '{self.check_key}' must be '{expected_severity}'")
         return self
 
 
 class RunCompletionPayload(_Strict):
-    verified_account_id: str = Field(min_length=4, max_length=128, pattern=_NO_CONTROL)
+    verified_account_id: str = Field(min_length=4, max_length=128)
     checks: List[CheckResultInput] = Field(default_factory=list, max_length=MAX_CHECKS_PER_RUN)
+
+    @field_validator("verified_account_id")
+    @classmethod
+    def _no_controls(cls, value: str) -> str:
+        return _reject_controls(value)
 
     @model_validator(mode="after")
     def _unique_keys(self) -> "RunCompletionPayload":
@@ -266,5 +322,10 @@ class RunCompletionPayload(_Strict):
 
 class RunFailurePayload(_Strict):
     error_code: str = Field(pattern=_CODE_RE)
-    error_summary: str = Field(min_length=2, max_length=300, pattern=_NO_CONTROL)
+    error_summary: str = Field(min_length=2, max_length=300)
     permanent: bool = False
+
+    @field_validator("error_summary")
+    @classmethod
+    def _no_controls(cls, value: str) -> str:
+        return _reject_controls(value)

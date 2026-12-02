@@ -246,15 +246,21 @@ def test_aws_prepare_connect_claim_collect_and_cross_tenant_isolation(env, urls,
         headers=_claim_headers(job, **{"X-Claim-Generation": "99"}),
     ).status_code == 409
 
-    # Completing with wrong verified AWS account ID fails 409.
+    # Completing with wrong verified AWS account ID permanently fails run and returns 409.
     bad_acct = client.post(
         f"/api/v1/posture-worker/runs/{job['run_id']}/complete",
         headers=_claim_headers(job),
         json={"verified_account_id": "999988887777", "checks": []},
     )
     assert bad_acct.status_code == 409
+    with _admin(urls) as conn:
+        m_run = conn.execute("SELECT status, error_code, claim_token_hash FROM posture_runs WHERE id = %s", (job["run_id"],)).fetchone()
+        assert m_run["status"] == "failed" and m_run["error_code"] == "account_mismatch" and m_run["claim_token_hash"] is None
 
-    # Complete test run cleanly.
+    # Queue a fresh test run and complete it cleanly with the matching account ID.
+    test2 = client.post(f"/api/v1/posture/connections/{conn_data['id']}/test", headers=hdrs)
+    assert test2.status_code == 202
+    job = client.post("/api/v1/posture-worker/claim", headers=_worker_headers()).json()
     done_test = client.post(
         f"/api/v1/posture-worker/runs/{job['run_id']}/complete",
         headers=_claim_headers(job),
@@ -431,16 +437,23 @@ def test_concurrent_claims_and_transient_vs_permanent_failures(env, monkeypatch)
         })
         assert r.status_code == 201
 
-    # Global cap = 1 allows only one claim at a time.
+    # Global cap = 1 must hold even under concurrent claim races (advisory lock).
     monkeypatch.setattr(config, "POSTURE_MAX_RUNNING_JOBS", 1)
-    j1 = client.post("/api/v1/posture-worker/claim", headers=_worker_headers("pw-a"))
-    j2 = client.post("/api/v1/posture-worker/claim", headers=_worker_headers("pw-b"))
-    assert j1.status_code == 200 and j2.status_code == 204
+    def _race_cap(wid):
+        return client.post("/api/v1/posture-worker/claim", headers=_worker_headers(wid))
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        cap_resps = list(pool.map(_race_cap, ("pw-cap-1", "pw-cap-2", "pw-cap-3")))
+    wins = [r for r in cap_resps if r.status_code == 200]
+    empties = [r for r in cap_resps if r.status_code == 204]
+    assert len(wins) == 1 and len(empties) == 2
+    j1 = wins[0]
+    j1_worker = j1.request.headers["X-Scanner-Id"]
 
     # Transient failure requeues (attempts=1 < max_attempts=3).
     fail1 = client.post(
         f"/api/v1/posture-worker/runs/{j1.json()['run_id']}/fail",
-        headers=_claim_headers(j1.json(), "pw-a"),
+        headers=_claim_headers(j1.json(), j1_worker),
         json={"error_code": "aws_throttled", "error_summary": "Rate exceeded; retrying.", "permanent": False},
     )
     assert fail1.status_code == 200 and fail1.json()["status"] == "requeued"
@@ -507,3 +520,92 @@ def test_suspended_org_skipped_and_soft_delete_wipes_secrets_and_cancels_runs(en
         assert r_row["status"] == "cancelled"
         # Restore test world clean state for fixture teardown.
         conn.execute("DELETE FROM organization_suspensions WHERE org_id = %s", (world["org"],))
+
+
+def test_lease_expiry_housekeeping_protective_disconnect_and_org_purge_cascade(env, urls, world):
+    client, hdrs = env["client"], env["hdrs"]
+    # 1. Lease expiry on final attempt updates connection status='error' instead of leaving it 'pending'.
+    prep = client.post("/api/v1/posture/connections/aws/prepare", headers=hdrs).json()
+    c1 = client.post("/api/v1/posture/connections", headers=hdrs, json={
+        "provider": "aws",
+        "display_name": "Expiring AWS",
+        "role_arn": "arn:aws:iam::555566667777:role/ReadOnly",
+        "regions": ["af-south-1"],
+        "prepare_token": prep["prepare_token"],
+    }).json()
+    job = client.post("/api/v1/posture-worker/claim", headers=_worker_headers()).json()
+    with _admin(urls) as conn:
+        conn.execute(
+            "UPDATE posture_runs SET attempts = max_attempts, lease_expires_at = now() - interval '10 seconds' WHERE id = %s",
+            (job["run_id"],),
+        )
+    # Next claim triggers housekeeping.
+    assert client.post("/api/v1/posture-worker/claim", headers=_worker_headers()).status_code == 204
+    with _admin(urls) as conn:
+        r_row = conn.execute("SELECT status, error_code FROM posture_runs WHERE id = %s", (job["run_id"],)).fetchone()
+        c_row = conn.execute("SELECT status, last_error_code FROM posture_connections WHERE id = %s", (c1["connection"]["id"],)).fetchone()
+        assert r_row["status"] == "failed" and r_row["error_code"] == "max_attempts_exceeded"
+        assert c_row["status"] == "error" and c_row["last_error_code"] == "max_attempts_exceeded"
+
+    # 2. Downgraded (starter) AND suspended org can still execute protective DELETE to wipe stored M365 secret.
+    c2 = client.post("/api/v1/posture/connections", headers=hdrs, json={
+        "provider": "microsoft_365",
+        "display_name": "Protective Wipe Entra",
+        "tenant_id": str(uuid4()),
+        "client_id": str(uuid4()),
+        "client_secret": "M365~ProtectiveWipeSecret44",
+    }).json()
+    c2_id = c2["connection"]["id"]
+    with _admin(urls) as conn:
+        conn.execute("UPDATE organizations SET plan = 'starter' WHERE id = %s", (world["org"],))
+        conn.execute(
+            "INSERT INTO organization_suspensions (org_id, status, changed_at) VALUES (%s, 'suspended', now()) "
+            "ON CONFLICT (org_id) DO UPDATE SET status = 'suspended', changed_at = now()",
+            (world["org"],),
+        )
+    try:
+        disc = client.delete(f"/api/v1/posture/connections/{c2_id}", headers=hdrs)
+        assert disc.status_code == 200, disc.text
+        with _admin(urls) as conn:
+            wiped = conn.execute("SELECT status, secret_ciphertext FROM posture_connections WHERE id = %s", (c2_id,)).fetchone()
+            assert wiped["status"] == "disconnected" and wiped["secret_ciphertext"] is None
+    finally:
+        with _admin(urls) as conn:
+            conn.execute("DELETE FROM organization_suspensions WHERE org_id = %s", (world["org"],))
+            conn.execute("UPDATE organizations SET plan = 'growth' WHERE id = %s", (world["org"],))
+
+    # 3. Org purge (DELETE FROM organizations) cascades connections, runs, and check results cleanly.
+    temp_org = str(uuid4())
+    temp_user = str(uuid4())
+    with _admin(urls) as conn:
+        prof = conn.execute(
+            "INSERT INTO profiles (id, email, full_name, email_verified_at) VALUES (%s, %s, 'Purge', now()) RETURNING *",
+            (temp_user, f"purge-{uuid4().hex[:8]}@example.test"),
+        ).fetchone()
+        conn.execute("INSERT INTO organizations (id, name, slug, plan) VALUES (%s, 'Purge Org', %s, 'growth')",
+                     (temp_org, f"purge-{uuid4().hex[:8]}"))
+        conn.execute("INSERT INTO organization_members (org_id, user_id, role) VALUES (%s, %s, 'owner')", (temp_org, temp_user))
+    thdrs = {"Authorization": f"Bearer {sessions.issue_session(prof)['access_token']}", "X-Organization-Id": temp_org}
+    try:
+        tp = client.post("/api/v1/posture/connections/aws/prepare", headers=thdrs).json()
+        tc = client.post("/api/v1/posture/connections", headers=thdrs, json={
+            "provider": "aws",
+            "display_name": "Purge AWS",
+            "role_arn": "arn:aws:iam::888877776666:role/ReadOnly",
+            "regions": ["af-south-1"],
+            "prepare_token": tp["prepare_token"],
+        }).json()
+        tjob = client.post("/api/v1/posture-worker/claim", headers=_worker_headers()).json()
+        assert client.post(
+            f"/api/v1/posture-worker/runs/{tjob['run_id']}/complete",
+            headers=_claim_headers(tjob),
+            json={"verified_account_id": "888877776666", "checks": [_aws_check("aws.iam.root_mfa_enabled", "pass")]},
+        ).status_code == 202
+        with _admin(urls) as conn:
+            conn.execute("DELETE FROM organizations WHERE id = %s", (temp_org,))
+            for tbl in ("posture_connections", "posture_runs", "posture_check_results"):
+                assert conn.execute(f"SELECT count(*) AS n FROM {tbl} WHERE org_id = %s", (temp_org,)).fetchone()["n"] == 0
+    finally:
+        with _admin(urls) as conn:
+            conn.execute("DELETE FROM organizations WHERE id = %s", (temp_org,))
+            conn.execute("DELETE FROM profiles WHERE id = %s", (temp_user,))

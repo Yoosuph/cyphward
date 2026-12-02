@@ -67,6 +67,9 @@ CREATE INDEX IF NOT EXISTS idx_posture_connections_org_status
 
 CREATE OR REPLACE FUNCTION posture_connections_guard() RETURNS trigger AS $$
 BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id THEN
+    RAISE EXCEPTION 'posture connection id is immutable' USING ERRCODE = 'check_violation';
+  END IF;
   IF NEW.org_id IS DISTINCT FROM OLD.org_id THEN
     RAISE EXCEPTION 'posture connection org_id is immutable' USING ERRCODE = 'check_violation';
   END IF;
@@ -75,6 +78,9 @@ BEGIN
   END IF;
   IF NEW.external_id IS DISTINCT FROM OLD.external_id THEN
     RAISE EXCEPTION 'posture connection external_id is immutable' USING ERRCODE = 'check_violation';
+  END IF;
+  IF OLD.external_account_id IS NOT NULL AND NEW.external_account_id IS DISTINCT FROM OLD.external_account_id THEN
+    RAISE EXCEPTION 'posture connection external_account_id is immutable' USING ERRCODE = 'check_violation';
   END IF;
   IF OLD.status = 'disconnected' AND NEW.status <> 'disconnected' THEN
     RAISE EXCEPTION 'a disconnected posture connection cannot be reactivated' USING ERRCODE = 'check_violation';
@@ -109,10 +115,13 @@ CREATE TABLE IF NOT EXISTS posture_runs (
   requested_at     timestamptz NOT NULL DEFAULT now(),
   started_at       timestamptz,
   completed_at     timestamptz,
-  UNIQUE (org_id, id),
+  UNIQUE (org_id, connection_id, id),
   FOREIGN KEY (org_id, connection_id) REFERENCES posture_connections (org_id, id) ON DELETE CASCADE,
   CONSTRAINT posture_runs_running_lease
-    CHECK (status <> 'running' OR (claimed_by IS NOT NULL AND claim_token_hash IS NOT NULL AND lease_expires_at IS NOT NULL))
+    CHECK (
+      (status = 'running' AND claimed_by IS NOT NULL AND claim_token_hash IS NOT NULL AND lease_expires_at IS NOT NULL)
+      OR (status <> 'running' AND claimed_by IS NULL AND claim_token_hash IS NULL AND lease_expires_at IS NULL)
+    )
 );
 
 -- At most one queued or running job per connection.
@@ -144,8 +153,7 @@ CREATE TABLE IF NOT EXISTS posture_check_results (
   observed_at         timestamptz NOT NULL,
   created_at          timestamptz NOT NULL DEFAULT now(),
   UNIQUE (run_id, check_key),
-  FOREIGN KEY (org_id, connection_id) REFERENCES posture_connections (org_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (org_id, run_id) REFERENCES posture_runs (org_id, id) ON DELETE CASCADE
+  FOREIGN KEY (org_id, connection_id, run_id) REFERENCES posture_runs (org_id, connection_id, id) ON DELETE CASCADE
 );
 
 CREATE INDEX IF NOT EXISTS idx_posture_results_latest
