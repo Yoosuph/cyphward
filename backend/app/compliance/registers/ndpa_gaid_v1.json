@@ -1,11 +1,15 @@
 {
-  "version": "ndpa-gaid-v1.2",
+  "version": "ndpa-gaid-v1.3",
   "title": "NDPA 2023 / GAID 2025 readiness register",
   "note": "Clause references come from secondary legal summaries and are pending review against the official NDPA and GAID texts. Correct an entry here and bump the version.",
   "groups": [
     {
       "key": "security",
       "title": "Security measures"
+    },
+    {
+      "key": "internal_security",
+      "title": "Internal cloud and identity controls"
     },
     {
       "key": "notices",
@@ -219,6 +223,135 @@
       "not_checked": "Testing of internal systems, staff procedures and suppliers.",
       "freshness_days": 30,
       "remediation_hint": "Keep daily scans on and fix whatever stops a scan from finishing every declared check."
+    },
+    {
+      "key": "ndpa.s39.access_control_mfa",
+      "group": "internal_security",
+      "title": "Privileged and workforce MFA and password policy",
+      "clause": "NDPA 2023 s.39(1)–(2)",
+      "clause_verified": false,
+      "summary": "Connected AWS and Microsoft 365 environments enforce multi-factor authentication for administrators and staff, strong IAM password policies, bounded Global Administrators, and legacy authentication blocks.",
+      "applies_to": "all",
+      "evidence_types": [
+        "cloud_observed"
+      ],
+      "tool_mapping": {
+        "posture": {
+          "checks": [
+            "aws.iam.root_mfa_enabled",
+            "aws.iam.root_no_access_keys",
+            "aws.iam.console_users_mfa",
+            "aws.iam.password_policy",
+            "m365.identity.admin_mfa_enforced",
+            "m365.identity.user_mfa_coverage",
+            "m365.identity.security_defaults_or_ca",
+            "m365.identity.legacy_auth_blocked",
+            "m365.identity.global_admin_count"
+          ]
+        }
+      },
+      "checks_performed": "Read-only AWS IAM account summary, credential report and password policy metadata, plus Microsoft Entra ID authentication registration counts, Security Defaults or Conditional Access policies, and Global Administrator count.",
+      "not_checked": "On-premise Active Directory, third-party SSO providers outside AWS and Microsoft 365, application-level passwords and user sign-in contents.",
+      "freshness_days": 7,
+      "remediation_hint": "Enable MFA on AWS root and IAM console users, remove root access keys, enforce Security Defaults or tenant-wide Conditional Access MFA and legacy-auth blocks, and keep Global Administrators between 2 and 5."
+    },
+    {
+      "key": "ndpa.s39.encryption_at_rest",
+      "group": "internal_security",
+      "title": "Cloud storage and database encryption at rest",
+      "clause": "NDPA 2023 s.39(2)",
+      "clause_verified": false,
+      "summary": "Connected AWS S3 buckets, RDS instances and Aurora clusters have server-side storage encryption enabled at rest.",
+      "applies_to": "all",
+      "evidence_types": [
+        "cloud_observed"
+      ],
+      "tool_mapping": {
+        "posture": {
+          "checks": [
+            "aws.s3.buckets_encrypted_at_rest",
+            "aws.rds.encrypted_and_backed_up"
+          ]
+        }
+      },
+      "checks_performed": "Read-only AWS S3 default bucket encryption configuration and RDS instance and Aurora cluster StorageEncrypted attributes across selected regions.",
+      "not_checked": "S3 object contents, database records, EBS volumes, KMS key policies, application-layer encryption and cloud providers outside connected AWS accounts.",
+      "freshness_days": 7,
+      "remediation_hint": "Configure default SSE-S3 or SSE-KMS encryption on every S3 bucket and enable StorageEncrypted on every RDS instance and Aurora cluster."
+    },
+    {
+      "key": "ndpa.s39.storage_network_protection",
+      "group": "internal_security",
+      "title": "Private storage, databases and restricted administrative network ports",
+      "clause": "NDPA 2023 s.39(1)–(2)",
+      "clause_verified": false,
+      "summary": "Cloud storage and databases block public exposure, security groups restrict administrative and database ports away from the open internet, and Entra guest invitations are limited to administrators.",
+      "applies_to": "all",
+      "evidence_types": [
+        "cloud_observed"
+      ],
+      "tool_mapping": {
+        "posture": {
+          "checks": [
+            "aws.s3.account_public_access_block",
+            "aws.s3.buckets_no_public_access",
+            "aws.rds.not_publicly_accessible",
+            "aws.ec2.sg_no_open_admin_ports",
+            "m365.identity.guest_invite_restricted"
+          ]
+        }
+      },
+      "checks_performed": "Read-only AWS account and bucket S3 Block Public Access and policy status, RDS PubliclyAccessible flags, EC2 security group ingress rules on admin and database ports, and Entra authorizationPolicy allowInvitesFrom.",
+      "not_checked": "S3 object ACLs, VPC routing tables, network ACLs, firewalls outside AWS security groups, SharePoint file links and internal LAN segmentation.",
+      "freshness_days": 7,
+      "remediation_hint": "Enable account and bucket S3 Block Public Access, disable PubliclyAccessible on RDS instances, close open 0.0.0.0/0 and ::/0 admin or database security group rules, and restrict Entra guest invitations."
+    },
+    {
+      "key": "ndpa.s39.audit_logging",
+      "group": "internal_security",
+      "title": "Cloud and identity audit logging active",
+      "clause": "NDPA 2023 s.39(1)–(2)",
+      "clause_verified": false,
+      "summary": "Multi-region AWS CloudTrail logging and Microsoft Entra directory audit telemetry are active and recording recent events.",
+      "applies_to": "all",
+      "evidence_types": [
+        "cloud_observed"
+      ],
+      "tool_mapping": {
+        "posture": {
+          "checks": [
+            "aws.cloudtrail.multi_region_logging",
+            "m365.audit.signin_logs_accessible"
+          ]
+        }
+      },
+      "checks_performed": "Read-only AWS CloudTrail trail configuration and IsLogging status, plus Microsoft Graph directory audit and sign-in log recency checks.",
+      "not_checked": "Log retention duration, SIEM alerting rules, log tampering protection, application logs and audit event contents.",
+      "freshness_days": 7,
+      "remediation_hint": "Enable and start at least one multi-region AWS CloudTrail trail and ensure Microsoft Entra directory and sign-in audit logs are active."
+    },
+    {
+      "key": "ndpa.s39.backup_recovery",
+      "group": "internal_security",
+      "title": "Automated database backup retention configured",
+      "clause": "NDPA 2023 s.39(2)",
+      "clause_verified": false,
+      "summary": "Connected AWS RDS instances and Aurora clusters retain automated backups for at least 7 days.",
+      "applies_to": "all",
+      "evidence_types": [
+        "cloud_observed"
+      ],
+      "tool_mapping": {
+        "posture": {
+          "checks": [
+            "aws.rds.encrypted_and_backed_up"
+          ]
+        }
+      },
+      "checks_performed": "Read-only AWS RDS instance and Aurora cluster BackupRetentionPeriod configuration across selected regions.",
+      "not_checked": "Backup restore drills, point-in-time recovery testing, cross-region replication, S3 versioning and non-RDS databases.",
+      "freshness_days": 7,
+      "remediation_hint": "Set automated BackupRetentionPeriod to at least 7 days on every production RDS instance and Aurora cluster."
     },
     {
       "key": "gaid.notice.privacy_policy",

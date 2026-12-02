@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, CheckCircle2, Info, LogOut, PencilLine } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, Cloud, Info, LogOut, PencilLine } from 'lucide-react';
 import { LoadingScreen } from '../components/ui';
 import { SkBlock, SkCard, SkListItem, SkeletonRegion } from '../components/ui/Skeleton';
 import { EmptyPanel, ErrorPanel } from '../components/ui/StatePanels';
@@ -36,6 +36,12 @@ import { FIELD_BOX, FIELD_LABEL, fmtDayZone } from './compliance/shared';
 const ZONE = 'Africa/Lagos';
 const CARD = 'rounded-lg border border-line bg-raised';
 const CHIP: Record<ComplianceStatus, ChipLevel> = { present: 'ok', gap: 'bad', not_assessed: 'warn', not_applicable: 'idle', awaiting_input: 'idle' };
+const CLOUD_STATUS_LABEL: Record<string, string> = {
+  pass: 'Pass',
+  fail: 'Fail',
+  not_evaluated: 'Not evaluated',
+  not_applicable: 'Not applicable',
+};
 const SAVE_COPY = 'Saved under your name with today’s date. It does not change any status and is not a statement about the organisation’s obligations. It cannot be edited; you can add a newer note later.';
 const DETAILS_COPY = 'Shown next to your review notes in this organisation’s readiness pages and in packs it issues from now on, labelled “As provided by the reviewer. Not checked by Cyphward.”';
 
@@ -404,6 +410,28 @@ function Workspace({ grant, onGone }: { grant: MyReviewGrant; onGone: () => void
         </div>
       </section>
 
+      {data.internal_posture && (
+        <section className={`${CARD} p-4 sm:p-5 space-y-2`} aria-label="Internal cloud and identity posture summary" data-testid="reviewer-internal-posture">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="mono text-[10px] tracking-[.16em] text-soft uppercase flex items-center gap-1.5">
+              <Cloud size={12} className="text-accent" aria-hidden="true" />
+              Internal cloud &amp; identity posture · read-only summary
+            </p>
+            <span className="text-[11px] mono text-soft">
+              {data.internal_posture.provider_labels.join(' · ')} ({data.internal_posture.active_connections}{' '}
+              {data.internal_posture.active_connections === 1 ? 'environment' : 'environments'})
+            </span>
+          </div>
+          <p className="text-xs text-ink">
+            {data.internal_posture.counts.pass} passing · {data.internal_posture.counts.fail} failing ·{' '}
+            {data.internal_posture.counts.not_evaluated} not evaluated · {data.internal_posture.counts.not_applicable} not applicable.
+          </p>
+          <p className="text-[11px] text-soft">
+            Read-only configuration check summaries only. Raw cloud account identifiers and internal resource details are not shared with external reviewers.
+          </p>
+        </section>
+      )}
+
       {visible.length === 0 ? (
         <EmptyPanel icon={<CheckCircle2 size={22} />} title={filter === 'todo' ? 'Everything here has a review from you' : 'Nothing matches this filter'}
                     help="Choose another filter to see the other requirements."
@@ -511,6 +539,23 @@ function RequirementDetail({ req, reviewedByYou, position }: { req: Row; reviewe
               <li key={d.domain_id} className="p-2.5 rounded border border-line text-xs">
                 <span className="mono text-ink break-all">{d.domain}</span> · {d.status_label} · {d.source_label || 'No source'}
                 <span className="text-soft"> · {d.reason_text}{d.observed_at && <> · observed {day(d.observed_at)}</>}</span>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+      {(req.cloud_checks || []).length > 0 && (
+        <Section title="Cloud observed checks">
+          <ul className="space-y-1.5" data-testid="reviewer-cloud-checks">
+            {(req.cloud_checks || []).map((c, idx) => (
+              <li key={`${c.provider}-${c.check_key}-${idx}`} className="p-2.5 rounded border border-line text-xs">
+                <span className="mono text-ink">{c.provider_label}</span> · <span className="text-ink font-medium">{c.title}</span> ·{' '}
+                {CLOUD_STATUS_LABEL[c.status] || c.status}
+                <span className="text-soft">
+                  {' '}· {c.summary}
+                  {c.resources_evaluated > 0 && <> · {c.resources_failing}/{c.resources_evaluated} failing</>}
+                  {c.observed_at && <> · observed {day(c.observed_at)}</>}
+                </span>
               </li>
             ))}
           </ul>

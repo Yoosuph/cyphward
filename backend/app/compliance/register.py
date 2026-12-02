@@ -9,11 +9,12 @@ import pathlib
 from typing import Any, Dict, List, Optional
 
 from backend.app.compliance.rule_keys import NUCLEI_PREFIX, RULES
+from backend.app.posture.contracts import CHECK_CATALOG as POSTURE_CHECKS
 from backend.app.risk.check_set import DECLARED_CHECKS
 
 REGISTER_FILE = pathlib.Path(__file__).resolve().parent / "registers" / "ndpa_gaid_v1.json"
 
-SOURCES = ("tool_observed", "externally_observed", "customer_attested", "practitioner_reviewed")
+SOURCES = ("tool_observed", "externally_observed", "cloud_observed", "customer_attested", "practitioner_reviewed")
 APPLIES_TO = ("all", "dcpmi", "uhl_ehl", "conditional")
 REQUIRED = ("key", "group", "title", "clause", "clause_verified", "summary", "applies_to",
             "evidence_types", "freshness_days", "remediation_hint")
@@ -76,14 +77,28 @@ def validate(data: Dict[str, Any]) -> Dict[str, Any]:
 
         mapping = item.get("tool_mapping")
         if mapping is None:
-            if "tool_observed" in item["evidence_types"]:
-                _fail(where, "tool_observed evidence needs a tool_mapping")
+            if "tool_observed" in item["evidence_types"] or "cloud_observed" in item["evidence_types"]:
+                _fail(where, "tool_observed and cloud_observed evidence need a tool_mapping")
             continue
         if not isinstance(mapping, dict):
             _fail(where, "tool_mapping must be an object")
         for field in TOOL_TEXT:
             if not isinstance(item.get(field), str) or not item[field].strip():
                 _fail(where, f"tool-backed requirements need {field}")
+        if "posture" in mapping:
+            posture = mapping["posture"]
+            if set(mapping) != {"posture"} or not isinstance(posture, dict) or set(posture) != {"checks"} \
+                    or not isinstance(posture["checks"], list) or not posture["checks"]:
+                _fail(where, "posture mapping needs a non-empty list of posture checks")
+            if "cloud_observed" not in item["evidence_types"] or "tool_observed" in item["evidence_types"]:
+                _fail(where, "a posture mapping needs cloud_observed evidence (not tool_observed)")
+            bad_posture = [c for c in posture["checks"] if c not in POSTURE_CHECKS]
+            if bad_posture:
+                _fail(where, f"unknown posture checks {bad_posture}")
+            unlinked = [c for c in posture["checks"] if item["key"] not in POSTURE_CHECKS[c].get("controls", ())]
+            if unlinked:
+                _fail(where, f"posture checks not linked to {item['key']}: {unlinked}")
+            continue
         if "privacy" in mapping:
             privacy = mapping["privacy"]
             if set(mapping) != {"privacy"} or not isinstance(privacy, dict) or set(privacy) != {"signal"} \
@@ -140,6 +155,12 @@ def privacy_requirements() -> List[Dict[str, Any]]:
     """Requirements whose externally observed rows come from the privacy stage."""
     return [r for r in REGISTER["requirements"]
             if isinstance(r.get("tool_mapping"), dict) and "privacy" in r["tool_mapping"]]
+
+
+def posture_requirements() -> List[Dict[str, Any]]:
+    """Requirements evidenced by read-only internal cloud and identity posture checks."""
+    return [r for r in REGISTER["requirements"]
+            if isinstance(r.get("tool_mapping"), dict) and "posture" in r["tool_mapping"]]
 
 
 def rule_matches(pattern: str, rule_key: str) -> bool:

@@ -29,6 +29,7 @@ const TITLES: Record<string, string> = {
   '/reports': 'Reports — Cyphward',
   '/settings': 'Settings — Cyphward',
   '/comply': 'Compliance — Cyphward',
+  '/posture': 'Internal Posture — Cyphward',
   '/reviews': 'Client Reviews — Cyphward',
   '/reviews/accept': 'Reviewer Invitation — Cyphward',
   '/academy': 'Academy — Cyphward',

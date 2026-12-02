@@ -34,6 +34,22 @@ SOURCE_BULLET = ("Source labels: Tool observed and Externally observed come from
 SOURCE_BULLET_NAMED = ("Source labels: Tool observed and Externally observed come from Cyphward's checks; Customer attested is "
                        "an answer given by your team. Practitioner notes in this pack come from a reviewer named by this "
                        "organisation; Cyphward does not check any licence or qualification.")
+SOURCE_BULLET_CLOUD = ("Source labels: Tool observed, Externally observed and Cloud observed come from Cyphward's checks; "
+                       "Customer attested is an answer given by your team; Practitioner reviewed is reserved for a qualified reviewer.")
+SOURCE_BULLET_NAMED_CLOUD = ("Source labels: Tool observed, Externally observed and Cloud observed come from Cyphward's checks; "
+                             "Customer attested is an answer given by your team. Practitioner notes in this pack come from a reviewer "
+                             "named by this organisation; Cyphward does not check any licence or qualification.")
+
+
+def _has_cloud_evidence(snapshot: Dict[str, Any], reqs: List[Dict[str, Any]]) -> bool:
+    return bool(snapshot.get("internal_posture")) or any(r.get("source") == "cloud_observed" for r in reqs)
+
+
+def _source_bullet(snapshot: Dict[str, Any], reqs: List[Dict[str, Any]]) -> str:
+    named = _has_named_notes(reqs)
+    if _has_cloud_evidence(snapshot, reqs):
+        return SOURCE_BULLET_NAMED_CLOUD if named else SOURCE_BULLET_CLOUD
+    return SOURCE_BULLET_NAMED if named else SOURCE_BULLET
 NOTES_PARA = ("A practitioner review is a note from a reviewer named by this organisation, whose licence Cyphward does not "
               "check, that they reviewed a requirement. It does not change any status above and is not a statement about "
               "your obligations.")
@@ -103,7 +119,9 @@ def clause_label(req: Dict[str, Any]) -> str:
     return f"{req['clause']} · {PENDING}"
 
 
-OBSERVED_SOURCES = ("tool_observed", "externally_observed")
+OBSERVED_SOURCES = ("tool_observed", "externally_observed", "cloud_observed")
+POSTURE_STATUS_RANK = {"fail": 0, "not_evaluated": 1, "pass": 2, "not_applicable": 3}
+MAX_POSTURE_PACK_ROWS = 50
 
 
 def evidence_items(req: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -129,6 +147,13 @@ def _segment_parts(item: Dict[str, Any], req: Dict[str, Any], attestations_by_q:
                    with_findings: bool, v2: bool = False) -> List[str]:
     """The details under one source's line. Every user-supplied value goes through `flat`."""
     parts: List[str] = []
+    if item["source"] == "cloud_observed":
+        for c in req.get("cloud_checks") or []:
+            prov = c.get("provider_label") or c.get("provider") or "Cloud"
+            env = c.get("connection_name") or prov
+            title = c.get("title") or c.get("check_key") or "check"
+            parts.append(flat(f"{prov} ({env}): {title} - {c.get('status')}, observed {when(c.get('observed_at'))}", v2))
+        return parts or ["nothing observed yet"]
     if item["source"] in OBSERVED_SOURCES:
         for d in req["domains"]:
             if d.get("source") == item["source"]:
@@ -179,6 +204,73 @@ def _worst_severity(req: Dict[str, Any]) -> int:
 def prioritised_gaps(requirements: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     open_items = [r for r in requirements if r["status"] in STATUS_RANK]
     return sorted(open_items, key=lambda r: (STATUS_RANK[r["status"]], _worst_severity(r), r["group"], r["key"]))
+
+
+def _internal_posture_blocks(posture: Dict[str, Any], v2: bool = False) -> List[Dict[str, Any]]:
+    """Render frozen read-only AWS and Microsoft 365 posture checks inside HTML/PDF readiness packs."""
+    conns = posture.get("connections") or []
+    checks = posture.get("checks") or []
+    summary = posture.get("summary") or {}
+    blocks: List[Dict[str, Any]] = [
+        {"type": "heading", "text": "Internal cloud and identity posture (read-only)"},
+        {"type": "para", "text": (
+            "Read-only control-plane configuration metadata collected from connected AWS and Microsoft 365 "
+            "environments. Cyphward does not read S3 object contents, database rows, emails, files, or internal "
+            "LAN hosts. This section organises configuration evidence and is not a legal determination."
+        )},
+        {"type": "para", "text": (
+            f"{summary.get('active_connections', len(conns))} connected environment(s) · "
+            f"{summary.get('pass', 0)} passed, {summary.get('fail', 0)} failed, "
+            f"{summary.get('not_evaluated', 0)} not evaluated, {summary.get('not_applicable', 0)} not applicable."
+        )},
+    ]
+    if conns:
+        blocks.append({
+            "type": "table",
+            "head": ["Environment", "Provider", "Account / Tenant", "Status", "Last collected"],
+            "rows": [
+                [
+                    _short(flat(c.get("display_name") or "Environment", v2), 80),
+                    flat(c.get("provider_label") or c.get("provider") or "", v2),
+                    _short(flat(c.get("external_account_id") or "pending verification", v2), 48),
+                    flat(c.get("status") or "", v2),
+                    when(c.get("last_collected_at")),
+                ]
+                for c in conns[:20]
+            ],
+        })
+    if checks:
+        ordered = sorted(
+            checks,
+            key=lambda c: (
+                POSTURE_STATUS_RANK.get(str(c.get("status") or ""), 9),
+                SEVERITY_RANK.get(str(c.get("severity") or ""), 4),
+                str(c.get("provider") or ""),
+                str(c.get("check_key") or ""),
+            ),
+        )
+        shown = ordered[:MAX_POSTURE_PACK_ROWS]
+        blocks.append({
+            "type": "table",
+            "head": ["Provider", "Control", "Severity", "Status", "Observed", "Summary"],
+            "rows": [
+                [
+                    flat(c.get("provider_label") or c.get("provider") or "", v2),
+                    _short(flat(c.get("title") or c.get("check_key") or "", v2), 100),
+                    flat(c.get("severity") or "", v2),
+                    flat(c.get("status") or "", v2),
+                    when(c.get("observed_at")),
+                    _short(flat(c.get("summary") or "", v2), 180),
+                ]
+                for c in shown
+            ],
+        })
+        if len(ordered) > len(shown):
+            blocks.append({
+                "type": "para",
+                "text": f"{len(ordered) - len(shown)} additional internal posture checks remain in the frozen snapshot.",
+            })
+    return blocks
 
 
 def _dpo_blocks(dpo: Dict[str, Any], snapshot: Dict[str, Any], label=None) -> List[Dict[str, Any]]:
@@ -274,13 +366,15 @@ def build_v1(kind: str, snapshot_row: Dict[str, Any], snapshot: Dict[str, Any], 
                 for i, r in enumerate(gaps, 1)]})
         else:
             blocks.append({"type": "para", "text": "No open items in this snapshot."})
+        if snapshot.get("internal_posture"):
+            blocks += _internal_posture_blocks(snapshot["internal_posture"], v2=False)
         if dpo:
             blocks += _dpo_blocks(dpo, snapshot)
     else:
         blocks += _dpo_blocks(dpo, snapshot)
     blocks.append({"type": "heading", "text": "About this pack"})
     blocks.append({"type": "bullets", "items": [
-        SOURCE_BULLET_NAMED if _has_named_notes(reqs) else SOURCE_BULLET,
+        _source_bullet(snapshot, reqs),
         f"Generated from snapshot {snapshot_row['seq']}. Later scans and answers do not change this pack; issue a new "
         "pack to reflect them.",
         "Cyphward organises evidence. It does not give legal advice or decide whether an obligation has been fulfilled.",
@@ -420,6 +514,8 @@ def build_v2(kind: str, snapshot_row: Dict[str, Any], snapshot: Dict[str, Any], 
                                   for i, r in enumerate(gaps, 1)]})
         else:
             body.append({"type": "para", "text": "No open items in this snapshot."})
+        if snapshot.get("internal_posture"):
+            body += _internal_posture_blocks(snapshot["internal_posture"], v2=True)
         if dpo:
             body += _dpo_blocks(dpo, snapshot, _marked)
     else:
@@ -432,7 +528,7 @@ def build_v2(kind: str, snapshot_row: Dict[str, Any], snapshot: Dict[str, Any], 
         body += [{"type": "legend", "text": LEGEND_TEXT + (LEGEND_NAMED if _has_named_notes(reqs) else "")}] + _dpo_blocks(dpo, snapshot, _marked)
     closing = [{"type": "heading", "text": "About this pack"},
                {"type": "bullets", "items": [
-                   SOURCE_BULLET_NAMED if _has_named_notes(reqs) else SOURCE_BULLET,
+                   _source_bullet(snapshot, reqs),
                    f"Generated from snapshot no. {snapshot_row['seq']}. Later scans and answers do not change this pack; "
                    "issue a new pack to reflect them.",
                    "Cyphward organises evidence. It does not give legal advice or decide whether an obligation has been "

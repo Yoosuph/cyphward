@@ -31,7 +31,7 @@ import psycopg.errors
 from fastapi import Depends, Header, HTTPException
 from psycopg.types.json import Jsonb
 
-from backend.app.compliance import practitioner, status
+from backend.app.compliance import posture_observation, practitioner, status
 from backend.app.compliance.register import requirement as register_requirement
 from backend.app.core import database
 from backend.app.core.auth import get_current_user
@@ -416,6 +416,9 @@ def _project(view: Dict[str, Any], values: Dict[str, Dict[str, Any]]) -> Dict[st
     out["open_finding_count"] = len(view.get("findings") or []) + len(view.get("unlinked_finding_ids") or [])
     out["findings"] = []
     out["informational_findings"] = []
+    cloud_checks = posture_observation.reviewer_project_checks(view.get("cloud_checks") or [])
+    if cloud_checks:
+        out["cloud_checks"] = cloud_checks
     return out
 
 
@@ -426,12 +429,16 @@ def overview(ctx: Dict[str, Any]) -> Dict[str, Any]:
     groups = [{"key": g["key"], "title": g["title"], "locked": g["locked"], "counts": g["counts"],
                "requirement_count": g["requirement_count"],
                "requirements": [_project(v, values) for v in g["requirements"]]} for g in data["groups"]]
-    return {"disclaimer": data["disclaimer"], "note": data["note"], "register": data["register"],
-            "readiness": data["readiness"], "groups": groups, "domain_count": len(data["domains"]),
-            "organisation": {"id": str(org["id"]), "name": org["name"]},
-            "grant": {"id": str(ctx["grant_id"]), "purpose": ctx["purpose"], "expires_at": _iso(ctx["expires_at"]),
-                      **grant_profile(ctx)},
-            "progress": progress(ctx)}
+    posture_summary = posture_observation.reviewer_summary(posture_observation.load_context(str(org["id"])))
+    out = {"disclaimer": data["disclaimer"], "note": data["note"], "register": data["register"],
+           "readiness": data["readiness"], "groups": groups, "domain_count": len(data["domains"]),
+           "organisation": {"id": str(org["id"]), "name": org["name"]},
+           "grant": {"id": str(ctx["grant_id"]), "purpose": ctx["purpose"], "expires_at": _iso(ctx["expires_at"]),
+                     **grant_profile(ctx)},
+           "progress": progress(ctx)}
+    if posture_summary is not None:
+        out["internal_posture"] = posture_summary
+    return out
 
 
 def grant_profile(ctx: Dict[str, Any]) -> Dict[str, Any]:

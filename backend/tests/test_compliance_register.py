@@ -6,15 +6,24 @@ import pytest
 
 from backend.app.compliance import register as reg
 from backend.app.compliance.rule_keys import NUCLEI_PREFIX, RULES
+from backend.app.posture.contracts import CHECK_CATALOG as POSTURE_CHECKS
 from backend.app.risk.check_set import DECLARED_CHECKS
 
 RAW = json.loads(reg.REGISTER_FILE.read_text())
 
 
-def test_register_v1_2_loads_with_29_requirements_in_11_groups():
-    assert reg.REGISTER["version"] == "ndpa-gaid-v1.2"
-    assert len(reg.requirements()) == 29 and len(reg.REGISTER["groups"]) == 11
+def test_register_v1_3_loads_with_34_requirements_in_12_groups():
+    assert reg.REGISTER["version"] == "ndpa-gaid-v1.3"
+    assert len(reg.requirements()) == 34 and len(reg.REGISTER["groups"]) == 12
     assert len(reg.tool_requirements()) == 5
+    assert len(reg.posture_requirements()) == 5
+    assert [r["key"] for r in reg.posture_requirements()] == [
+        "ndpa.s39.access_control_mfa",
+        "ndpa.s39.encryption_at_rest",
+        "ndpa.s39.storage_network_protection",
+        "ndpa.s39.audit_logging",
+        "ndpa.s39.backup_recovery",
+    ]
     assert [r["key"] for r in reg.privacy_requirements()] == [
         "gaid.notice.privacy_policy", "gaid.notice.cookie_notice", "gaid.consent.no_trackers_before_consent",
         "gaid.dpo.contact_published"]
@@ -28,6 +37,11 @@ def test_every_tool_mapping_names_real_checks_and_rule_keys():
     for r in reg.requirements():
         mapping = r.get("tool_mapping")
         if not mapping or "scan_history" in mapping:
+            continue
+        if "posture" in mapping:
+            assert "cloud_observed" in r["evidence_types"]
+            for ck in mapping["posture"]["checks"]:
+                assert ck in POSTURE_CHECKS and r["key"] in POSTURE_CHECKS[ck]["controls"], (r["key"], ck)
             continue
         if "privacy" in mapping:
             assert mapping["privacy"]["signal"] in reg.PRIVACY_SIGNALS and "externally_observed" in r["evidence_types"]
@@ -72,6 +86,10 @@ def _first(data, key):
     lambda d: _first(d, "gaid.notice.privacy_policy").update(evidence_types=["tool_observed"]),
     lambda d: _first(d, "gaid.notice.privacy_policy").pop("checks_performed"),
     lambda d: _first(d, "gaid.notice.privacy_policy")["tool_mapping"].update(checks=["http.headers"]),
+    lambda d: _first(d, "ndpa.s39.audit_logging")["tool_mapping"]["posture"].update(checks=["aws.made_up"]),
+    lambda d: _first(d, "ndpa.s39.audit_logging")["tool_mapping"]["posture"].update(checks=["aws.iam.root_mfa_enabled"]),
+    lambda d: _first(d, "ndpa.s39.audit_logging").update(evidence_types=["tool_observed"]),
+    lambda d: _first(d, "ndpa.s39.audit_logging").pop("tool_mapping"),
 ])
 def test_invalid_registers_are_rejected(change):
     _broken(change)
