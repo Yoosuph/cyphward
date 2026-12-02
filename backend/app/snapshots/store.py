@@ -147,7 +147,8 @@ def for_plan(content: Dict[str, Any], starter: bool) -> Dict[str, Any]:
     shown = [r for r in compliance.get("requirements", []) if r["group"] in open_groups]
     locked = {**compliance, "requirements": shown, "attestations": [], "locked": True,
               "locked_requirement_count": len(compliance.get("requirements", [])) - len(shown)}
-    return {**content, "compliance": locked}
+    base = {k: v for k, v in content.items() if k != "internal_posture"}
+    return {**base, "compliance": locked}
 
 
 DEFAULT_RETENTION_MONTHS = 36  # 3 years

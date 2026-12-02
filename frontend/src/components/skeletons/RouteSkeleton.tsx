@@ -139,6 +139,7 @@ export const ASSET_COLUMNS = ['HOSTNAME & DOMAIN', 'IP ADDRESS', 'ASSET TYPE', '
 export const DOMAIN_COLUMNS = ['DOMAIN NAME', 'STATUS', 'VERIFICATION RECORD', 'VERIFIED ON', 'ASSETS FOUND', 'ACTIONS'];
 export const TASK_COLUMNS = ['TASK', 'PRIORITY', 'STATUS', 'ASSIGNEE', 'ACTIONS'];
 export const REPORT_COLUMNS = ['TITLE', 'DOMAIN', 'STATUS', 'SCORE', 'CREATED', 'ACTIONS'];
+export const POSTURE_COLUMNS = ['CHECK', 'PROVIDER', 'SEVERITY', 'STATUS', 'RESOURCES', 'OBSERVED', 'ACTION'];
 
 function AssetsSkeleton() {
   return (
@@ -344,6 +345,25 @@ export function PlatformSkeleton() {
   );
 }
 
+function PostureSkeleton() {
+  return (
+    <SkeletonRegion label="internal posture" className="space-y-6 max-w-7xl mx-auto pb-12">
+      <PageHead
+        title="Internal posture"
+        note="Read-only AWS and Microsoft 365 configuration checks feeding your NDPA 2023 readiness register."
+        actions={<SkActions widths={[96, 168]} />}
+      />
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {[0, 1, 2, 3, 4].map(i => <SkBlock key={i} height={78} rounded="lg" />)}
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {[0, 1].map(i => <SkCard key={i} lines={3} />)}
+      </div>
+      <AppTableSkeleton columns={POSTURE_COLUMNS} rows={6} twoLine tableClass="sm:min-w-[740px]" />
+    </SkeletonRegion>
+  );
+}
+
 /* ── The route fallback ─────────────────────────────────────────────────── */
 export function RouteSkeleton({ pathname, search }: { pathname: string; search: string }) {
   const params = new URLSearchParams(search);
@@ -361,6 +381,7 @@ export function RouteSkeleton({ pathname, search }: { pathname: string; search: 
       return <SettingsSkeleton tab={(['team', 'auth', 'notifications'] as const).find(t => t === tab) || 'general'} />;
     }
     case '/comply': return <ComplianceSkeleton section={params.get('section') || 'readiness'} />;
+    case '/posture': return <PostureSkeleton />;
     case '/platform': return <PlatformSkeleton />;
     default:
       return (
@@ -373,4 +394,4 @@ export function RouteSkeleton({ pathname, search }: { pathname: string; search: 
   }
 }
 
-export { SettingsSkeleton, FindingsSkeleton, AssetsSkeleton, DomainsSkeleton, RemediationSkeleton, ReportsSkeleton, ScansSkeleton };
+export { SettingsSkeleton, FindingsSkeleton, AssetsSkeleton, DomainsSkeleton, RemediationSkeleton, ReportsSkeleton, ScansSkeleton, PostureSkeleton };

@@ -235,8 +235,8 @@ def test_member_reads_evidence_and_scan_history_needs_every_domain(world, monkey
     # C2a: privacy policy, cookie notice and trackers now have a check, so with no
     # observation yet they read not assessed (not awaiting input); DPO contact can
     # still be confirmed by the customer, so it awaits input.
-    assert body["readiness"] == {"with_evidence": 0, "present": 0, "gap": 0, "awaiting_input": 19,
-                                 "not_assessed": 10, "applicable": 29}
+    assert body["readiness"] == {"with_evidence": 0, "present": 0, "gap": 0, "awaiting_input": 24,
+                                 "not_assessed": 10, "applicable": 34}
     assert _req(body, "gaid.dpo.designated")["status_label"] == "Awaiting your input"
     assert _req(body, "gaid.consent.banner_visible")["status_label"] == "Upcoming check"
 
@@ -245,8 +245,8 @@ def test_member_reads_evidence_and_scan_history_needs_every_domain(world, monkey
     assert _req(body, ENC)["status"] == "present" and _req(body, ENC)["source"] == "tool_observed"
     assert _req(body, PERIODIC)["status"] == "present"
     assert _req(body, CVE)["status"] == "not_assessed"
-    assert body["readiness"] == {"with_evidence": 6, "present": 6, "gap": 0, "awaiting_input": 19,
-                                 "not_assessed": 4, "applicable": 29}
+    assert body["readiness"] == {"with_evidence": 6, "present": 6, "gap": 0, "awaiting_input": 24,
+                                 "not_assessed": 4, "applicable": 34}
 
     detail = client.get(f"/api/v1/compliance/requirements/{ENC}", headers=headers).json()
     assert len(detail["history"]) == 2 and detail["disclaimer"] == DISCLAIMER
@@ -285,7 +285,7 @@ def test_tenants_are_isolated(world, monkeypatch):
 def test_starter_sees_readiness_and_security_only(world, monkeypatch):
     client, headers = TestClient(app), world["member"](world["org"])  # fixture organizations are starter
     body = client.get("/api/v1/compliance/overview", headers=headers).json()
-    assert body["plan"] == "starter" and body["readiness"]["applicable"] == 29
+    assert body["plan"] == "starter" and body["readiness"]["applicable"] == 34
     locked = {g["key"]: g["locked"] for g in body["groups"]}
     assert locked["security"] is False and all(v for k, v in locked.items() if k != "security")
     assert all(g["requirements"] == [] for g in body["groups"] if g["locked"])

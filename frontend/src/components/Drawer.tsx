@@ -13,6 +13,8 @@ interface Props {
   size?: 'default' | 'lg' | 'xl' | '2xl';
   widthClass?: string;
   headerExtra?: ReactNode;
+  /** When true, clears cached children immediately on close so sensitive inputs never linger off-screen in the DOM. */
+  clearOnClose?: boolean;
   children: ReactNode;
 }
 
@@ -25,6 +27,7 @@ export default function Drawer({
   size = 'default',
   widthClass,
   headerExtra,
+  clearOnClose = false,
   children,
 }: Props) {
   const [cachedChildren, setCachedChildren] = useState<ReactNode>(children);
@@ -60,8 +63,10 @@ export default function Drawer({
       if (children) setCachedChildren(children);
       if (title) setCachedTitle(title);
       if (eyebrow) setCachedEyebrow(eyebrow);
+    } else if (clearOnClose) {
+      setCachedChildren(null);
     }
-  }, [open, children, title, eyebrow]);
+  }, [open, clearOnClose, children, title, eyebrow]);
 
   // Keyboard: a closed drawer is inert (its off-screen controls leave the Tab order). An open one joins the shared
   // overlay stack (components/ui/Dialog.tsx), so the page and any layer under it are inert and only the top layer
@@ -131,7 +136,7 @@ export default function Drawer({
     ? 'drawer-lg'
     : '';
 
-  const displayChildren = children || cachedChildren;
+  const displayChildren = clearOnClose ? (open ? children : null) : (children || cachedChildren);
   const displayTitle = title || cachedTitle;
   const displayEyebrow = eyebrow || cachedEyebrow;
 

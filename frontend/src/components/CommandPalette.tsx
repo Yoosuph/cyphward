@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, ReactNode } from 'react';
 import { startTour } from '../lib/tour';
 import { useNavigate } from 'react-router-dom';
-import { ArrowUpRight, Moon, Play, Server, ShieldAlert, Radar, Globe, Sliders, Copy, LogOut, Compass } from 'lucide-react';
+import { ArrowUpRight, Moon, Play, Server, ShieldAlert, Radar, Globe, Sliders, Copy, LogOut, Compass, Cloud, Scale } from 'lucide-react';
 import { toggleTheme } from '../lib/theme';
 import { useAuth } from '../lib/auth';
 import { useToast } from './Toast';
@@ -22,7 +22,9 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
     { label: 'Go to Findings', hint: '03', icon: <ShieldAlert size={15} />, run: () => nav('/findings') },
     { label: 'Go to Scans', hint: '04', icon: <Radar size={15} />, run: () => nav('/scans') },
     { label: 'Go to Domains', hint: '05', icon: <Globe size={15} />, run: () => nav('/domains') },
-    { label: 'Go to Settings', hint: '06', icon: <Sliders size={15} />, run: () => nav('/settings') },
+    { label: 'Go to Internal Posture', hint: '08', icon: <Cloud size={15} />, run: () => nav('/posture') },
+    { label: 'Go to Compliance', hint: '09', icon: <Scale size={15} />, run: () => nav('/comply') },
+    { label: 'Go to Settings', hint: '10', icon: <Sliders size={15} />, run: () => nav('/settings') },
     { label: 'Launch security scan', hint: 'quick action', icon: <Play size={15} />, run: () => nav('/scans') },
     { label: 'Take the product tour', hint: 'help', icon: <Compass size={15} />, run: startTour },
     { label: 'Toggle theme (Light / Dark)', hint: 'appearance', icon: <Moon size={15} />, run: toggleTheme },

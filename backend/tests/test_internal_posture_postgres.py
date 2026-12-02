@@ -31,6 +31,7 @@ from psycopg.rows import dict_row
 from backend.app.core import config, sessions
 from backend.app.main import app
 from backend.app.posture import crypto, store as posture_store
+from backend.app.snapshots import builder as snapshot_builder
 from backend.tests.test_owner_phase1_postgres import _admin, _customer_token, more  # noqa: F401
 from backend.tests.test_owner_views_postgres import ORIGIN, _signed_in, urls, world  # noqa: F401
 
@@ -609,3 +610,195 @@ def test_lease_expiry_housekeeping_protective_disconnect_and_org_purge_cascade(e
         with _admin(urls) as conn:
             conn.execute("DELETE FROM organizations WHERE id = %s", (temp_org,))
             conn.execute("DELETE FROM profiles WHERE id = %s", (temp_user,))
+
+
+def test_compliance_snapshot_pack_and_reviewer_end_to_end(env, urls, world):
+    """PR 3 E2E against real Postgres as cyphward_app: posture checks -> NDPA compliance ->
+    snapshot fencing + Evidence Pack HTML/PDF -> External Reviewer allow-listed view."""
+    client, hdrs = env["client"], env["hdrs"]
+    org_id = world["org"]
+
+    # 1. Connect AWS + Microsoft 365 and complete posture collection runs with mixed pass/fail checks.
+    prep = client.post("/api/v1/posture/connections/aws/prepare", headers=hdrs).json()
+    aws_conn = client.post("/api/v1/posture/connections", headers=hdrs, json={
+        "provider": "aws",
+        "display_name": "Core Banking AWS Account",
+        "role_arn": "arn:aws:iam::777788889999:role/CyphwardPostureRO",
+        "regions": ["eu-west-1", "af-south-1"],
+        "prepare_token": prep["prepare_token"],
+    }).json()["connection"]
+    aws_id = aws_conn["id"]
+    m365_secret = "M365~UltraSecretEndToEndValue99"
+    m365_tenant = str(uuid4())
+    m365_conn = client.post("/api/v1/posture/connections", headers=hdrs, json={
+        "provider": "microsoft_365",
+        "display_name": "Core Banking Entra Tenant",
+        "tenant_id": m365_tenant,
+        "client_id": str(uuid4()),
+        "client_secret": m365_secret,
+    }).json()["connection"]
+    m365_id = m365_conn["id"]
+
+    # Drain initial test runs and complete collect runs for both connections.
+    for _ in range(2):
+        j = client.post("/api/v1/posture-worker/claim", headers=_worker_headers()).json()
+        acct = "777788889999" if j["provider"] == "aws" else m365_tenant
+        assert client.post(
+            f"/api/v1/posture-worker/runs/{j['run_id']}/complete",
+            headers=_claim_headers(j),
+            json={"verified_account_id": acct, "checks": []},
+        ).status_code == 202
+
+    assert client.post(f"/api/v1/posture/connections/{aws_id}/collect", headers=hdrs).status_code == 202
+    assert client.post(f"/api/v1/posture/connections/{m365_id}/collect", headers=hdrs).status_code == 202
+
+    aws_checks = [
+        _aws_check("aws.rds.encrypted_and_backed_up", "pass", severity="high",
+                   title="RDS encryption & automated backups",
+                   summary="All RDS databases encrypted with 7+ day backups."),
+        _aws_check("aws.s3.buckets_encrypted_at_rest", "fail", severity="high",
+                   title="S3 default encryption enabled",
+                   summary="1 S3 bucket lacks default encryption.",
+                   evidence={"unencrypted_buckets": ["core-ledger-temp"]}),
+        _aws_check("aws.cloudtrail.multi_region_logging", "pass", severity="high",
+                   title="CloudTrail multi-region logging active",
+                   summary="Multi-region CloudTrail is logging management events."),
+    ]
+    m365_checks = [
+        _aws_check("m365.audit.signin_logs_accessible", "pass", title="Entra sign-in audit logging active",
+                   severity="medium", summary="Entra sign-in audit logs accessible."),
+    ]
+    for _ in range(2):
+        j = client.post("/api/v1/posture-worker/claim", headers=_worker_headers()).json()
+        if j["provider"] == "aws":
+            res = client.post(
+                f"/api/v1/posture-worker/runs/{j['run_id']}/complete",
+                headers=_claim_headers(j),
+                json={"verified_account_id": "777788889999", "checks": aws_checks},
+            )
+        else:
+            res = client.post(
+                f"/api/v1/posture-worker/runs/{j['run_id']}/complete",
+                headers=_claim_headers(j),
+                json={"verified_account_id": m365_tenant, "checks": m365_checks},
+            )
+        assert res.status_code == 202, res.text
+
+    # 2. /api/v1/compliance/overview surfaces cloud_observed evidence for internal_security controls.
+    ov_res = client.get("/api/v1/compliance/overview", headers=hdrs)
+    assert ov_res.status_code == 200, ov_res.text
+    ov = ov_res.json()
+    assert ov["register"]["version"] == "ndpa-gaid-v1.3"
+    internal = next(g for g in ov["groups"] if g["key"] == "internal_security")
+    assert internal["locked"] is False
+    by_key = {r["key"]: r for r in internal["requirements"]}
+    assert by_key["ndpa.s39.backup_recovery"]["status"] == "present"
+    assert by_key["ndpa.s39.backup_recovery"]["source"] == "cloud_observed"
+    assert by_key["ndpa.s39.encryption_at_rest"]["status"] == "gap"
+    assert by_key["ndpa.s39.encryption_at_rest"]["source"] == "cloud_observed"
+    assert len(by_key["ndpa.s39.encryption_at_rest"]["cloud_checks"]) == 2
+    assert by_key["ndpa.s39.audit_logging"]["status"] == "present"
+    assert by_key["ndpa.s39.audit_logging"]["source"] == "cloud_observed"
+    assert m365_secret not in ov_res.text
+
+    # 3. Evidence Pack issuance fences on POSTURE_FENCE_SQL and renders Internal Posture in HTML & PDF.
+    rev_uid = str(uuid4())
+    rev_email = f"rev-posture-{uuid4().hex[:8]}@dpco.test"
+    try:
+        p1 = client.post("/api/v1/packs", headers=hdrs, json={"kind": "readiness_pack"})
+        assert p1.status_code == 201, p1.text
+        pack1 = p1.json()["pack"]
+        html1 = client.get(f"/api/v1/packs/{pack1['id']}/html", headers=hdrs)
+        assert html1.status_code == 200
+        assert "Internal cloud and identity posture (read-only)" in html1.text
+        assert "Cloud observed" in html1.text
+        assert "S3 default encryption enabled" in html1.text
+        assert m365_secret not in html1.text
+        assert prep["external_id"] not in html1.text
+        assert "core-ledger-temp" not in html1.text  # raw evidence never leaked into pack
+
+        pdf1 = client.get(f"/api/v1/packs/{pack1['id']}/pdf", headers=hdrs)
+        assert pdf1.status_code == 200 and pdf1.content.startswith(b"%PDF-")
+
+        # Adding a new posture check changes POSTURE_FENCE_SQL -> fence changes and next pack creates a new snapshot!
+        fence_before = snapshot_builder.fence(org_id)
+        assert client.post(f"/api/v1/posture/connections/{aws_id}/collect", headers=hdrs).status_code == 202
+        j2 = client.post("/api/v1/posture-worker/claim", headers=_worker_headers()).json()
+        assert client.post(
+            f"/api/v1/posture-worker/runs/{j2['run_id']}/complete",
+            headers=_claim_headers(j2),
+            json={
+                "verified_account_id": "777788889999",
+                "checks": [
+                    _aws_check("aws.s3.buckets_encrypted_at_rest", "pass", severity="high",
+                               title="S3 default encryption enabled",
+                               summary="All S3 buckets now use default encryption."),
+                    _aws_check("aws.rds.encrypted_and_backed_up", "pass", severity="high",
+                               title="RDS encryption & automated backups",
+                               summary="All RDS databases encrypted with 7+ day backups."),
+                    _aws_check("aws.cloudtrail.multi_region_logging", "pass", severity="high",
+                               title="CloudTrail multi-region logging active",
+                               summary="Multi-region CloudTrail is logging management events."),
+                ],
+            },
+        ).status_code == 202
+        fence_after = snapshot_builder.fence(org_id)
+        assert fence_after != fence_before
+        p2 = client.post("/api/v1/packs", headers=hdrs, json={"kind": "readiness_pack"})
+        assert p2.status_code == 201, p2.text
+        assert p2.json()["pack"]["snapshot_id"] != pack1["snapshot_id"]
+
+        # 3b. Growth sees internal_posture on snapshot reads, Starter downgrade NEVER leaks it (H-3).
+        snap_growth = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
+        assert snap_growth.status_code == 200 and "internal_posture" in snap_growth.json()["snapshot"]["content"]
+        with _admin(urls) as conn:
+            conn.execute("UPDATE organizations SET plan = 'starter' WHERE id = %s", (org_id,))
+        try:
+            snap_starter = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
+            assert snap_starter.status_code == 200, snap_starter.text
+            assert "internal_posture" not in snap_starter.json()["snapshot"]["content"]
+            assert "Core Banking AWS Account" not in snap_starter.text
+        finally:
+            with _admin(urls) as conn:
+                conn.execute("UPDATE organizations SET plan = 'growth' WHERE id = %s", (org_id,))
+
+        # 4. External Reviewer receives allow-listed internal_posture summary with ZERO sensitive leakage.
+        with _admin(urls) as conn:
+            rev_prof = conn.execute(
+                "INSERT INTO profiles (id, email, full_name, role, email_verified_at) "
+                "VALUES (%s, %s, 'Dr Posture Reviewer', 'Member', now()) RETURNING *",
+                (rev_uid, rev_email),
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO compliance_reviewer_grants (org_id, reviewer_email, purpose, granted_by, granted_at, expires_at, reviewer_type) "
+                "VALUES (%s, %s, 'Annual readiness review', %s, now(), now() + interval '14 days', 'dpco_practitioner')",
+                (org_id, rev_email, world["customer"]),
+            )
+        rev_tok = sessions.issue_session(rev_prof)["access_token"]
+        rev_hdrs = {"Authorization": f"Bearer {rev_tok}", "X-Organization-Id": org_id}
+        rev_res = client.get("/api/v1/compliance/reviewer/overview", headers=rev_hdrs)
+        assert rev_res.status_code == 200, rev_res.text
+        rev_data = rev_res.json()
+        assert rev_data["internal_posture"] is not None
+        assert rev_data["internal_posture"]["active_connections"] == 2
+        assert set(rev_data["internal_posture"]["providers"]) == {"aws", "microsoft_365"}
+        assert rev_data["internal_posture"]["counts"]["pass"] >= 3
+        for sensitive in (
+            aws_id,
+            m365_id,
+            "Core Banking AWS Account",
+            "Core Banking Entra Tenant",
+            "777788889999",
+            m365_tenant,
+            prep["external_id"],
+            m365_secret,
+            "core-ledger-temp",
+        ):
+            assert sensitive not in rev_res.text, f"Sensitive data leaked to external reviewer: {sensitive}"
+    finally:
+        with _admin(urls) as conn:
+            conn.execute("DELETE FROM compliance_reviewer_grants WHERE org_id = %s AND reviewer_email = %s", (org_id, rev_email))
+            conn.execute("DELETE FROM auth_sessions WHERE user_id = %s", (rev_uid,))
+            conn.execute("DELETE FROM profiles WHERE id = %s", (rev_uid,))
+            conn.execute("DELETE FROM evidence_packs WHERE org_id = %s", (org_id,))
+            conn.execute("DELETE FROM assessment_snapshots WHERE org_id = %s", (org_id,))

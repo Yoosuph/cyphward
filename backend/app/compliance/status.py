@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from backend.app.billing.subscriptions import resolve_plan
-from backend.app.compliance import attestation_store, attestations, browser_observation, mapping, practitioner
+from backend.app.compliance import attestation_store, attestations, browser_observation, mapping, posture_observation, practitioner
 from backend.app.compliance.register import DISCLAIMER, REGISTER, requirement as register_requirement
 from backend.app.core.database import execute_one, execute_query
 
@@ -23,6 +23,7 @@ STATUS_LABELS = {"present": "Evidence present", "gap": "Gap", "not_assessed": "N
                  "not_applicable": "Not applicable", "awaiting_input": "Awaiting your input"}
 UPCOMING_CHECK_LABEL = "Upcoming check"
 SOURCE_LABELS = {"tool_observed": "Tool observed", "externally_observed": "Externally observed",
+                 "cloud_observed": "Cloud observed",
                  "customer_attested": "Customer attested", "practitioner_reviewed": "Practitioner reviewed"}
 REASON_TEXT = {
     "checks_conclusive": "Every requested check finished for this domain.",
@@ -62,6 +63,7 @@ REASON_TEXT = {
 }
 REASON_TEXT.update(attestations.REASON_TEXT)
 REASON_TEXT.update(browser_observation.REASON_TEXT)
+REASON_TEXT.update(posture_observation.REASON_TEXT)
 BROWSER_NOTE = (" A separate browser worker also loads your homepage once on a first visit, with no interaction, and "
                 "records the cookies it sees, the banner it detects and whether a reject control sits beside accept. "
                 "A page can show a different version to other visitors, so treat this as one observation.")
@@ -110,6 +112,7 @@ def _context(org_id: str) -> Dict[str, Any]:
                "reviews": practitioner.latest_reviews(org_id), "clauses": practitioner.latest_clauses(org_id)}
     if browser_observation.enabled():  # C2b: first-visit browser observations, kept apart from the static rows
         context["browser"] = browser_observation.latest_rows(execute_query, org_id, domain_ids)
+    context["posture"] = posture_observation.load_context(org_id)
     return context
 
 
@@ -124,22 +127,31 @@ def _findings(org_id: str, ids: List[str]) -> Dict[str, Dict[str, Any]]:
 
 def _requirement_view(req: Dict[str, Any], ctx: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     now = now or datetime.now(timezone.utc)
-    observed = mapping.requirement_status(req, domains=ctx["domains"], latest_rows=ctx["latest"].get(req["key"], {}),
-                                          live_findings=ctx["live"], history=ctx["history"])
-    if req["key"] in browser_observation.KEYS and ctx.get("browser"):
-        observed = browser_observation.requirement_status(
-            req, ctx["domains"], ctx["browser"].get(req["key"], {}), observed, now)
-    observed_sourced = any(d.get("source") for d in observed["domains"])
+    is_posture = posture_observation.is_posture_requirement(req)
+    if is_posture:
+        observed = posture_observation.requirement_status(req, ctx.get("posture"), now)
+        observed_sourced = bool(observed.get("cloud_checks"))
+    else:
+        observed = mapping.requirement_status(req, domains=ctx["domains"], latest_rows=ctx["latest"].get(req["key"], {}),
+                                              live_findings=ctx["live"], history=ctx["history"])
+        if req["key"] in browser_observation.KEYS and ctx.get("browser"):
+            observed = browser_observation.requirement_status(
+                req, ctx["domains"], ctx["browser"].get(req["key"], {}), observed, now)
+        observed_sourced = any(d.get("source") for d in observed["domains"])
     attested = attestations.requirement_outcome(req["key"], ctx.get("answers", {}), now)
     result = attestations.merge(observed, attested, observed_sourced)
+    cloud_checks = observed.get("cloud_checks", []) if is_posture else []
     domains = [{**d, "status_label": STATUS_LABELS[d["status"]],
                 "reason_text": d["details"].get("browser_label") or REASON_TEXT.get(d["reason"], ""),
                 "source_label": SOURCE_LABELS.get(d["source"]) if d.get("source") else None}
                for d in result["domains"]]
     answered = bool(attested) and any(entry["row"] for entry in attested["answers"])
     has_evidence = observed_sourced or bool(result["unlinked_finding_ids"]) or answered
-    source = result.get("headline_source") or next((d["source"] for d in domains if d.get("source")),
-                                                   mapping.TOOL_SOURCE)
+    source = (
+        posture_observation.CLOUD_SOURCE
+        if is_posture and observed_sourced
+        else (result.get("headline_source") or next((d["source"] for d in domains if d.get("source")), mapping.TOOL_SOURCE))
+    )
     status_label = (UPCOMING_CHECK_LABEL if result["reason"] == "check_not_available_yet"
                     else STATUS_LABELS[result["status"]])
     sources = _headline_first(result.get("sources", []), result, source if has_evidence else None, status_label)
@@ -162,6 +174,7 @@ def _requirement_view(req: Dict[str, Any], ctx: Dict[str, Any], now: Optional[da
         "sources": sources,
         "answers": [_answer_view(entry) for entry in (attested["answers"] if attested else [])],
         "domains": domains, "unlinked_finding_ids": result["unlinked_finding_ids"],
+        "cloud_checks": cloud_checks,
     }
 
 
@@ -226,7 +239,7 @@ def _attach_policy_mentions(views: List[Dict[str, Any]]) -> None:
                                                        "url": domain["details"].get("url")})
 
 
-def overview(org: Dict[str, Any]) -> Dict[str, Any]:
+def _overview_with_ctx(org: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any]]:
     org_id = str(org["id"])
     plan = _plan(org)
     ctx = _context(org_id)
@@ -243,16 +256,20 @@ def overview(org: Dict[str, Any]) -> Dict[str, Any]:
             "requirements": [] if locked else items,
             "requirement_count": len(items),
         })
-    return {
+    return ({
         "disclaimer": DISCLAIMER,
-        "note": C1_NOTE + (BROWSER_NOTE if browser_observation.enabled() else ""),
+        "note": C1_NOTE + (BROWSER_NOTE if browser_observation.enabled() else "") + (posture_observation.POSTURE_NOTE if posture_observation.enabled() else ""),
         "register": {"version": REGISTER["version"], "title": REGISTER["title"],
                      "references_pending_review": practitioner.pending_count(REGISTER["requirements"], ctx.get("clauses", {}))},
         "plan": plan,
         "readiness": mapping.readiness(v["status"] for v in views),
         "domains": [{"id": str(d["id"]), "domain": d["domain"]} for d in ctx["domains"]],
         "groups": groups,
-    }
+    }, ctx)
+
+
+def overview(org: Dict[str, Any]) -> Dict[str, Any]:
+    return _overview_with_ctx(org)[0]
 
 
 def requirement_detail(org: Dict[str, Any], key: str) -> Optional[Dict[str, Any]]:

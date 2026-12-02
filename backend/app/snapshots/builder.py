@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Any, Dict, List, Optional
 from uuid import UUID
 
-from backend.app.compliance import mapping, practitioner, questionnaire as qn, status as cstatus
+from backend.app.compliance import mapping, posture_observation, practitioner, questionnaire as qn, status as cstatus
 from backend.app.compliance.register import DISCLAIMER, REGISTER
 from backend.app.core.database import execute_one, execute_query
 from backend.app.risk.check_set import CHECK_SET_VERSION, COVERAGE_VERSION, NUCLEI_LINE, domain_coverage_line
@@ -75,8 +75,25 @@ FENCE_SQL = """
 """
 
 
+POSTURE_FENCE_SQL = """
+    SELECT md5(concat_ws('|',
+      (SELECT count(*) || ':' || coalesce(max(updated_at)::text, '') || ':' ||
+              coalesce(string_agg(id::text || status || coalesce(last_collected_at::text, ''), ',' ORDER BY id), '')
+         FROM posture_connections WHERE org_id = %(o)s),
+      (SELECT count(*) || ':' || coalesce(max(completed_at)::text, '')
+         FROM posture_runs WHERE org_id = %(o)s AND status = 'completed'),
+      (SELECT count(*) || ':' || coalesce(max(created_at)::text, '') || ':' || coalesce(max(observed_at)::text, '')
+         FROM posture_check_results WHERE org_id = %(o)s)
+    )) AS fence
+"""
+
+
 def fence(org_id: str) -> str:
-    return (execute_one(FENCE_SQL, {"o": org_id}) or {}).get("fence") or ""
+    base = (execute_one(FENCE_SQL, {"o": org_id}) or {}).get("fence") or ""
+    if posture_observation.enabled() and posture_observation._tables_ready():
+        posture = (execute_one(POSTURE_FENCE_SQL, {"o": org_id}) or {}).get("fence") or ""
+        return hashlib.md5(f"{base}|{posture}".encode("utf-8")).hexdigest()
+    return base
 
 
 def _jsonable(value: Any) -> Any:
@@ -170,13 +187,12 @@ def _scoring(rows: List[Dict[str, Any]], assessment: Optional[Dict[str, Any]]) -
     }
 
 
-def _compliance(org_id: str, now: datetime) -> Dict[str, Any]:
-    ctx = cstatus._context(org_id)
+def _build_compliance(org_id: str, now: datetime, ctx: Dict[str, Any]) -> Dict[str, Any]:
     views = [cstatus._requirement_view(req, ctx, now) for req in REGISTER["requirements"]]
     cstatus._attach_findings(org_id, views)
     requirements = []
     for v in views:
-        requirements.append({
+        entry = {
             "key": v["key"], "group": v["group"], "title": v["title"], "clause": v["clause"],
             "clause_verified": v["clause_verified"], "summary": v["summary"],
             "status": v["status"], "status_label": v["status_label"],
@@ -196,7 +212,24 @@ def _compliance(org_id: str, now: datetime) -> Dict[str, Any]:
                         for a in v["answers"]],
             "findings": [{k: f[k] for k in ("id", "title", "severity", "status")} for f in v["findings"]],
             "remediation_hint": v["remediation_hint"], "freshness_days": v["freshness_days"],
-        })
+        }
+        if v.get("cloud_checks"):
+            entry["cloud_checks"] = [{
+                "connection_id": c.get("connection_id"),
+                "connection_name": c.get("connection_name"),
+                "provider": c.get("provider"),
+                "provider_label": c.get("provider_label"),
+                "check_key": c.get("check_key"),
+                "title": c.get("title"),
+                "severity": c.get("severity"),
+                "status": c.get("status"),
+                "reason_code": c.get("reason_code"),
+                "summary": c.get("summary"),
+                "resources_evaluated": c.get("resources_evaluated"),
+                "resources_failing": c.get("resources_failing"),
+                "observed_at": _iso(c.get("observed_at")),
+            } for c in v["cloud_checks"]]
+        requirements.append(entry)
     # Practitioner notes (C6) are frozen with the snapshot, but only where they exist: a snapshot of an
     # organisation without any is byte-identical to one made before they existed (schema_version stays 1).
     for entry, v in zip(requirements, views):
@@ -227,6 +260,13 @@ def _compliance(org_id: str, now: datetime) -> Dict[str, Any]:
     }
 
 
+def _compliance(org_id: str, now: datetime) -> Dict[str, Any]:
+    return _build_compliance(org_id, now, cstatus._context(org_id))
+
+
+_DEFAULT_COMPLIANCE = _compliance
+
+
 def build(org: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     """Read the organisation's current state once and return the content to freeze."""
     now = now or datetime.now(timezone.utc)
@@ -239,11 +279,20 @@ def build(org: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]
         "SELECT COUNT(*) AS count FROM findings WHERE org_id = %s AND status = 'resolved' "
         "AND resolved_at > %s - make_interval(days => %s)", (org_id, now, RECENT_RESOLVED_DAYS)) or {"count": 0}
     assets = (execute_one("SELECT COUNT(*) AS count FROM assets WHERE org_id = %s", (org_id,)) or {}).get("count", 0)
+    if _compliance is _DEFAULT_COMPLIANCE:
+        ctx = cstatus._context(org_id)
+        compliance_data = _build_compliance(org_id, now, ctx)
+        internal_posture = posture_observation.frozen_snapshot_section(ctx.get("posture"))
+    else:
+        compliance_data = _compliance(org_id, now)
+        internal_posture = posture_observation.frozen_snapshot_section(posture_observation.load_context(org_id))
     observed = [s["observed_at"] for s in sections if s["observed_at"]]
+    if internal_posture:
+        observed += [c["observed_at"] for c in internal_posture.get("checks") or [] if c.get("observed_at")]
     findings = _frozen_findings(rows)
     for section in sections:
         section["open_findings"] = sum(1 for f in findings if f["domain"] == section["domain"])
-    return {
+    content: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "report_version": REPORT_VERSION,
         "generated_at": _iso(now),
@@ -265,5 +314,8 @@ def build(org: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]
             "register_version": REGISTER["version"], "report_version": REPORT_VERSION,
             "tools": [{"domain": s["domain"], "scan_id": s["scan_id"], "tools": s["tools"]} for s in sections],
         },
-        "compliance": _compliance(org_id, now),
+        "compliance": compliance_data,
     }
+    if internal_posture is not None:
+        content["internal_posture"] = internal_posture
+    return content

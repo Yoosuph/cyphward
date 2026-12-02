@@ -65,6 +65,7 @@ const Remediation = lazy(appPageLoaders['/remediation']);
 const Reports = lazy(appPageLoaders['/reports']);
 const Platform = lazy(appPageLoaders['/platform']);
 const Compliance = lazy(appPageLoaders['/comply']);
+const Posture = lazy(appPageLoaders['/posture']);
 const Reviews = lazy(() => import('./pages/Reviews'));
 const ReviewAccept = lazy(() => import('./pages/ReviewAccept'));
 import CyphBotDrawer from './components/CyphBotDrawer';
@@ -80,9 +81,10 @@ const SECTION_BY_PATH: Record<string, { idx: string; label: string }> = {
   '/domains': { idx: '05', label: 'DOMAINS' },
   '/remediation': { idx: '06', label: 'REMEDIATION' },
   '/reports': { idx: '07', label: 'REPORTS' },
-  '/settings': { idx: '08', label: 'SETTINGS' },
-  '/platform': { idx: '09', label: 'PLATFORM' },
-  '/comply': { idx: '10', label: 'COMPLIANCE' },
+  '/posture': { idx: '08', label: 'INTERNAL POSTURE' },
+  '/comply': { idx: '09', label: 'COMPLIANCE' },
+  '/settings': { idx: '10', label: 'SETTINGS' },
+  '/platform': { idx: '11', label: 'PLATFORM' },
 };
 
 /** Fallback while a route-split page chunk downloads. */
@@ -378,6 +380,7 @@ export default function App() {
               <Route path="/settings" element={<Settings />} />
               <Route path="/platform" element={<Platform />} />
               <Route path="/comply" element={<Compliance />} />
+              <Route path="/posture" element={<Posture />} />
 
               {/* Legacy alias redirects */}
               <Route path="/analytics" element={<Navigate to="/overview" replace />} />

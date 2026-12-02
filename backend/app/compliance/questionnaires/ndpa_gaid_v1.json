@@ -1,6 +1,6 @@
 {
   "version": "ndpa-gaid-questionnaire-v1.1",
-  "register_version": "ndpa-gaid-v1.2",
+  "register_version": "ndpa-gaid-v1.3",
   "questions": [
     {
       "key": "registration.major_importance",

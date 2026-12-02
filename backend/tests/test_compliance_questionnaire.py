@@ -427,7 +427,7 @@ def test_overview_labels_answers_customer_attested_and_excludes_not_applicable(m
     assert designated["source_label"] == "Customer attested"
     assert designated["answers"][0]["owner_name"] == "Owner"
     assert "tool_observed" not in {s["source"] for s in designated["sources"]}
-    assert payload["readiness"]["applicable"] == 28  # 29 requirements, one excluded by the answer
+    assert payload["readiness"]["applicable"] == 33  # 34 requirements, one excluded by the answer
 
 
 QUESTIONNAIRE_C5B_BANNED = ("compliant", "certified", "certification", "satisfies", "satisfied", "passes audit",

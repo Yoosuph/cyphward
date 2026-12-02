@@ -47,7 +47,9 @@ def unprintable(value: str) -> bool:
 INK, SOFT, LINE, INSET, BG = "#12110D", "#575244", "#E2DCCE", "#EFEBE0", "#F8F6F0"
 ACCENT, ACCENT_DEEP, ACCENT_BRIGHT, OK, WARN = "#C63A14", "#A02E0F", "#E5532B", "#1E6B37", "#A16A16"
 STATUS_COLOUR = {"Evidence present": OK, "Gap": ACCENT_DEEP, "Awaiting your input": WARN, "Upcoming check": WARN,
-                 "Not assessed": SOFT, "Not applicable": SOFT}
+                 "Not assessed": SOFT, "Not applicable": SOFT,
+                 "Pass": OK, "Fail": ACCENT_DEEP, "Not evaluated": WARN,
+                 "Connected": OK, "Pending test": WARN, "Error": ACCENT_DEEP}
 
 # The shield mark from favicon.svg, in its 36 x 36 box: outer shield, inner shield, diamond.
 OUTER = [("M", 18, 2.5), ("L", 30.5, 7.5), ("L", 30.5, 17.2), ("C", 30.5, 24.8, 25.1, 31.4, 18, 33.5),
@@ -128,7 +130,9 @@ padding-top:4mm}}}}
 
 def _status_class(label: str) -> str:
     return {"Evidence present": "s-present", "Gap": "s-gap", "Awaiting your input": "s-await",
-            "Upcoming check": "s-await"}.get(label, "s-na")
+            "Upcoming check": "s-await", "Pass": "s-present", "Fail": "s-gap",
+            "Not evaluated": "s-await", "Connected": "s-present", "Pending test": "s-await",
+            "Error": "s-gap"}.get(label, "s-na")
 
 
 def _cell(value: str, column: str) -> str:
@@ -316,6 +320,10 @@ def _flowables(blocks: List[Dict[str, Any]], st: Dict[str, ParagraphStyle]) -> L
                 [0.55, 1.5, 0.9, 1.6, 1.8]
             if head[:1] == ["Priority"] and cols == 4:
                 weights = [0.6, 1.8, 1.0, 2.4]
+            elif head == ["Environment", "Provider", "Account / Tenant", "Status", "Last collected"]:
+                weights = [1.8, 0.9, 1.5, 0.85, 1.15]
+            elif head == ["Provider", "Control", "Severity", "Status", "Observed", "Summary"]:
+                weights = [0.75, 1.6, 0.7, 0.95, 1.0, 2.2]
             rows = [[_p(h, st["head"]) for h in head]]
             for row in block["rows"]:
                 rows.append([_p(c, st["cell"], STATUS_COLOUR.get(c, "") if head[i] == "Status" else "")

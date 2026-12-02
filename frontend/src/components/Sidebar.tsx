@@ -12,6 +12,7 @@ import {
   Sliders,
   Terminal,
   Scale,
+  Cloud,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -31,11 +32,12 @@ const NAV = [
   { to: '/domains', label: 'DOMAINS', idx: '05', icon: Globe, end: false },
   { to: '/remediation', label: 'REMEDIATION', idx: '06', icon: ShieldCheck, end: false },
   { to: '/reports', label: 'REPORTS', idx: '07', icon: Network, end: false },
-  { to: '/comply', label: 'COMPLIANCE', idx: '07', icon: Scale, end: false },
-  { to: '/settings', label: 'SETTINGS', idx: '08', icon: Sliders, end: false },
+  { to: '/posture', label: 'POSTURE', idx: '08', icon: Cloud, end: false },
+  { to: '/comply', label: 'COMPLIANCE', idx: '09', icon: Scale, end: false },
+  { to: '/settings', label: 'SETTINGS', idx: '10', icon: Sliders, end: false },
 ];
 
-const STAFF_NAV = { to: '/platform', label: 'PLATFORM', idx: '09', icon: Terminal, end: false };
+const STAFF_NAV = { to: '/platform', label: 'PLATFORM', idx: '11', icon: Terminal, end: false };
 
 interface SidebarProps {
   open?: boolean;

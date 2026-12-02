@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, ty
 import { useRevalidateOnFocus } from '../lib/queryCache';
 import { useRequestGuard, readPageCache, writePageCache } from '../lib/pageCache';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowUpRight, CheckCheck, ChevronDown, ClipboardList, FileCheck2, FolderOpen, Info, ListChecks, Lock, Search, ShieldCheck, Siren, Users, RefreshCw } from 'lucide-react';
+import { ArrowUpRight, CheckCheck, ChevronDown, ClipboardList, Cloud, FileCheck2, FolderOpen, Info, ListChecks, Lock, Search, ShieldCheck, Siren, Users, RefreshCw } from 'lucide-react';
 import './compliance/compliance.css';
 import { PageHead } from '../components/ui';
 import { ErrorPanel } from '../components/ui/StatePanels';
@@ -39,6 +39,12 @@ import { useOrgSuspended } from '../lib/useOrgSuspended';
  */
 
 const CHIP: Record<ComplianceStatus, ChipLevel> = { present: 'ok', gap: 'bad', not_assessed: 'warn', not_applicable: 'idle', awaiting_input: 'idle' };
+const CLOUD_CHIP: Record<string, { level: ChipLevel; label: string }> = {
+  pass: { level: 'ok', label: 'Pass' },
+  fail: { level: 'bad', label: 'Fail' },
+  not_evaluated: { level: 'warn', label: 'Not evaluated' },
+  not_applicable: { level: 'idle', label: 'Not applicable' },
+};
 
 const CARD = 'rounded-2xl border border-line bg-raised';
 const TAB_ICONS = [ShieldCheck, ListChecks, Siren, FolderOpen, FileCheck2, Users];
@@ -255,6 +261,47 @@ function RequirementRow({ req, zone, told }: { req: ComplianceRequirement; zone:
                 </li>
               ))}
             </ul>
+          )}
+
+          {(req.cloud_checks || []).length > 0 && (
+            <div data-testid="cloud-checks-section">
+              <p className="mono text-[10px] tracking-[.16em] text-soft mb-2">CLOUD OBSERVED CHECKS</p>
+              <ul className="space-y-2">
+                {(req.cloud_checks || []).map((c, idx) => {
+                  const chip = CLOUD_CHIP[c.status] || CLOUD_CHIP.not_evaluated;
+                  return (
+                    <li key={`${c.connection_id || c.provider}-${c.check_key}-${idx}`} className="p-3 rounded border border-line">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs text-ink font-medium break-words">
+                          <span className="tag uppercase mr-2">{c.provider_label}</span>
+                          {c.title}
+                        </span>
+                        <span className="flex flex-wrap items-center gap-2">
+                          <span className="uppercase"><StatusChip level={chip.level}>{chip.label}</StatusChip></span>
+                          {c.expired && <span className="tag uppercase !text-warn">Expired</span>}
+                        </span>
+                      </div>
+                      <p className="text-xs text-soft mt-1.5 break-words">
+                        {c.summary}
+                        {c.connection_name && <> · {c.connection_name}</>}
+                        {c.resources_evaluated > 0 && <> · {c.resources_failing}/{c.resources_evaluated} failing</>}
+                        {c.observed_at && <> · observed {fmtDay(c.observed_at)}</>}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          {req.group === 'internal_security' && (
+            <p className="text-xs text-soft flex items-center gap-1.5">
+              <Cloud size={13} className="text-accent shrink-0" aria-hidden="true" />
+              <span>
+                Internal cloud and identity evidence comes from{' '}
+                <Link to="/posture" className="text-accent underline">Internal Posture</Link>.
+              </span>
+            </p>
           )}
 
           {req.findings.length > 0 && (

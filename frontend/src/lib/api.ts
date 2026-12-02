@@ -1040,6 +1040,24 @@ export interface ComplianceDomainEvidence {
   };
 }
 
+export interface CloudCheckRef {
+  connection_id?: string;
+  connection_name?: string;
+  provider: 'aws' | 'microsoft_365' | string;
+  provider_label: string;
+  check_key: string;
+  title: string;
+  severity: 'critical' | 'high' | 'medium' | 'low' | string;
+  status: 'pass' | 'fail' | 'not_evaluated' | 'not_applicable' | string;
+  reason_code: string;
+  summary: string;
+  resources_evaluated: number;
+  resources_failing: number;
+  remediation_hint?: string;
+  observed_at: string | null;
+  expired?: boolean;
+}
+
 export interface ComplianceRequirement {
   key: string;
   group: string;
@@ -1062,6 +1080,7 @@ export interface ComplianceRequirement {
   domains: ComplianceDomainEvidence[];
   findings: ComplianceFindingRef[];
   informational_findings: ComplianceFindingRef[];
+  cloud_checks?: CloudCheckRef[];
   policy_mentions?: { domain: string; state: 'mentioned' | 'not_found'; url: string | null }[];
   sources?: { source: string; source_label: string; status: ComplianceStatus; status_label: string; reason: string; reason_text: string; headline?: boolean }[];
   answers?: { question_key: string; status: ComplianceStatus; reason: string; reason_text: string; answered: boolean;
@@ -1554,6 +1573,20 @@ export async function getMyReviewGrants(): Promise<MyReviewGrant[]> {
   }
 }
 
+export interface ReviewerInternalPosture {
+  active_connections: number;
+  providers: string[];
+  provider_labels: string[];
+  counts: {
+    pass: number;
+    fail: number;
+    not_evaluated: number;
+    not_applicable: number;
+    total: number;
+  };
+  checks: CloudCheckRef[];
+}
+
 export interface ReviewerOverview extends ComplianceOverview {
   organisation: { id: string; name: string };
   grant: {
@@ -1564,6 +1597,7 @@ export interface ReviewerOverview extends ComplianceOverview {
   };
   progress?: { reviewed_keys: string[]; clause_keys: string[] };
   reviewer_note: string;
+  internal_posture?: ReviewerInternalPosture | null;
 }
 
 // The reviewed organisation is named per call; it overrides the header of the signed-in account's own workspace.
@@ -1594,3 +1628,221 @@ export const recordReviewAndClause = (orgId: string, key: string, body: Combined
 export const saveReviewerDetails = (orgId: string, body: { firm_name: string; licence_number: string | null }) =>
   apiFetch<{ changed: boolean; details: { firm_name: string; licence_number: string | null; provided_at: string | null; label: string } }>(
     '/compliance/reviewer/details', { ...forOrg(orgId), method: 'PUT', body: JSON.stringify(body) }, true) as Promise<{ changed: boolean; details: { firm_name: string; licence_number: string | null; provided_at: string | null; label: string } }>;
+
+// ============================================================================
+// Internal Read-Only Posture (AWS & Microsoft 365) — Phase 1
+// ============================================================================
+
+export type PostureProviderId = 'aws' | 'microsoft_365';
+export type PostureConnectionStatus = 'pending' | 'connected' | 'error' | 'disconnected';
+export type PostureCheckStatus = 'pass' | 'fail' | 'not_evaluated' | 'not_applicable';
+export type PostureCheckSeverity = 'critical' | 'high' | 'medium' | 'low';
+export type PostureRunKind = 'test' | 'collect';
+export type PostureRunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface PostureProviderInfo {
+  id: PostureProviderId;
+  name: string;
+  auth_mode: string;
+  requires_static_secret: boolean;
+  configured: boolean;
+  collector_principal_arn?: string | null;
+  allowed_regions?: string[];
+  max_regions?: number;
+  minimal_iam_policy?: Record<string, unknown>;
+  required_permissions?: { permission: string; purpose: string }[];
+  checks: string[];
+}
+
+export interface PostureProvidersResponse {
+  providers: PostureProviderInfo[];
+  max_connections_per_org: number;
+}
+
+export interface AwsPrepareResponse {
+  external_id: string;
+  prepare_token: string;
+  expires_in: number;
+  collector_principal_arn: string;
+  trust_policy: Record<string, unknown>;
+  iam_policy: Record<string, unknown>;
+}
+
+export interface PostureConnection {
+  id: string;
+  org_id: string;
+  provider: PostureProviderId;
+  display_name: string;
+  external_account_id: string | null;
+  config: {
+    role_arn?: string;
+    regions?: string[];
+    tenant_id?: string;
+    client_id?: string;
+    [key: string]: unknown;
+  };
+  external_id: string | null;
+  secret_hint: string | null;
+  secret_expires_at: string | null;
+  status: PostureConnectionStatus;
+  last_tested_at: string | null;
+  last_collected_at: string | null;
+  last_error_code: string | null;
+  last_error_summary: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  disconnected_at: string | null;
+}
+
+export interface PostureRun {
+  id: string;
+  org_id: string;
+  connection_id: string;
+  kind: PostureRunKind;
+  trigger_source: string;
+  status: PostureRunStatus;
+  attempts: number;
+  max_attempts: number;
+  summary: Record<string, unknown> | null;
+  error_code: string | null;
+  error_summary: string | null;
+  requested_by: string | null;
+  requested_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface PostureCheckResult {
+  id: string;
+  org_id: string;
+  connection_id: string;
+  run_id: string;
+  provider: PostureProviderId;
+  check_key: string;
+  title: string;
+  severity: PostureCheckSeverity;
+  status: PostureCheckStatus;
+  reason_code: string;
+  summary: string;
+  resources_evaluated: number;
+  resources_failing: number;
+  evidence: Record<string, unknown>;
+  remediation_hint: string;
+  observed_at: string | null;
+  created_at: string | null;
+  controls: string[];
+}
+
+export interface PostureOverview {
+  connections: PostureConnection[];
+  summary: {
+    pass: number;
+    fail: number;
+    not_evaluated: number;
+    not_applicable: number;
+    total: number;
+    active_connections: number;
+  };
+  checks: PostureCheckResult[];
+}
+
+export interface PostureRunDetail {
+  run: PostureRun;
+  checks: PostureCheckResult[];
+}
+
+export const getPostureProviders = () =>
+  apiFetch<PostureProvidersResponse>('/posture/providers', { cache: 'no-store' }, true) as Promise<PostureProvidersResponse>;
+
+export function getPostureOverview(filters?: {
+  provider?: PostureProviderId;
+  status?: PostureCheckStatus;
+  severity?: PostureCheckSeverity;
+}): Promise<PostureOverview> {
+  const qs = new URLSearchParams();
+  if (filters?.provider) qs.set('provider', filters.provider);
+  if (filters?.status) qs.set('status', filters.status);
+  if (filters?.severity) qs.set('severity', filters.severity);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch<PostureOverview>(`/posture/overview${suffix}`, { cache: 'no-store' }, true) as Promise<PostureOverview>;
+}
+
+export const listPostureConnections = (includeDisconnected = false) =>
+  apiFetch<{ connections: PostureConnection[]; max_connections_per_org: number }>(
+    `/posture/connections${includeDisconnected ? '?include_disconnected=true' : ''}`,
+    { cache: 'no-store' },
+    true,
+  ) as Promise<{ connections: PostureConnection[]; max_connections_per_org: number }>;
+
+export const prepareAwsPostureConnection = () =>
+  apiFetch<AwsPrepareResponse>('/posture/connections/aws/prepare', { method: 'POST' }, true) as Promise<AwsPrepareResponse>;
+
+export const createAwsPostureConnection = (body: {
+  display_name: string;
+  role_arn: string;
+  regions: string[];
+  prepare_token: string;
+}) =>
+  apiFetch<{ connection: PostureConnection; run: PostureRun }>(
+    '/posture/connections',
+    { method: 'POST', body: JSON.stringify({ provider: 'aws', ...body }) },
+    true,
+  ) as Promise<{ connection: PostureConnection; run: PostureRun }>;
+
+export const createM365PostureConnection = (body: {
+  display_name: string;
+  tenant_id: string;
+  client_id: string;
+  client_secret: string;
+  secret_expires_at?: string | null;
+}) =>
+  apiFetch<{ connection: PostureConnection; run: PostureRun }>(
+    '/posture/connections',
+    { method: 'POST', body: JSON.stringify({ provider: 'microsoft_365', ...body }) },
+    true,
+  ) as Promise<{ connection: PostureConnection; run: PostureRun }>;
+
+export const updatePostureConnection = (
+  connectionId: string,
+  body: {
+    display_name?: string;
+    regions?: string[];
+    client_secret?: string;
+    secret_expires_at?: string | null;
+    clear_secret_expiry?: boolean;
+  },
+) =>
+  apiFetch<{ connection: PostureConnection }>(
+    `/posture/connections/${encodeURIComponent(connectionId)}`,
+    { method: 'PATCH', body: JSON.stringify(body) },
+    true,
+  ) as Promise<{ connection: PostureConnection }>;
+
+export const disconnectPostureConnection = (connectionId: string) =>
+  apiFetch<{ connection: PostureConnection; runs_cancelled: number }>(
+    `/posture/connections/${encodeURIComponent(connectionId)}`,
+    { method: 'DELETE' },
+    true,
+  ) as Promise<{ connection: PostureConnection; runs_cancelled: number }>;
+
+export const testPostureConnection = (connectionId: string) =>
+  apiFetch<{ run: PostureRun }>(
+    `/posture/connections/${encodeURIComponent(connectionId)}/test`,
+    { method: 'POST' },
+    true,
+  ) as Promise<{ run: PostureRun }>;
+
+export const collectPostureConnection = (connectionId: string) =>
+  apiFetch<{ run: PostureRun }>(
+    `/posture/connections/${encodeURIComponent(connectionId)}/collect`,
+    { method: 'POST' },
+    true,
+  ) as Promise<{ run: PostureRun }>;
+
+export const getPostureRun = (runId: string) =>
+  apiFetch<PostureRunDetail>(
+    `/posture/runs/${encodeURIComponent(runId)}`,
+    { cache: 'no-store' },
+    true,
+  ) as Promise<PostureRunDetail>;

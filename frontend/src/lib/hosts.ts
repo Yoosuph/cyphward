@@ -32,6 +32,7 @@ const APP_PATHS = new Set([
   '/platform',
   '/analytics',
   '/comply',
+  '/posture',
   '/reviews',
   '/reviews/accept',
   '/dashboard',

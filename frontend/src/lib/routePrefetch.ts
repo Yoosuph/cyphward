@@ -14,6 +14,7 @@ export const appPageLoaders = {
   '/settings': () => import('../pages/Settings'),
   '/platform': () => import('../pages/Platform'),
   '/comply': () => import('../pages/Compliance'),
+  '/posture': () => import('../pages/Posture'),
 } as const;
 
 type AppPath = keyof typeof appPageLoaders;

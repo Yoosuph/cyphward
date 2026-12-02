@@ -26,6 +26,7 @@ PRESENT, GAP, NOT_ASSESSED, NOT_APPLICABLE = "present", "gap", "not_assessed", "
 AWAITING_INPUT = "awaiting_input"
 TOOL_SOURCE = "tool_observed"
 EXTERNAL_SOURCE = "externally_observed"
+CLOUD_SOURCE = "cloud_observed"
 GONE_STATUSES = (404, 410)
 
 
@@ -367,6 +368,8 @@ def requirement_status(requirement: Dict[str, Any], *, domains: List[Dict[str, A
     if not isinstance(mapping, dict):
         reason = "awaiting_customer_input" if "customer_attested" in requirement["evidence_types"] else "check_not_available_yet"
         return {"status": AWAITING_INPUT, "reason": reason, "domains": [], "unlinked_finding_ids": []}
+    if "posture" in mapping:
+        return {"status": AWAITING_INPUT, "reason": "no_internal_connection", "domains": [], "unlinked_finding_ids": []}
     if "scan_history" in mapping:
         return _history_status(requirement, domains, history, now)
     if "privacy" in mapping:

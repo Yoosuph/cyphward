@@ -110,6 +110,10 @@ def to_pdf(doc: Dict[str, Any]) -> bytes:
             cols = len(block["head"])
             rows = [[_p(h, head) for h in block["head"]]] + [[_p(c, cell) for c in row] for row in block["rows"]]
             weights = [1.0] * cols if cols < 4 else [1.3, 0.8, 0.8, 2.2] + [1.0] * (cols - 4)
+            if block["head"] == ["Environment", "Provider", "Account / Tenant", "Status", "Last collected"]:
+                weights = [1.8, 0.9, 1.5, 0.85, 1.15]
+            elif block["head"] == ["Provider", "Control", "Severity", "Status", "Observed", "Summary"]:
+                weights = [0.75, 1.6, 0.7, 0.95, 1.0, 2.2]
             table = Table(rows, colWidths=[width * w / sum(weights) for w in weights], repeatRows=1)
             table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#B8B2A5")),
                                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F5F2EC")),
