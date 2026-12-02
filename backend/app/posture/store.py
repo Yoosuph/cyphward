@@ -621,20 +621,31 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
                 _timeouts(cur)
                 # Serialize concurrent claimers so POSTURE_MAX_RUNNING_JOBS cannot be bypassed under READ COMMITTED.
                 cur.execute("SELECT pg_advisory_xact_lock(hashtext('posture_claim'))")
-                # Housekeeping first: fail exhausted expired runs and surface the error on active connections.
+                # Housekeeping first: lock (c, r) in canonical c -> r order with SKIP LOCKED so
+                # housekeeping never blocks or deadlocks with disconnect_connection / delete_organization.
                 cur.execute(
-                    """UPDATE posture_runs r
-                    SET status = 'failed', completed_at = clock_timestamp(),
-                        claimed_by = NULL, claim_token_hash = NULL, lease_expires_at = NULL,
-                        error_code = COALESCE(r.error_code, 'max_attempts_exceeded'),
-                        error_summary = COALESCE(r.error_summary, 'Run expired before completion.')
+                    """SELECT r.id, r.org_id, r.connection_id, r.kind,
+                              COALESCE(r.error_code, 'max_attempts_exceeded') AS error_code,
+                              COALESCE(r.error_summary, 'Run expired before completion.') AS error_summary
+                    FROM posture_runs r
+                    JOIN posture_connections c ON c.id = r.connection_id AND c.org_id = r.org_id
                     WHERE r.status IN ('queued', 'running')
                       AND (r.status = 'queued' OR r.lease_expires_at < clock_timestamp())
                       AND r.attempts >= r.max_attempts
-                    RETURNING r.id, r.org_id, r.connection_id, r.kind, r.error_code, r.error_summary"""
+                    ORDER BY c.id, r.id
+                    FOR UPDATE OF c SKIP LOCKED
+                    FOR UPDATE OF r SKIP LOCKED"""
                 )
                 expired_runs = cur.fetchall() or []
                 for exp in expired_runs:
+                    cur.execute(
+                        """UPDATE posture_runs
+                        SET status = 'failed', completed_at = clock_timestamp(),
+                            claimed_by = NULL, claim_token_hash = NULL, lease_expires_at = NULL,
+                            error_code = %s, error_summary = %s
+                        WHERE id = %s""",
+                        (exp["error_code"], exp["error_summary"], exp["id"]),
+                    )
                     cur.execute(
                         """UPDATE posture_connections c
                         SET status = 'error',
@@ -658,16 +669,24 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
                         )
 
                 cur.execute(
-                    """UPDATE posture_runs r
-                    SET status = 'cancelled', completed_at = clock_timestamp(),
-                        claimed_by = NULL, claim_token_hash = NULL, lease_expires_at = NULL
+                    """SELECT r.id
+                    FROM posture_runs r
+                    JOIN posture_connections c ON c.id = r.connection_id AND c.org_id = r.org_id
                     WHERE r.status IN ('queued', 'running')
                       AND (r.status = 'queued' OR r.lease_expires_at < clock_timestamp())
-                      AND NOT EXISTS (
-                        SELECT 1 FROM posture_connections c
-                        WHERE c.id = r.connection_id AND c.org_id = r.org_id AND c.status <> 'disconnected'
-                      )"""
+                      AND c.status = 'disconnected'
+                    ORDER BY c.id, r.id
+                    FOR SHARE OF c SKIP LOCKED
+                    FOR UPDATE OF r SKIP LOCKED"""
                 )
+                for dead in (cur.fetchall() or []):
+                    cur.execute(
+                        """UPDATE posture_runs
+                        SET status = 'cancelled', completed_at = clock_timestamp(),
+                            claimed_by = NULL, claim_token_hash = NULL, lease_expires_at = NULL
+                        WHERE id = %s""",
+                        (dead["id"],),
+                    )
 
                 cur.execute(
                     "SELECT count(*) AS n FROM posture_runs "
@@ -676,7 +695,7 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
                 if (cur.fetchone() or {}).get("n", 0) >= config.POSTURE_MAX_RUNNING_JOBS:
                     return None
 
-                # Claim next eligible run: lock BOTH posture_runs (FOR UPDATE) and posture_connections (FOR SHARE)
+                # Claim next eligible run: lock BOTH posture_connections (FOR SHARE) and posture_runs (FOR UPDATE)
                 # with SKIP LOCKED so a connection currently being disconnected/deleted is skipped instead of
                 # dispatching a pre-wipe secret_ciphertext.
                 cur.execute(
@@ -689,8 +708,8 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
                       AND NOT EXISTS (SELECT 1 FROM organization_suspensions os
                                       WHERE os.org_id = r.org_id AND os.status IN ('suspended', 'deleted'))
                     ORDER BY (CASE WHEN r.kind = 'test' THEN 0 ELSE 1 END), r.requested_at ASC, r.id ASC
-                    FOR UPDATE OF r SKIP LOCKED
                     FOR SHARE OF c SKIP LOCKED
+                    FOR UPDATE OF r SKIP LOCKED
                     LIMIT 1"""
                 )
                 pick = cur.fetchone()

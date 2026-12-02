@@ -123,6 +123,7 @@ async def database_busy_handler(request: Request, exc: PoolTimeout):
 _SECRET_INPUT_KEYS = frozenset({
     "clientsecret", "secret", "password", "newpassword", "currentpassword",
     "refreshtoken", "accesstoken", "apikey", "privatekey", "token",
+    "xclaimtoken", "preparetoken", "authorization", "secretciphertext",
 })
 
 

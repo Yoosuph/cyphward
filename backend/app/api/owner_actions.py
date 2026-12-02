@@ -513,8 +513,8 @@ def delete_organization(org_id: str, body: OrgActionBody, request: Request,
             "SELECT to_regclass('public.posture_connections') IS NOT NULL "
             "AND to_regclass('public.posture_runs') IS NOT NULL AS ok"
         )
-        posture_disconnected: List[str] = []
-        posture_runs_cancelled: List[str] = []
+        posture_disconnected: list[str] = []
+        posture_runs_cancelled: list[str] = []
         if (cur.fetchone() or {}).get("ok"):
             cur.execute(DISCONNECT_POSTURE_CONNECTIONS_SQL, (org_id,))
             posture_disconnected = [str(r["id"]) for r in cur.fetchall()]
