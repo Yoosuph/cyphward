@@ -49,12 +49,16 @@ export const isGrowthGate = (e: unknown) => (e as { status?: number })?.status =
 export const FIELD_BOX = FIELD_CONTROL;
 export const FIELD_LABEL = FIELD_LABEL_CLASS;
 
-export function GrowthGate({ what }: { what: string }) {
+export function GrowthGate({ what, plan = 'Growth' }: { what: string; plan?: 'Growth' | 'Scale' }) {
+  const planNote =
+    plan === 'Scale'
+      ? `${what} is part of the Scale and Enterprise plans.`
+      : `${what} is part of the Growth plan.`;
   return (
     <div className="rounded-lg border border-line bg-raised p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-3" data-testid="growth-gate">
       <div className="space-y-1.5">
-        <span className="tag uppercase inline-flex items-center gap-1.5"><Lock size={10} /> Growth plan</span>
-        <p className="text-sm text-soft">{what} is part of the Growth plan.</p>
+        <span className="tag uppercase inline-flex items-center gap-1.5"><Lock size={10} /> {plan} plan</span>
+        <p className="text-sm text-soft">{planNote}</p>
       </div>
       <Link to="/settings" className="btn-mini whitespace-nowrap self-start">SEE PLANS</Link>
     </div>

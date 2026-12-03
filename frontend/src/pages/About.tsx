@@ -67,9 +67,10 @@ export default function About() {
           <p className="eyebrow">03 · AUDIENCE</p>
           <h2 className="font-display text-2xl font-medium text-ink">Who it is for</h2>
           <p>
-            A Nigerian business that wants to know how it looks from the outside:
-            a small company on the Starter plan, or a team on Growth that shares
-            findings and reports. Plans are ₦15,000 and ₦25,000 a month.{' '}
+            A Nigerian business that wants clear, verifiable security evidence:
+            from a small company on Starter (₦15,000), a compliance team on Growth (₦25,000),
+            to fintechs and regulated teams running read-only AWS &amp; Microsoft 365 Cloud Security
+            on Scale (₦120,000) or Enterprise.{' '}
             <Link to="/pricing" className="text-accent underline">See pricing</Link>.
           </p>
           <p>

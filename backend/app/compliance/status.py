@@ -10,7 +10,9 @@ from typing import Any, Dict, List, Optional
 from backend.app.billing.subscriptions import resolve_plan
 from backend.app.compliance import attestation_store, attestations, browser_observation, mapping, posture_observation, practitioner
 from backend.app.compliance.register import DISCLAIMER, REGISTER, requirement as register_requirement
+from backend.app.core import config
 from backend.app.core.database import execute_one, execute_query
+from backend.app.core.plans import PLANS
 
 OPEN_GROUPS_ON_STARTER = {"security"}
 HISTORY_DAYS = 100  # longest scan-history window (90 days) plus margin
@@ -69,14 +71,47 @@ BROWSER_NOTE = (" A separate browser worker also loads your homepage once on a f
                 "A page can show a different version to other visitors, so treat this as one observation.")
 
 
-def _plan(org: Dict[str, Any]) -> str:
+def _entitlements(org: Dict[str, Any]) -> Dict[str, Any]:
     sub = execute_one("SELECT * FROM subscriptions WHERE org_id = %s", (org["id"],))
-    return resolve_plan(org, sub)["plan"]
+    return resolve_plan(org, sub)
+
+
+def _plan(org: Dict[str, Any]) -> str:
+    return _entitlements(org)["plan"]
+
+
+_DEFAULT_PLAN_FN = _plan
+
+
+def _resolved_entitlements(org: Dict[str, Any]) -> Dict[str, Any]:
+    """Read live plan entitlements in one query, while staying compatible with tests that monkeypatch `_plan`."""
+    if _plan is _DEFAULT_PLAN_FN:
+        return _entitlements(org)
+    slug = _plan(org)
+    return {"plan": slug, **PLANS.get(slug, {})}
 
 
 def is_starter(org: Dict[str, Any]) -> bool:
     """Starter sees only the security group (decision D1). Used to gate the questionnaire reads."""
     return _plan(org) == "starter"
+
+
+def has_cloud_security(org: Dict[str, Any]) -> bool:
+    """Cloud Security (read-only AWS & Microsoft 365 checks) is included on Scale and Enterprise."""
+    return bool(_resolved_entitlements(org).get("cloud_security", False))
+
+
+def cloud_connection_limit(org: Dict[str, Any]) -> int:
+    """Active Cloud Security connection cap for the organization's effective plan (0 when unentitled)."""
+    ent = _resolved_entitlements(org)
+    if not ent.get("cloud_security", False):
+        return 0
+    plan_cap = int(ent.get("max_cloud_connections") or 0)
+    if plan_cap <= 0:
+        return 0
+    if ent.get("plan") == "enterprise":
+        return max(plan_cap, config.POSTURE_MAX_CONNECTIONS_PER_ORG)
+    return min(plan_cap, config.POSTURE_MAX_CONNECTIONS_PER_ORG)
 
 
 def _context(org_id: str) -> Dict[str, Any]:
@@ -242,10 +277,13 @@ def _attach_policy_mentions(views: List[Dict[str, Any]]) -> None:
 def _overview_with_ctx(org: Dict[str, Any]) -> tuple[Dict[str, Any], Dict[str, Any]]:
     org_id = str(org["id"])
     plan = _plan(org)
+    allow_cloud = bool(PLANS.get(plan, {}).get("cloud_security", False))
     ctx = _context(org_id)
     views = [_requirement_view(req, ctx) for req in REGISTER["requirements"]]
     _attach_findings(org_id, views)
     _attach_policy_mentions(views)
+    if not allow_cloud:
+        views = [{k: v for k, v in v.items() if k != "cloud_checks"} for v in views]
     groups = []
     for group in REGISTER["groups"]:
         items = [v for v in views if v["group"] == group["key"]]
@@ -277,11 +315,14 @@ def requirement_detail(org: Dict[str, Any], key: str) -> Optional[Dict[str, Any]
     if req is None:
         return None
     org_id = str(org["id"])
-    if _plan(org) == "starter" and req["group"] not in OPEN_GROUPS_ON_STARTER:
+    plan = _plan(org)
+    if plan == "starter" and req["group"] not in OPEN_GROUPS_ON_STARTER:
         return {"locked": True, "key": key, "group": req["group"], "title": req["title"], "disclaimer": DISCLAIMER}
     ctx = _context(org_id)
     view = _requirement_view(req, ctx)
     _attach_findings(org_id, [view])
+    if not PLANS.get(plan, {}).get("cloud_security", False):
+        view.pop("cloud_checks", None)
     history = execute_query(
         "SELECT e.id, e.domain_id, d.domain, e.status, e.source, e.observed_at, e.expires_at, e.scan_id, "
         "e.finding_ids, e.register_version, e.details->>'reason' AS reason "

@@ -9,7 +9,7 @@ const PLANS = PUBLIC_PLANS.map(plan => ({ id: plan.id, label: plan.name, price: 
 
 function initialPlan(searchParams: URLSearchParams): string {
   const p = (searchParams.get('plan') || '').toLowerCase();
-  return p === 'starter' || p === 'growth' ? p : 'growth';
+  return p === 'starter' || p === 'growth' || p === 'scale' ? p : 'growth';
 }
 
 export default function CreateOrganization() {
@@ -67,7 +67,7 @@ export default function CreateOrganization() {
 
       <div className="space-y-2">
         <label className="text-xs mono text-soft">PLAN · 30-DAY TRIAL, NO CARD NEEDED</label>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           {PLANS.map(p => (
             <button
               key={p.id}
@@ -93,7 +93,7 @@ export default function CreateOrganization() {
           ))}
         </div>
         <p className="text-[10px] text-soft">
-          No automatic charge after the trial. Contact us for payment, renewal or a plan change. Need a custom agreement?{' '}
+          No automatic charge after the trial. Contact us for payment, renewal, or Enterprise scoping for banks and multi-account teams:{' '}
           <a className="underline" href="mailto:info@cyphward.com">Talk to us</a>.
         </p>
       </div>

@@ -55,6 +55,13 @@ def test_create_org_rejects_unknown_plan_and_defaults_growth(client, auth_header
     bad = client.post("/api/v1/organizations", json={"name": "Bad Plan Co", "plan": "Platinum"},
                       headers=_h(auth_headers, BOB))
     assert bad.status_code == 422
+    ent_blocked = client.post("/api/v1/organizations", json={"name": "Self Ent Co", "plan": "enterprise"},
+                              headers=_h(auth_headers, BOB))
+    assert ent_blocked.status_code == 422
+    scale_ok = client.post("/api/v1/organizations", json={"name": "Scale Plan Co", "plan": "scale"},
+                           headers=_h(auth_headers, BOB))
+    assert scale_ok.status_code == 201
+    assert scale_ok.json()["organization"]["plan"] == "scale"
     default = client.post("/api/v1/organizations", json={"name": "Default Plan Co"},
                           headers=_h(auth_headers, BOB))
     assert default.status_code == 201
@@ -70,7 +77,7 @@ def test_current_org_reports_entitlements_and_usage(client, auth_headers, store)
 
 
 def test_legacy_plan_text_falls_back(client, auth_headers, store):
-    store.organizations[ORG_A]["plan"] = "Scale"
+    store.organizations[ORG_A]["plan"] = "Sovereign"
     resp = client.get("/api/v1/organizations/current", headers=_h(auth_headers, ALICE, ORG_A))
     assert resp.status_code == 200
     assert resp.json()["plan_entitlements"]["plan"] == "growth"
@@ -212,7 +219,11 @@ def test_profile_cannot_bypass_billing_plan_review(client, auth_headers, store):
 def test_entitlements_for_legacy_text():
     ent = entitlements_for({"plan": "Enterprise Defense"})
     assert ent["plan"] == "growth" and ent["monthly_scans"] == 300
-    assert entitlements_for({"plan": "Scale"})["plan"] == "growth"
+    assert entitlements_for({"plan": "Sovereign"})["plan"] == "growth"
+    assert entitlements_for({"plan": "Scale"})["plan"] == "scale"
+    assert entitlements_for({"plan": "Scale"})["cloud_security"] is True
+    assert entitlements_for({"plan": "Enterprise"})["plan"] == "enterprise"
+    assert entitlements_for({"plan": "Enterprise"})["monthly_scans"] is None
     assert entitlements_for({"plan": "starter"})["max_domains"] == 1
     assert entitlements_for({"plan": "growth"})["max_members"] == 25
 

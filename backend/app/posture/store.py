@@ -225,16 +225,25 @@ def verify_aws_prepare_token(prepare_token: str, org_id: str) -> str:
 
 
 # ── Connection lifecycle ──────────────────────────────────────────────────
-def _enforce_connection_limit(cur, org_id: str) -> None:
+def _enforce_connection_limit(cur, org_id: str, max_connections: Optional[int] = None) -> None:
+    if max_connections is None:
+        limit = config.POSTURE_MAX_CONNECTIONS_PER_ORG
+    else:
+        limit = int(max_connections)
+        if limit <= 0:
+            raise HTTPException(
+                403,
+                "Cloud Security (AWS and Microsoft 365) is part of the Scale and Enterprise plans.",
+            )
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"posture_conn:{org_id}",))
     cur.execute(
         "SELECT count(*) AS n FROM posture_connections WHERE org_id = %s AND status <> 'disconnected'",
         (org_id,),
     )
-    if (cur.fetchone() or {}).get("n", 0) >= config.POSTURE_MAX_CONNECTIONS_PER_ORG:
+    if (cur.fetchone() or {}).get("n", 0) >= limit:
         raise HTTPException(
             409,
-            f"This organization already has the maximum of {config.POSTURE_MAX_CONNECTIONS_PER_ORG} active internal posture connections.",
+            f"This organization already has the maximum of {limit} active Cloud Security connections.",
         )
 
 
@@ -246,6 +255,7 @@ def create_aws_connection(
     role_arn: str,
     regions: List[str],
     prepare_token: str,
+    max_connections: Optional[int] = None,
 ) -> Dict[str, Any]:
     name = _clean_text(display_name, field="display_name", min_len=2, max_len=100)
     blocked_accounts = _blocked_aws_account_ids()
@@ -263,7 +273,7 @@ def create_aws_connection(
         with conn.transaction():
             with conn.cursor() as cur:
                 _timeouts(cur)
-                _enforce_connection_limit(cur, org_id)
+                _enforce_connection_limit(cur, org_id, max_connections)
                 try:
                     cur.execute(
                         f"""INSERT INTO posture_connections
@@ -303,6 +313,7 @@ def create_m365_connection(
     client_id: str,
     client_secret: str,
     secret_expires_at: Optional[datetime] = None,
+    max_connections: Optional[int] = None,
 ) -> Dict[str, Any]:
     name = _clean_text(display_name, field="display_name", min_len=2, max_len=100)
     clean_tenant = _parse_uuid(tenant_id, label="tenant_id")
@@ -326,7 +337,7 @@ def create_m365_connection(
         with conn.transaction():
             with conn.cursor() as cur:
                 _timeouts(cur)
-                _enforce_connection_limit(cur, org_id)
+                _enforce_connection_limit(cur, org_id, max_connections)
                 cur.execute(
                     f"""INSERT INTO posture_connections
                     (id, org_id, provider, display_name, external_account_id, config,
@@ -697,16 +708,27 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
 
                 # Claim next eligible run: lock BOTH posture_connections (FOR SHARE) and posture_runs (FOR UPDATE)
                 # with SKIP LOCKED so a connection currently being disconnected/deleted is skipped instead of
-                # dispatching a pre-wipe secret_ciphertext.
+                # dispatching a pre-wipe secret_ciphertext. Also skip downgraded or lapsed plans.
                 cur.execute(
                     """SELECT r.id, c.provider, c.external_id, c.config, c.secret_ciphertext
                     FROM posture_runs r
                     JOIN posture_connections c ON c.id = r.connection_id AND c.org_id = r.org_id
+                    JOIN organizations o ON o.id = r.org_id
+                    LEFT JOIN subscriptions sub ON sub.org_id = r.org_id
                     WHERE (r.status = 'queued' OR (r.status = 'running' AND r.lease_expires_at < clock_timestamp()))
                       AND r.attempts < r.max_attempts
                       AND c.status <> 'disconnected'
                       AND NOT EXISTS (SELECT 1 FROM organization_suspensions os
                                       WHERE os.org_id = r.org_id AND os.status IN ('suspended', 'deleted'))
+                      AND (
+                        (sub.id IS NULL AND lower(o.plan) IN ('scale', 'enterprise'))
+                        OR (
+                          sub.id IS NOT NULL
+                          AND lower(sub.status) IN ('trialing', 'active')
+                          AND (sub.current_period_end IS NULL OR sub.current_period_end > clock_timestamp())
+                          AND lower(sub.plan) IN ('scale', 'enterprise')
+                        )
+                      )
                     ORDER BY (CASE WHEN r.kind = 'test' THEN 0 ELSE 1 END), r.requested_at ASC, r.id ASC
                     FOR SHARE OF c SKIP LOCKED
                     FOR UPDATE OF r SKIP LOCKED

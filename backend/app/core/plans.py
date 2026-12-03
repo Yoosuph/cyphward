@@ -24,6 +24,8 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "max_domains": 1,
         "monthly_reports": 30,
         "max_members": 1,
+        "cloud_security": False,
+        "max_cloud_connections": 0,
     },
     "growth": {
         "label": "Growth",
@@ -31,16 +33,40 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "max_domains": 10,
         "monthly_reports": 300,
         "max_members": 25,
+        "cloud_security": False,
+        "max_cloud_connections": 0,
+    },
+    "scale": {
+        "label": "Scale",
+        "monthly_scans": 1000,
+        "max_domains": 25,
+        "monthly_reports": 1000,
+        "max_members": 50,
+        "cloud_security": True,
+        "max_cloud_connections": 5,
+    },
+    "enterprise": {
+        "label": "Enterprise",
+        "monthly_scans": None,
+        "max_domains": None,
+        "monthly_reports": None,
+        "max_members": None,
+        "cloud_security": True,
+        "max_cloud_connections": 50,
     },
 }
 
+# Plans available for self-serve 30-day workspace trial creation.
+# Enterprise workspaces are provisioned directly by Cyphward after scoping.
+SELF_SERVE_PLANS = frozenset({"starter", "growth", "scale"})
+
 DEFAULT_PLAN = "growth"
-# Pre-catalog rows (growth/scale/sovereign/Enterprise Defense) resolve here
+# Pre-catalog rows (sovereign/Enterprise Defense) resolve here
 # so existing tenants keep working after the catalog cutover.
 LEGACY_PLAN_FALLBACK = "growth"
 
 # Retired tiers: selectable nowhere new, but recognized for old rows.
-RETIRED_PLANS = {"scale": "growth", "sovereign": "growth", "enterprise defense": "growth"}
+RETIRED_PLANS = {"sovereign": "growth", "enterprise defense": "growth"}
 
 # quota key -> (usage key, unit noun)
 QUOTA_DEFS = {
@@ -58,6 +84,17 @@ def parse_plan(raw: Any) -> str:
         raise HTTPException(
             status_code=422,
             detail=f"Unknown plan '{raw}'. Must be one of {sorted(PLANS)}.",
+        )
+    return slug
+
+
+def parse_self_serve_plan(raw: Any) -> str:
+    """Strict plan parsing for self-serve workspace creation (refuses Enterprise)."""
+    slug = parse_plan(raw)
+    if slug not in SELF_SERVE_PLANS:
+        raise HTTPException(
+            status_code=422,
+            detail="Enterprise workspaces are arranged directly with Cyphward. Choose Starter, Growth, or Scale for a 30-day trial, or contact us.",
         )
     return slug
 

@@ -58,7 +58,7 @@ export function SubscriptionsView() {
         <SearchBox value={q} onChange={v => set({ q: v, offset: 0 })} placeholder="Search organization" />
         <SelectFilter id="sub-status" label="Status" value={status} options={SUB_STATUSES} onChange={v => set({ status: v, offset: 0 })} />
         <SelectFilter id="sub-plan" label="Plan" value={plan}
-                      options={[['', 'All'], ['starter', 'Starter'], ['growth', 'Growth'], ['other', 'Other']]} onChange={v => set({ plan: v, offset: 0 })} />
+                      options={[['', 'All'], ['starter', 'Starter'], ['growth', 'Growth'], ['scale', 'Scale'], ['enterprise', 'Enterprise'], ['other', 'Other']]} onChange={v => set({ plan: v, offset: 0 })} />
         <SortSelect id="sub-sort" columns={SUB_COLUMNS} sort={sort} dir={dir} onChange={(s, d) => set({ sort: s, dir: d, offset: 0 })} />
       </FilterBar>
       <ListState loading={loading} error={error} onRetry={reload} hasData={!!data} count={data?.items.length || 0} label="subscriptions" columns={SUB_COLUMNS.map(c => c.label)} placeholder={placeholder}

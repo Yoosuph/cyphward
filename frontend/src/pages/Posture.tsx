@@ -388,8 +388,8 @@ function SetupDrawer({
     <Drawer
       open={open}
       onClose={handleClose}
-      eyebrow="READ-ONLY CLOUD & IDENTITY SETUP"
-      title="Connect an environment"
+      eyebrow="READ-ONLY CLOUD SECURITY SETUP"
+      title="Connect a cloud account"
       icon={<Cloud size={15} />}
       size="xl"
       clearOnClose
@@ -450,7 +450,7 @@ function SetupDrawer({
                 )}
               </div>
               <p className="text-xs text-soft mt-1.5 leading-relaxed">
-                Single-tenant Entra App Registration sealed asymmetrically for the isolated posture worker. 7 identity checks.
+                Single-tenant Entra App Registration sealed asymmetrically for the isolated Cloud Security worker. 7 identity checks.
               </p>
             </button>
           </div>
@@ -460,7 +460,7 @@ function SetupDrawer({
         {selected === 'aws' && (
           !awsReady ? (
             <div className="p-4 rounded-lg border border-line bg-inset/50 text-xs text-soft leading-relaxed">
-              AWS posture collection is not configured on this server yet (<span className="mono">POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN</span> is not set).
+              AWS Cloud Security checks are not configured on this server yet (<span className="mono">POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN</span> is not set).
               Ask your platform operator to configure the collector IAM principal.
             </div>
           ) : (
@@ -536,7 +536,7 @@ function SetupDrawer({
                 <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">3. Register role &amp; test read-only access</p>
 
                 <div>
-                  <label htmlFor={`${formId}-aws-name`} className={FIELD_LABEL}>Environment name</label>
+                  <label htmlFor={`${formId}-aws-name`} className={FIELD_LABEL}>Account label</label>
                   <input
                     id={`${formId}-aws-name`}
                     type="text"
@@ -650,7 +650,7 @@ function SetupDrawer({
                 <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">3. Connect &amp; test read-only Graph access</p>
 
                 <div>
-                  <label htmlFor={`${formId}-m365-name`} className={FIELD_LABEL}>Environment name</label>
+                  <label htmlFor={`${formId}-m365-name`} className={FIELD_LABEL}>Account label</label>
                   <input
                     id={`${formId}-m365-name`}
                     type="text"
@@ -889,7 +889,7 @@ function EditConnectionDrawer({
       {connection && (
         <form onSubmit={submit} className="space-y-5 pb-8" noValidate data-testid="edit-connection-form">
           <div>
-            <label htmlFor={`${formId}-name`} className={FIELD_LABEL}>Environment name</label>
+            <label htmlFor={`${formId}-name`} className={FIELD_LABEL}>Account label</label>
             <input
               id={`${formId}-name`}
               type="text"
@@ -906,7 +906,7 @@ function EditConnectionDrawer({
               <div className="p-3 rounded border border-line bg-inset/40 text-xs space-y-1">
                 <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">Immutable AWS Role</p>
                 <p className="mono text-ink break-all">{connection.config?.role_arn || '—'}</p>
-                <p className="text-soft">To switch roles or accounts, disconnect this environment and connect the new role.</p>
+                <p className="text-soft">To switch roles or accounts, disconnect this account and connect the new role.</p>
               </div>
               <fieldset className="space-y-2">
                 <legend className={FIELD_LABEL}>
@@ -1031,7 +1031,7 @@ function CheckDetailDrawer({
       open={Boolean(check)}
       onClose={onClose}
       eyebrow={check ? `${PROVIDER_LABEL[check.provider]} · ${check.check_key}` : 'CHECK DETAIL'}
-      title={check?.title || 'Posture check'}
+      title={check?.title || 'Cloud Security check'}
       icon={<Shield size={15} />}
       size="lg"
     >
@@ -1158,7 +1158,7 @@ export default function Posture() {
         setDisabledFlag(false);
       } else {
         setError(humanError(e, 'Something went wrong on our side. Try again in a moment.'));
-        if (manual) toast('Internal posture was not refreshed.');
+        if (manual) toast('Cloud Security checks were not refreshed.');
       }
     } finally {
       if (seq === loadSeq.current) setLoading(false);
@@ -1228,7 +1228,7 @@ export default function Posture() {
           }
           return changed ? next : prev;
         });
-        toast('The posture run is still queued or running in the background. Use Refresh to check again.');
+        toast('The check is still queued or running in the background. Use Refresh to check again.');
       }
 
       if (toPoll.length === 0) return;
@@ -1245,9 +1245,9 @@ export default function Posture() {
             anyFinished = true;
             delete pollStartedRef.current[run.id];
             if (detail.run.status === 'completed') {
-              toast(detail.run.kind === 'test' ? 'Connectivity test succeeded' : 'Internal posture check completed');
+              toast(detail.run.kind === 'test' ? 'Connection test succeeded' : 'Cloud Security check completed');
             } else if (detail.run.status === 'failed') {
-              toast(detail.run.error_summary || 'The posture run did not complete.');
+              toast(detail.run.error_summary || 'The security check did not complete.');
             }
           } else {
             anyStillActive = true;
@@ -1295,7 +1295,7 @@ export default function Posture() {
         ? await testPostureConnection(conn.id)
         : await collectPostureConnection(conn.id);
       setActiveRuns(prev => ({ ...prev, [conn.id]: res.run }));
-      toast(kind === 'test' ? `Connectivity test queued for ${conn.display_name}` : `Posture check queued for ${conn.display_name}`);
+      toast(kind === 'test' ? `Connection test queued for ${conn.display_name}` : `Cloud Security check queued for ${conn.display_name}`);
     } catch (e) {
       toast(humanError(e, `Could not queue a ${kind} run right now.`));
     } finally {
@@ -1306,9 +1306,9 @@ export default function Posture() {
   const handleDisconnect = async (conn: PostureConnection) => {
     const ok = await confirm({
       title: `Disconnect ${conn.display_name}?`,
-      confirmLabel: 'Disconnect environment',
+      confirmLabel: 'Disconnect account',
       danger: true,
-      body: `Cyphward will stop collecting read-only posture data from this ${PROVIDER_LABEL[conn.provider]} environment.`,
+      body: `Cyphward will stop running read-only security checks on this ${PROVIDER_LABEL[conn.provider]} account.`,
       irreversible: 'Stored credentials are wiped immediately and any queued runs are cancelled. Past issued evidence packs are unchanged.',
     });
     if (!ok) return;
@@ -1323,7 +1323,7 @@ export default function Posture() {
       toast(`${conn.display_name} disconnected and credentials wiped`);
       void load();
     } catch (e) {
-      toast(humanError(e, 'Could not disconnect this environment.'));
+      toast(humanError(e, 'Could not disconnect this account.'));
     } finally {
       setBusyConnId(null);
     }
@@ -1357,13 +1357,13 @@ export default function Posture() {
     return (
       <div className="space-y-6 max-w-5xl mx-auto pb-12 content-fade-in" data-testid="posture-disabled">
         <PageHead
-          title="Internal posture"
-          note="Read-only AWS and Microsoft 365 configuration checks feeding your NDPA 2023 readiness register."
+          title="Cloud Security"
+          note="Read-only security checks for your AWS and Microsoft 365 accounts, feeding your NDPA 2023 readiness register."
         />
         <EmptyPanel
           icon={<Cloud size={22} />}
-          title="Internal read-only posture is not enabled on this deployment yet"
-          help="When enabled, you can connect AWS via cross-account AssumeRole (no static keys) and Microsoft 365 via a read-only Entra App Registration to gather internal cloud and identity readiness evidence."
+          title="Cloud Security is not enabled on this deployment yet"
+          help="When enabled, you can connect AWS via cross-account AssumeRole (no static keys) and Microsoft 365 via a read-only Entra App Registration to run read-only cloud security checks."
           action={
             <Link to="/comply" className="btn btn-solid btn-mini touch-target">
               RETURN TO COMPLIANCE
@@ -1378,10 +1378,10 @@ export default function Posture() {
     return (
       <div className="space-y-6 max-w-5xl mx-auto pb-12 content-fade-in">
         <PageHead
-          title="Internal posture"
-          note="Read-only AWS and Microsoft 365 configuration checks feeding your NDPA 2023 readiness register."
+          title="Cloud Security"
+          note="Read-only security checks for your AWS and Microsoft 365 accounts, feeding your NDPA 2023 readiness register."
         />
-        <GrowthGate what="Internal read-only posture (AWS and Microsoft 365)" />
+        <GrowthGate what="Cloud Security (read-only AWS and Microsoft 365 checks)" plan="Scale" />
       </div>
     );
   }
@@ -1389,7 +1389,7 @@ export default function Posture() {
   if (error && !overview) {
     return (
       <div className="max-w-7xl mx-auto pb-16 content-fade-in">
-        <ErrorPanel title="We could not load internal posture" message={error} onRetry={() => void load(true)} retrying={loading} />
+        <ErrorPanel title="We could not load Cloud Security" message={error} onRetry={() => void load(true)} retrying={loading} />
       </div>
     );
   }
@@ -1403,8 +1403,8 @@ export default function Posture() {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12 content-fade-in" data-testid="posture-page">
       <PageHead
-        title="Internal posture"
-        note="Read-only AWS and Microsoft 365 configuration checks feeding your NDPA 2023 readiness register."
+        title="Cloud Security"
+        note="Read-only security checks for your AWS and Microsoft 365 accounts, feeding your NDPA 2023 readiness register."
         actions={
           <>
             {!canMutate && (
@@ -1416,7 +1416,7 @@ export default function Posture() {
               type="button"
               onClick={() => void load(true)}
               disabled={loading}
-              aria-label="Refresh internal posture"
+              aria-label="Refresh Cloud Security"
               className="flex items-center justify-center gap-2 px-3 py-2 rounded text-xs mono border border-line bg-raised hover:border-line-strong hover:text-ink transition-colors min-h-[44px] btn-tactile"
             >
               <RefreshCw size={14} className={loading ? 'animate-spin motion-reduce:animate-none' : ''} aria-hidden="true" />
@@ -1427,12 +1427,12 @@ export default function Posture() {
                 type="button"
                 onClick={() => setSetupOpen(true)}
                 disabled={!canMutate || atLimit}
-                title={atLimit ? `Maximum of ${maxConnections} active environments reached` : undefined}
+                title={atLimit ? `Maximum of ${maxConnections} active accounts reached` : undefined}
                 className="btn btn-solid inline-flex items-center justify-center gap-2 min-h-[44px]"
                 data-testid="connect-environment-btn"
               >
                 <Plus size={14} aria-hidden="true" />
-                <span>CONNECT ENVIRONMENT</span>
+                <span>CONNECT ACCOUNT</span>
               </button>
             )}
           </>
@@ -1446,18 +1446,18 @@ export default function Posture() {
       <div role="note" className="flex items-start gap-2.5 p-3.5 rounded border border-accent/30 bg-accent/5 text-xs text-ink leading-relaxed" data-testid="posture-scope-banner">
         <Info size={14} className="text-accent flex-none mt-0.5" aria-hidden="true" />
         <span>
-          <strong>Read-only control-plane evidence only.</strong> Cyphward inspects cloud and identity configuration metadata
+          <strong>Read-only security settings only.</strong> Cyphward checks cloud and identity configuration settings
           using scoped read-only access (AWS <span className="mono">sts:AssumeRole</span> with server-generated{' '}
-          <span className="mono">ExternalId</span>, or single-tenant Entra read-only Graph permissions). It does not inspect
-          S3 object contents, database rows, emails, files, or internal LAN hosts. Results provide technical readiness evidence,
+          <span className="mono">ExternalId</span>, or single-tenant Entra read-only Graph permissions). It never reads
+          S3 files, database rows, emails, documents, or internal networks. Results provide technical readiness evidence,
           not legal advice.
         </span>
       </div>
 
       {/* Summary KPI cards */}
-      <section aria-label="Posture check summary" className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <section aria-label="Cloud Security check summary" className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className={`${CARD} p-4`}>
-          <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">Environments</p>
+          <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">Accounts</p>
           <p className="text-2xl font-semibold text-ink mt-1 mono">{summary.active_connections}</p>
           <p className="text-[11px] text-soft mt-0.5">of {maxConnections} max active</p>
         </div>
@@ -1484,11 +1484,11 @@ export default function Posture() {
         ))}
       </section>
 
-      {/* Connected Environments */}
-      <section aria-label="Connected environments" className="space-y-3">
+      {/* Connected Accounts */}
+      <section aria-label="Connected cloud accounts" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">Connected environments</p>
+            <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">Connected accounts</p>
             <h2 className="text-base font-semibold text-ink mt-0.5">AWS accounts &amp; Microsoft 365 tenants</h2>
           </div>
           <Link to="/comply" className="text-xs mono text-accent hover:underline inline-flex items-center gap-1 min-h-[36px]">
@@ -1499,8 +1499,8 @@ export default function Posture() {
         {connections.length === 0 ? (
           <EmptyPanel
             icon={<Cloud size={22} />}
-            title="No internal environments connected yet"
-            help="Connect a read-only AWS IAM role or a single-tenant Microsoft 365 App Registration to collect cloud and identity control evidence for your NDPA 2023 readiness register."
+            title="No cloud accounts connected yet"
+            help="Connect a read-only AWS IAM role or a single-tenant Microsoft 365 App Registration to run automated cloud security checks for your NDPA 2023 readiness register."
             action={
               canMutate ? (
                 <button
@@ -1508,7 +1508,7 @@ export default function Posture() {
                   onClick={() => setSetupOpen(true)}
                   className="btn btn-solid btn-mini touch-target"
                 >
-                  <Plus size={12} aria-hidden="true" /> CONNECT ENVIRONMENT
+                  <Plus size={12} aria-hidden="true" /> CONNECT ACCOUNT
                 </button>
               ) : undefined
             }
@@ -1584,7 +1584,7 @@ export default function Posture() {
                     <div role="status" aria-live="polite" className="p-2.5 rounded border border-accent/30 bg-accent/5 text-xs mono text-ink flex items-center gap-2">
                       <RefreshCw size={12} className="animate-spin motion-reduce:animate-none text-accent shrink-0" aria-hidden="true" />
                       <span>
-                        {liveRun.kind === 'test' ? 'Connectivity test' : 'Posture collection'} {liveRun.status}…
+                        {liveRun.kind === 'test' ? 'Connection test' : 'Security check'} {liveRun.status}…
                       </span>
                     </div>
                   )}
@@ -1645,18 +1645,18 @@ export default function Posture() {
       </section>
 
       {/* Observed Checks Table */}
-      <section aria-label="Observed posture checks" className="space-y-3">
+      <section aria-label="Observed Cloud Security checks" className="space-y-3">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
           <div>
-            <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">Latest observed checks</p>
-            <h2 className="text-base font-semibold text-ink mt-0.5">Control-plane configuration findings</h2>
+            <p className="mono text-[10px] tracking-[.16em] text-soft uppercase">Latest security checks</p>
+            <h2 className="text-base font-semibold text-ink mt-0.5">AWS &amp; Microsoft 365 configuration findings</h2>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="relative flex-1 sm:flex-none sm:w-56">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-soft pointer-events-none" aria-hidden="true" />
               <input
                 type="search"
-                aria-label="Search posture checks"
+                aria-label="Search Cloud Security checks"
                 placeholder="Search checks…"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
@@ -1719,10 +1719,10 @@ export default function Posture() {
         {filteredChecks.length === 0 ? (
           <EmptyPanel
             icon={<Shield size={22} />}
-            title={summary.total === 0 ? 'No posture checks collected yet' : 'No checks match your current filters'}
+            title={summary.total === 0 ? 'No Cloud Security checks collected yet' : 'No checks match your current filters'}
             help={
               summary.total === 0
-                ? 'Run a check on a connected AWS or Microsoft 365 environment to populate read-only control evidence.'
+                ? 'Run a check on a connected AWS or Microsoft 365 account to populate read-only security evidence.'
                 : 'Clear or adjust your filters to see all collected checks.'
             }
           />

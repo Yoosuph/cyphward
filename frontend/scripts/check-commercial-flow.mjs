@@ -60,14 +60,19 @@ try {
     await page.goto(`${origin}/pricing`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.pricing-card', { timeout: 15000 });
     const pricing = await text();
-    assert.match(pricing, /₦15,000/); assert.match(pricing, /₦25,000/);
+    assert.match(pricing, /₦15,000/); assert.match(pricing, /₦25,000/); assert.match(pricing, /₦120,000/);
     assert.match(pricing, /30 scans per calendar month/); assert.match(pricing, /300 scans per calendar month/);
+    assert.match(pricing, /1,000 scans per calendar month/);
+    assert.match(pricing, /Cloud Security/);
+    assert.match(pricing, /Enterprise/);
     assert.match(pricing, /Compliance questionnaires/);
     assert.match(pricing, /no automatic charge or automatic paid renewal/i);
     assert.match(pricing, /open invoice is not payment confirmation/i);
     assert.match(pricing, /Scheduled and manually launched assessments share/);
     const ctas = await page.$$eval('.pricing-card a', links => links.map(a => a.getAttribute('href')));
-    assert.deepEqual(ctas, ['/signup?plan=starter', '/signup?plan=growth']);
+    assert.deepEqual(ctas, ['/signup?plan=starter', '/signup?plan=growth', '/signup?plan=scale']);
+    const hasEnterpriseContact = await page.$$eval('a[href="/contact"]', links => links.some(a => /CONTACT SALES/i.test(a.textContent || '')));
+    assert.ok(hasEnterpriseContact, 'Enterprise CONTACT SALES link missing on /pricing');
     await noOverflow(`pricing ${width}`);
     if (process.env.COMMERCIAL_SCREENSHOTS) await page.screenshot({ path: `/tmp/cyphward-commercial-pricing-${width}.png` });
   }

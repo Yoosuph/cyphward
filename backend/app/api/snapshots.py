@@ -83,7 +83,8 @@ def get_snapshot(snapshot_id: str, org: Dict[str, Any] = Depends(get_current_org
     if not row:
         raise HTTPException(status_code=404, detail="Snapshot not found.")
     starter = status.is_starter(org)
+    has_cloud = status.has_cloud_security(org)
     months = store.retention_months(org)
     return {"snapshot": {**store.summary(row, months), "intact": store.verify(row),
-                         "content": store.for_plan(row["content"], starter)},
+                         "content": store.for_plan(row["content"], starter, cloud_security=has_cloud)},
             "retention_months": months, "retention": retention_note(months)}

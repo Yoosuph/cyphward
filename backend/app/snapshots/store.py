@@ -138,16 +138,25 @@ def verify(row: Dict[str, Any]) -> bool:
     return builder.sha256_of(builder.canonical(row["content"])) == row["content_sha256"]
 
 
-def for_plan(content: Dict[str, Any], starter: bool) -> Dict[str, Any]:
-    """Starter sees the readiness counts and the security group only (decision D1); the rest is withheld on read."""
-    if not starter:
+def for_plan(content: Dict[str, Any], starter: bool, *, cloud_security: bool = False) -> Dict[str, Any]:
+    """Gate snapshot content on read: Starter sees security-only compliance; Cloud Security requires Scale/Enterprise.
+
+    Defaults `cloud_security=False` (fail closed) so callers must opt in explicitly only for Scale/Enterprise.
+    """
+    allow_cloud = bool(cloud_security) and not starter
+    if not starter and allow_cloud:
         return content
-    compliance = content.get("compliance") or {}
+    base = content if allow_cloud else {k: v for k, v in content.items() if k != "internal_posture"}
+    compliance = base.get("compliance") or {}
+    reqs = compliance.get("requirements", [])
+    if not allow_cloud:
+        reqs = [{k: v for k, v in r.items() if k != "cloud_checks"} for r in reqs]
+    if not starter:
+        return {**base, "compliance": {**compliance, "requirements": reqs}}
     open_groups = {"security"}
-    shown = [r for r in compliance.get("requirements", []) if r["group"] in open_groups]
+    shown = [r for r in reqs if r["group"] in open_groups]
     locked = {**compliance, "requirements": shown, "attestations": [], "locked": True,
-              "locked_requirement_count": len(compliance.get("requirements", [])) - len(shown)}
-    base = {k: v for k, v in content.items() if k != "internal_posture"}
+              "locked_requirement_count": len(reqs) - len(shown)}
     return {**base, "compliance": locked}
 
 

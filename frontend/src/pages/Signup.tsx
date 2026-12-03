@@ -27,11 +27,11 @@ export default function Signup() {
     const t = searchParams.get('invite');
     return t ? `?invite=${encodeURIComponent(t)}` : '';
   })();
-  // Pricing-page plan choice (?plan=starter|growth) survives signup so the
+  // Pricing-page plan choice (?plan=starter|growth|scale) survives signup so the
   // workspace form opens with the chosen plan preselected.
   const planParam = (() => {
     const p = (searchParams.get('plan') || '').toLowerCase();
-    return p === 'starter' || p === 'growth' ? p : '';
+    return p === 'starter' || p === 'growth' || p === 'scale' ? p : '';
   })();
   // From an emailed reviewer invitation: the new account skips organisation set-up and lands in /reviews once its
   // email is confirmed (routing only; access is still decided by the server on every request).

@@ -402,18 +402,25 @@ try {
     return void req.respond({ status: 200, contentType: 'application/json', body: '{}' });
   });
 
-  // 1. Disabled feature flag (404) renders clean preview state.
+  // 1. Disabled feature flag (404) renders clean preview state on /cloud-security,
+  //    and legacy /posture redirects cleanly to /cloud-security.
   mode = 'disabled';
   await page.setViewport({ width: 1440, height: 900 });
   await page.goto(`${baseUrl}/posture?case=disabled`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForSelector('[data-testid="posture-disabled"]', { timeout: 30000 });
-  console.log('  ok  404 feature-flag disabled state renders cleanly');
+  assert.ok(page.url().includes('/cloud-security'), `Expected /posture to redirect to /cloud-security, got ${page.url()}`);
+  const disabledText = await page.evaluate(() => document.body.innerText);
+  assert.ok(disabledText.includes('Cloud Security'), 'Expected Cloud Security heading');
+  assert.ok(!/internal posture/i.test(disabledText), 'Legacy Internal Posture label should not appear');
+  console.log('  ok  /posture redirects to /cloud-security and 404 disabled state renders cleanly');
 
-  // 2. Starter plan (403) renders GrowthGate.
+  // 2. Starter / Growth plan (403) renders Scale plan gate.
   mode = 'starter';
-  await page.goto(`${baseUrl}/posture?case=starter`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.goto(`${baseUrl}/cloud-security?case=starter`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForSelector('[data-testid="growth-gate"]', { timeout: 20000 });
-  console.log('  ok  403 Starter plan renders GrowthGate');
+  const gateText = await page.$eval('[data-testid="growth-gate"]', el => el.textContent || '');
+  assert.ok(gateText.includes('Scale plan') && gateText.includes('Scale and Enterprise'), `Unexpected gate text: ${gateText}`);
+  console.log('  ok  403 Starter/Growth plan renders Scale plan gate');
 
   // 3. Ready state across 1440 / 390 / 320 and dark + light themes.
   mode = 'ready';
@@ -421,7 +428,7 @@ try {
     for (const width of [1440, 390, 320]) {
       await page.setViewport({ width, height: 900 });
       await page.evaluate(t => { localStorage.setItem('cyphward-theme', t); document.documentElement.setAttribute('data-theme', t); }, theme);
-      await page.goto(`${baseUrl}/posture?case=${theme}-${width}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await page.goto(`${baseUrl}/cloud-security?case=${theme}-${width}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
       await page.waitForSelector('[data-testid="posture-page"]', { timeout: 20000 });
       await page.waitForSelector('[data-testid="connection-card-aws"]', { timeout: 10000 });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -443,7 +450,7 @@ try {
     await page.click(sel);
   };
   await page.setViewport({ width: 1440, height: 900 });
-  await page.goto(`${baseUrl}/posture?case=setup`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.goto(`${baseUrl}/cloud-security?case=setup`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForSelector('[data-testid="connect-environment-btn"]', { timeout: 20000 });
   await page.click('[data-testid="connect-environment-btn"]');
   await waitDrawerInView();
@@ -500,7 +507,7 @@ try {
 
   failPrepare = true;
   prepareCalls = 0;
-  await page.goto(`${baseUrl}/posture?case=prep-fail`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.goto(`${baseUrl}/cloud-security?case=prep-fail`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForSelector('[data-testid="connect-environment-btn"]', { timeout: 20000 });
   await page.click('[data-testid="connect-environment-btn"]');
   await waitDrawerInView();
@@ -523,7 +530,7 @@ try {
 
   // 6. Suspended workspace: mutations disabled, protective Disconnect stays enabled.
   mode = 'suspended';
-  await page.goto(`${baseUrl}/posture?case=suspended`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.goto(`${baseUrl}/cloud-security?case=suspended`, { waitUntil: 'domcontentloaded', timeout: 60000 });
   await page.waitForSelector('[data-testid="posture-page"]', { timeout: 20000 });
   await page.waitForSelector(`[data-testid="disconnect-btn-${CONNECTIONS[0].id}"]`, { timeout: 10000 });
   const connectDisabled = await page.$eval('[data-testid="connect-environment-btn"]', b => b.disabled);
@@ -554,8 +561,22 @@ try {
   await page.waitForSelector('[data-testid="reviewer-internal-posture"]', { timeout: 20000 });
   await page.waitForSelector('[data-testid="reviewer-cloud-checks"]', { timeout: 10000 });
   const revText = await page.$eval('[data-testid="reviewer-internal-posture"]', el => el.textContent || '');
-  assert.ok(revText.includes('AWS · Microsoft 365') && revText.includes('1 passing · 1 failing'));
-  console.log('  ok  /reviews renders allow-listed internal posture summary and cloud checks');
+  assert.ok(revText.includes('Cloud Security') && revText.includes('AWS · Microsoft 365') && revText.includes('1 passing · 1 failing'));
+  console.log('  ok  /reviews renders allow-listed Cloud Security summary and cloud checks');
+
+  // 9. Public /pricing page renders Starter, Growth, Scale (₦120,000), and Enterprise (Custom) cleanly at 1440 & 390.
+  for (const width of [1440, 390]) {
+    await page.setViewport({ width, height: 900 });
+    await page.goto(`${baseUrl}/pricing`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.waitForFunction(() => document.body.innerText.includes('₦120,000'), { timeout: 15000 });
+    const pricingText = await page.evaluate(() => document.body.innerText);
+    assert.ok(pricingText.includes('₦15,000') && pricingText.includes('₦25,000') && pricingText.includes('₦120,000'), 'All 3 NGN tiers shown');
+    assert.ok(pricingText.includes('Enterprise') && pricingText.includes('Custom'), 'Enterprise Custom tier shown');
+    assert.ok(pricingText.includes('Cloud Security') && !/internal posture/i.test(pricingText), 'Plain Cloud Security copy on /pricing');
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 1, `/pricing@${width}px horizontal overflow: ${overflow}px`);
+  }
+  console.log('  ok  /pricing renders Starter/Growth/Scale/Enterprise with zero overflow');
 
   assert.deepEqual(errors, [], `Unexpected browser errors: ${errors.join('; ')}`);
   console.log('posture-ui: all checks passed');

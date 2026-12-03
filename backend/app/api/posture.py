@@ -1,10 +1,10 @@
-"""Customer workspace API for Internal Read-Only Posture (Phase 1).
+"""Customer workspace API for Cloud Security (read-only AWS & Microsoft 365 checks).
 
 Gated behind:
 - Feature flag: INTERNAL_POSTURE_ENABLED (404 when off).
-- Plan gate: Growth plan (403 on Starter, matching Compliance full access) — except
-  DELETE /connections/{id}, which stays open for any admin (even on Starter or while
-  suspended) so customers can always disconnect and wipe stored credentials.
+- Plan gate: Scale and Enterprise plans (403 on Starter and Growth) — except
+  DELETE /connections/{id}, which stays open for any admin (even on downgraded plans or
+  while suspended) so customers can always disconnect and wipe stored credentials.
 - Suspension gate: all other mutations use `require_active_admin` (403 while suspended).
 - Strict secret isolation: client secrets use `SecretStr`, are sealed asymmetrically
   with POSTURE_SEAL_PUBLIC_KEY, and are never returned on any response.
@@ -22,9 +22,9 @@ from backend.app.core.rate_limit import check_rate_limit
 from backend.app.core.suspension import require_active_admin
 from backend.app.posture import contracts, store
 
-router = APIRouter(prefix="/api/v1/posture", tags=["Internal Posture"])
+router = APIRouter(prefix="/api/v1/posture", tags=["Cloud Security"])
 
-GROWTH_DETAIL = "Internal posture monitoring is part of the Growth plan."
+SCALE_DETAIL = "Cloud Security (AWS and Microsoft 365) is part of the Scale and Enterprise plans."
 _PREPARE_LIMIT_PER_HOUR = 30
 _WRITE_LIMIT_PER_HOUR = 60
 
@@ -34,10 +34,17 @@ def _require_enabled(org: Dict[str, Any]) -> None:
         raise HTTPException(404, "Not found.")
 
 
-def _require_enabled_and_plan(org: Dict[str, Any]) -> None:
+def _require_enabled_and_plan(org: Dict[str, Any]) -> int:
+    """Ensure feature flag is ON and org holds Scale/Enterprise Cloud Security entitlement.
+
+    Resolves entitlements once per request and returns the effective connection limit (>0)
+    so callers never perform a second TOCTOU subscription lookup.
+    """
     _require_enabled(org)
-    if compliance_status.is_starter(org):
-        raise HTTPException(403, GROWTH_DETAIL)
+    limit = compliance_status.cloud_connection_limit(org)
+    if limit <= 0:
+        raise HTTPException(403, SCALE_DETAIL)
+    return limit
 
 
 class _Strict(BaseModel):
@@ -78,7 +85,7 @@ class UpdateConnectionBody(_Strict):
 @router.get("/providers")
 def list_providers(org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, Any]:
     """Return supported read-only posture providers and minimal permission profiles."""
-    _require_enabled_and_plan(org)
+    max_conns = _require_enabled_and_plan(org)
     aws_configured = False
     if config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN:
         try:
@@ -110,7 +117,7 @@ def list_providers(org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, 
                 "checks": [k for k, v in contracts.CHECK_CATALOG.items() if v["provider"] == "microsoft_365"],
             },
         ],
-        "max_connections_per_org": config.POSTURE_MAX_CONNECTIONS_PER_ORG,
+        "max_connections_per_org": max_conns,
     }
 
 
@@ -127,9 +134,9 @@ def list_connections(
     include_disconnected: bool = Query(default=False),
     org: Dict[str, Any] = Depends(get_current_org),
 ) -> Dict[str, Any]:
-    _require_enabled_and_plan(org)
+    max_conns = _require_enabled_and_plan(org)
     items = store.list_connections(str(org["id"]), include_disconnected=include_disconnected)
-    return {"connections": items, "max_connections_per_org": config.POSTURE_MAX_CONNECTIONS_PER_ORG}
+    return {"connections": items, "max_connections_per_org": max_conns}
 
 
 @router.post("/connections", status_code=201)
@@ -138,7 +145,7 @@ def create_connection(
     org: Dict[str, Any] = Depends(require_active_admin),
 ) -> Dict[str, Any]:
     """Create a read-only AWS or Microsoft 365 connection and enqueue an initial connectivity test."""
-    _require_enabled_and_plan(org)
+    max_conns = _require_enabled_and_plan(org)
     check_rate_limit(f"posture-write:{org['id']}", _WRITE_LIMIT_PER_HOUR, 3600)
     org_id = str(org["id"])
     user_id = str(org["current_user_id"]) if org.get("current_user_id") else None
@@ -150,6 +157,7 @@ def create_connection(
             role_arn=body.role_arn,
             regions=body.regions,
             prepare_token=body.prepare_token,
+            max_connections=max_conns,
         )
     return store.create_m365_connection(
         org_id,
@@ -159,6 +167,7 @@ def create_connection(
         client_id=body.client_id,
         client_secret=body.client_secret.get_secret_value(),
         secret_expires_at=body.secret_expires_at,
+        max_connections=max_conns,
     )
 
 

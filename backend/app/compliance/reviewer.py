@@ -36,6 +36,7 @@ from backend.app.compliance.register import requirement as register_requirement
 from backend.app.core import database
 from backend.app.core.auth import get_current_user
 from backend.app.core.database import execute_one, execute_query
+from backend.app.core.plans import PLANS
 
 logger = logging.getLogger("cyphward.reviewer")
 
@@ -402,7 +403,7 @@ def _nested(value: Optional[Dict[str, Any]], keys: tuple) -> Optional[Dict[str, 
     return {k: value.get(k) for k in keys if k in value} if value else value
 
 
-def _project(view: Dict[str, Any], values: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def _project(view: Dict[str, Any], values: Dict[str, Dict[str, Any]], *, allow_cloud: bool = False) -> Dict[str, Any]:
     out = {k: view.get(k) for k in REQUIREMENT_KEYS if k in view}
     if "practitioner_review" in out:
         out["practitioner_review"] = _nested(out["practitioner_review"], REVIEW_KEYS)
@@ -416,9 +417,10 @@ def _project(view: Dict[str, Any], values: Dict[str, Dict[str, Any]]) -> Dict[st
     out["open_finding_count"] = len(view.get("findings") or []) + len(view.get("unlinked_finding_ids") or [])
     out["findings"] = []
     out["informational_findings"] = []
-    cloud_checks = posture_observation.reviewer_project_checks(view.get("cloud_checks") or [])
-    if cloud_checks:
-        out["cloud_checks"] = cloud_checks
+    if allow_cloud:
+        cloud_checks = posture_observation.reviewer_project_checks(view.get("cloud_checks") or [])
+        if cloud_checks:
+            out["cloud_checks"] = cloud_checks
     return out
 
 
@@ -426,10 +428,11 @@ def overview(ctx: Dict[str, Any]) -> Dict[str, Any]:
     org = ctx["org"]
     data, eval_ctx = status._overview_with_ctx(org)
     values = _answer_values(str(org["id"]))
+    plan_has_cloud = bool(PLANS.get(data.get("plan") or "", {}).get("cloud_security", False))
     groups = [{"key": g["key"], "title": g["title"], "locked": g["locked"], "counts": g["counts"],
                "requirement_count": g["requirement_count"],
-               "requirements": [_project(v, values) for v in g["requirements"]]} for g in data["groups"]]
-    posture_summary = posture_observation.reviewer_summary(eval_ctx.get("posture"))
+               "requirements": [_project(v, values, allow_cloud=plan_has_cloud) for v in g["requirements"]]} for g in data["groups"]]
+    posture_summary = posture_observation.reviewer_summary(eval_ctx.get("posture")) if plan_has_cloud else None
     out = {"disclaimer": data["disclaimer"], "note": data["note"], "register": data["register"],
            "readiness": data["readiness"], "groups": groups, "domain_count": len(data["domains"]),
            "organisation": {"id": str(org["id"]), "name": org["name"]},
@@ -467,7 +470,12 @@ def requirement_detail(ctx: Dict[str, Any], key: str) -> Optional[Dict[str, Any]
     detail = status.requirement_detail(ctx["org"], key[:120])
     if detail is None or detail.get("locked"):
         return None
-    return {**_project(detail, _answer_values(str(ctx["org"]["id"]))), "locked": False, "disclaimer": detail["disclaimer"]}
+    allow_cloud = status.has_cloud_security(ctx["org"])
+    return {
+        **_project(detail, _answer_values(str(ctx["org"]["id"])), allow_cloud=allow_cloud),
+        "locked": False,
+        "disclaimer": detail["disclaimer"],
+    }
 
 
 def _display_name(ctx: Dict[str, Any]) -> str:

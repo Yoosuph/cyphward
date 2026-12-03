@@ -682,7 +682,7 @@ export default function Settings() {
                 <p className="text-xs text-soft leading-relaxed">
                   New workspaces have a 30-day trial. No automatic charge or paid renewal is made.
                   Payment must be confirmed before another paid period is activated. An open invoice
-                  does not confirm payment. New scans and report generation pause after expiry;
+                  does not confirm payment. New scans, cloud checks and report generation pause after expiry;
                   contact us for payment or an explicit trial extension.
                 </p>
                 {invoices.length > 0 && (
