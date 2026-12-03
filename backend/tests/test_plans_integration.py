@@ -25,7 +25,7 @@ def test_plan_values_satisfy_allowlist():
                          row_factory=psycopg.rows.dict_row) as conn:
         bad = conn.execute(
             "SELECT count(*) AS n FROM organizations "
-            "WHERE plan NOT IN ('starter', 'growth')"
+            "WHERE plan NOT IN ('starter', 'growth', 'scale', 'enterprise')"
         ).fetchone()["n"]
         assert bad == 0
         assert conn.execute(

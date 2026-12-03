@@ -18,6 +18,7 @@ from backend.app.core.suspension import is_suspended, refuse_suspended_owner, re
 from backend.app.core.plans import (
     DEFAULT_PLAN,
     parse_plan,
+    parse_self_serve_plan,
     usage_for_org,
 )
 from backend.app.services.notifications import slugify
@@ -93,8 +94,8 @@ def create_organization(
         slug = f"{base_slug}-{suffix}"
 
     # The onboarding plan selector is a real plan now — validated against
-    # the server allowlist, never stored as sector (review P1 line 33).
-    plan = parse_plan(req.plan) if req.plan is not None else DEFAULT_PLAN
+    # the self-serve allowlist (starter/growth/scale; Enterprise is arranged directly).
+    plan = parse_self_serve_plan(req.plan) if req.plan is not None else DEFAULT_PLAN
 
     org = execute_one(
         """

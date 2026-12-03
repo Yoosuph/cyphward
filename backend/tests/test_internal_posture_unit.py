@@ -273,15 +273,26 @@ def test_starter_plan_is_refused_and_member_cannot_prepare(client, store, auth_h
     monkeypatch.setattr(config, "INTERNAL_POSTURE_ENABLED", True)
     monkeypatch.setattr(config, "POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN", "arn:aws:iam::313092058955:role/collector")
 
-    # Member (BOB) can read providers on growth plan, cannot write (prepare).
-    store.organizations[ORG_A]["plan"] = "growth"
-    assert client.get("/api/v1/posture/providers", headers=auth_headers(BOB, org=ORG_A)).status_code == 200
+    # Member (BOB) can read providers on Scale plan, cannot write (prepare).
+    store.organizations[ORG_A]["plan"] = "scale"
+    r_scale = client.get("/api/v1/posture/providers", headers=auth_headers(BOB, org=ORG_A))
+    assert r_scale.status_code == 200
+    assert r_scale.json()["max_connections_per_org"] == 5
     assert client.post("/api/v1/posture/connections/aws/prepare", headers=auth_headers(BOB, org=ORG_A)).status_code == 403
 
-    # Starter plan is refused on both reads and writes with 403.
-    store.organizations[ORG_A]["plan"] = "starter"
-    assert client.get("/api/v1/posture/providers", headers=auth_headers(ALICE, org=ORG_A)).status_code == 403
-    assert client.post("/api/v1/posture/connections/aws/prepare", headers=auth_headers(ALICE, org=ORG_A)).status_code == 403
+    # Enterprise plan unlocks Cloud Security with higher account cap (50).
+    store.organizations[ORG_A]["plan"] = "enterprise"
+    r_ent = client.get("/api/v1/posture/providers", headers=auth_headers(BOB, org=ORG_A))
+    assert r_ent.status_code == 200
+    assert r_ent.json()["max_connections_per_org"] == 50
+
+    # Both Starter and Growth plans are refused on reads and writes with 403.
+    for blocked in ("starter", "growth"):
+        store.organizations[ORG_A]["plan"] = blocked
+        r_read = client.get("/api/v1/posture/providers", headers=auth_headers(ALICE, org=ORG_A))
+        assert r_read.status_code == 403
+        assert "Scale" in r_read.json()["detail"]
+        assert client.post("/api/v1/posture/connections/aws/prepare", headers=auth_headers(ALICE, org=ORG_A)).status_code == 403
 
 
 def test_worker_auth_guards(client, monkeypatch):
@@ -312,7 +323,7 @@ def test_worker_auth_guards(client, monkeypatch):
 
 def test_validation_errors_never_echo_client_secret(client, store, auth_headers, monkeypatch):
     monkeypatch.setattr(config, "INTERNAL_POSTURE_ENABLED", True)
-    store.organizations[ORG_A]["plan"] = "growth"
+    store.organizations[ORG_A]["plan"] = "scale"
     hdrs = auth_headers(ALICE, org=ORG_A)
 
     # Case 1: too-short client_secret -> 422 must redact secret value.

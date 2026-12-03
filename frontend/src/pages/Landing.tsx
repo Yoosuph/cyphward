@@ -477,7 +477,7 @@ export default function Landing() {
             Prepare for your next customer review.
           </h2>
           <p className="text-sm mono text-soft max-w-lg mx-auto mb-8">
-            Create a workspace, verify a domain you own, and work through your first assessment. Choose Starter or Growth; included quotas apply during the trial. We confirm payment manually before paid continuation.
+            Create a workspace, verify a domain you own, and work through your first assessment. Choose Starter, Growth, or Scale (with read-only AWS &amp; Microsoft 365 Cloud Security); included quotas apply during the trial. We confirm payment manually before paid continuation.
           </p>
           <div className="flex justify-center gap-4 flex-wrap">
             <Link to="/signup" className="btn btn-solid py-3 px-8 text-sm">

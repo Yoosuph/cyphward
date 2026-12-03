@@ -225,16 +225,17 @@ def verify_aws_prepare_token(prepare_token: str, org_id: str) -> str:
 
 
 # ── Connection lifecycle ──────────────────────────────────────────────────
-def _enforce_connection_limit(cur, org_id: str) -> None:
+def _enforce_connection_limit(cur, org_id: str, max_connections: Optional[int] = None) -> None:
+    limit = config.POSTURE_MAX_CONNECTIONS_PER_ORG if max_connections is None else max(1, int(max_connections))
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"posture_conn:{org_id}",))
     cur.execute(
         "SELECT count(*) AS n FROM posture_connections WHERE org_id = %s AND status <> 'disconnected'",
         (org_id,),
     )
-    if (cur.fetchone() or {}).get("n", 0) >= config.POSTURE_MAX_CONNECTIONS_PER_ORG:
+    if (cur.fetchone() or {}).get("n", 0) >= limit:
         raise HTTPException(
             409,
-            f"This organization already has the maximum of {config.POSTURE_MAX_CONNECTIONS_PER_ORG} active internal posture connections.",
+            f"This organization already has the maximum of {limit} active Cloud Security connections.",
         )
 
 
@@ -246,6 +247,7 @@ def create_aws_connection(
     role_arn: str,
     regions: List[str],
     prepare_token: str,
+    max_connections: Optional[int] = None,
 ) -> Dict[str, Any]:
     name = _clean_text(display_name, field="display_name", min_len=2, max_len=100)
     blocked_accounts = _blocked_aws_account_ids()
@@ -263,7 +265,7 @@ def create_aws_connection(
         with conn.transaction():
             with conn.cursor() as cur:
                 _timeouts(cur)
-                _enforce_connection_limit(cur, org_id)
+                _enforce_connection_limit(cur, org_id, max_connections)
                 try:
                     cur.execute(
                         f"""INSERT INTO posture_connections
@@ -303,6 +305,7 @@ def create_m365_connection(
     client_id: str,
     client_secret: str,
     secret_expires_at: Optional[datetime] = None,
+    max_connections: Optional[int] = None,
 ) -> Dict[str, Any]:
     name = _clean_text(display_name, field="display_name", min_len=2, max_len=100)
     clean_tenant = _parse_uuid(tenant_id, label="tenant_id")
@@ -326,7 +329,7 @@ def create_m365_connection(
         with conn.transaction():
             with conn.cursor() as cur:
                 _timeouts(cur)
-                _enforce_connection_limit(cur, org_id)
+                _enforce_connection_limit(cur, org_id, max_connections)
                 cur.execute(
                     f"""INSERT INTO posture_connections
                     (id, org_id, provider, display_name, external_account_id, config,

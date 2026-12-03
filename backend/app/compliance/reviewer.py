@@ -36,6 +36,7 @@ from backend.app.compliance.register import requirement as register_requirement
 from backend.app.core import database
 from backend.app.core.auth import get_current_user
 from backend.app.core.database import execute_one, execute_query
+from backend.app.core.plans import PLANS
 
 logger = logging.getLogger("cyphward.reviewer")
 
@@ -429,7 +430,8 @@ def overview(ctx: Dict[str, Any]) -> Dict[str, Any]:
     groups = [{"key": g["key"], "title": g["title"], "locked": g["locked"], "counts": g["counts"],
                "requirement_count": g["requirement_count"],
                "requirements": [_project(v, values) for v in g["requirements"]]} for g in data["groups"]]
-    posture_summary = posture_observation.reviewer_summary(eval_ctx.get("posture"))
+    plan_has_cloud = bool(PLANS.get(data.get("plan") or "", {}).get("cloud_security", False))
+    posture_summary = posture_observation.reviewer_summary(eval_ctx.get("posture")) if plan_has_cloud else None
     out = {"disclaimer": data["disclaimer"], "note": data["note"], "register": data["register"],
            "readiness": data["readiness"], "groups": groups, "domain_count": len(data["domains"]),
            "organisation": {"id": str(org["id"]), "name": org["name"]},

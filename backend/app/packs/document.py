@@ -233,14 +233,14 @@ def _internal_posture_blocks(posture: Dict[str, Any], v2: bool = False) -> List[
     checks = posture.get("checks") or []
     summary = posture.get("summary") or {}
     blocks: List[Dict[str, Any]] = [
-        {"type": "heading", "text": "Internal cloud and identity posture (read-only)"},
+        {"type": "heading", "text": "Cloud Security checks (read-only)"},
         {"type": "para", "text": (
-            "Read-only control-plane configuration metadata collected from connected AWS and Microsoft 365 "
-            "environments. Cyphward does not read S3 object contents, database rows, emails, files, or internal "
-            "LAN hosts. This section organises configuration evidence and is not a legal determination."
+            "Read-only security configuration checks collected from connected AWS and Microsoft 365 "
+            "accounts. Cyphward does not read S3 files, database rows, emails, documents, or internal "
+            "networks. This section organises configuration evidence and is not a legal determination."
         )},
         {"type": "para", "text": (
-            f"{summary.get('active_connections', len(conns))} connected environment(s) · "
+            f"{summary.get('active_connections', len(conns))} connected account(s) · "
             f"{summary.get('pass', 0)} passed, {summary.get('fail', 0)} failed, "
             f"{summary.get('not_evaluated', 0)} not evaluated, {summary.get('not_applicable', 0)} not applicable."
         )},
@@ -248,10 +248,10 @@ def _internal_posture_blocks(posture: Dict[str, Any], v2: bool = False) -> List[
     if conns:
         blocks.append({
             "type": "table",
-            "head": ["Environment", "Provider", "Account / Tenant", "Status", "Last collected"],
+            "head": ["Account", "Provider", "Account / Tenant ID", "Status", "Last checked"],
             "rows": [
                 [
-                    _short(flat(c.get("display_name") or "Environment", v2), 80),
+                    _short(flat(c.get("display_name") or "Account", v2), 80),
                     flat(c.get("provider_label") or c.get("provider") or "", v2),
                     _short(flat(c.get("external_account_id") or "pending verification", v2), 48),
                     flat(POSTURE_CONN_STATUS_LABELS.get(str(c.get("status") or ""), str(c.get("status") or "")), v2),
@@ -289,7 +289,7 @@ def _internal_posture_blocks(posture: Dict[str, Any], v2: bool = False) -> List[
         if len(ordered) > len(shown):
             blocks.append({
                 "type": "para",
-                "text": f"{len(ordered) - len(shown)} additional internal posture checks remain in the frozen snapshot.",
+                "text": f"{len(ordered) - len(shown)} additional Cloud Security checks remain in the frozen snapshot.",
             })
     return blocks
 

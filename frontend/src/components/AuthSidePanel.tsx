@@ -7,7 +7,7 @@ import { MailCheck, Building, Globe, Radar, ShieldCheck, FileText, Wrench } from
  */
 const SIGNUP_STEPS = [
   { icon: MailCheck, title: 'Confirm your email', body: 'We send a 6-digit code to the address you sign up with.' },
-  { icon: Building, title: 'Name your workspace', body: '30-day trial on Starter or Growth. No card needed to start.' },
+  { icon: Building, title: 'Name your workspace', body: '30-day trial on Starter, Growth, or Scale. No card needed to start.' },
   { icon: Globe, title: 'Add and verify your domain', body: 'One DNS TXT record proves you own it. Nothing is scanned before that.' },
   { icon: Radar, title: 'Run your first scan', body: 'Results usually arrive within 30–45 minutes, then rescans run daily.' },
 ];

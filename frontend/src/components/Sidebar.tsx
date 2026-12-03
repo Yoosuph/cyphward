@@ -32,7 +32,7 @@ const NAV = [
   { to: '/domains', label: 'DOMAINS', idx: '05', icon: Globe, end: false },
   { to: '/remediation', label: 'REMEDIATION', idx: '06', icon: ShieldCheck, end: false },
   { to: '/reports', label: 'REPORTS', idx: '07', icon: Network, end: false },
-  { to: '/posture', label: 'POSTURE', idx: '08', icon: Cloud, end: false },
+  { to: '/cloud-security', label: 'CLOUD SECURITY', idx: '08', icon: Cloud, end: false },
   { to: '/comply', label: 'COMPLIANCE', idx: '09', icon: Scale, end: false },
   { to: '/settings', label: 'SETTINGS', idx: '10', icon: Sliders, end: false },
 ];

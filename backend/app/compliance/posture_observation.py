@@ -22,35 +22,34 @@ CLOUD_SOURCE = "cloud_observed"
 
 REASON_TEXT: Dict[str, str] = {
     "no_internal_connection": (
-        "No read-only AWS or Microsoft 365 connection covers this control yet. "
-        "Connect an environment under Internal Posture to collect cloud configuration evidence."
+        "No read-only AWS or Microsoft 365 account covers this control yet. "
+        "Connect an account under Cloud Security (Scale and Enterprise plans) to collect cloud configuration evidence."
     ),
     "no_posture_collection": (
-        "An internal cloud or identity connection is configured, but no posture collection "
-        "has finished for these checks yet."
+        "A Cloud Security account is connected, but no security check has finished for these controls yet."
     ),
     "cloud_checks_passed": (
-        "Every applicable read-only cloud or identity check mapped to this requirement "
+        "Every applicable read-only Cloud Security check mapped to this requirement "
         "passed within the freshness window."
     ),
     "cloud_checks_failing": (
-        "One or more read-only cloud or identity checks mapped to this requirement reported a finding."
+        "One or more read-only Cloud Security checks mapped to this requirement reported a finding."
     ),
     "cloud_checks_incomplete": (
-        "One or more mapped cloud or identity checks could not be evaluated (for example, "
+        "One or more mapped Cloud Security checks could not be evaluated (for example, "
         "missing read-only permission or API limit)."
     ),
     "cloud_evidence_expired": (
-        "The latest cloud or identity posture observation is older than this requirement's freshness window."
+        "The latest Cloud Security check is older than this requirement's freshness window."
     ),
     "cloud_checks_not_applicable": (
-        "No cloud resources matching this control were found in the connected environment."
+        "No cloud resources matching this control were found in the connected account."
     ),
 }
 
 POSTURE_NOTE = (
-    " When read-only AWS or Microsoft 365 connections are active under Internal Posture, "
-    "configuration metadata checks also supply Cloud observed evidence for internal security controls."
+    " When read-only AWS or Microsoft 365 accounts are connected under Cloud Security (Scale and Enterprise plans), "
+    "configuration checks also supply Cloud observed evidence for internal security controls."
 )
 
 PROVIDER_LABELS = {

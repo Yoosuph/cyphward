@@ -101,9 +101,9 @@ def env(urls, world, monkeypatch):
     monkeypatch.setattr(config, "POSTURE_MAX_RUNNING_JOBS", 4)
     monkeypatch.setattr(config, "POSTURE_MAX_CONNECTIONS_PER_ORG", 5)
 
-    # Ensure the test world org is on Growth plan.
+    # Ensure the test world org is on Scale plan (Cloud Security entitled).
     with _admin(urls) as conn:
-        conn.execute("UPDATE organizations SET plan = 'growth' WHERE id = %s", (world["org"],))
+        conn.execute("UPDATE organizations SET plan = 'scale' WHERE id = %s", (world["org"],))
 
     token = _customer_token(world, urls)
     client = TestClient(app)
@@ -327,7 +327,7 @@ def test_aws_prepare_connect_claim_collect_and_cross_tenant_isolation(env, urls,
             "INSERT INTO profiles (id, email, full_name, email_verified_at) VALUES (%s, %s, 'Other', now()) RETURNING *",
             (other_user, f"other-{uuid4().hex[:8]}@example.test"),
         ).fetchone()
-        conn.execute("INSERT INTO organizations (id, name, slug, plan) VALUES (%s, 'Other Org', %s, 'growth')",
+        conn.execute("INSERT INTO organizations (id, name, slug, plan) VALUES (%s, 'Other Org', %s, 'scale')",
                      (other_org, f"other-{uuid4().hex[:8]}"))
         conn.execute("INSERT INTO organization_members (org_id, user_id, role) VALUES (%s, %s, 'owner')", (other_org, other_user))
     try:
@@ -573,7 +573,7 @@ def test_lease_expiry_housekeeping_protective_disconnect_and_org_purge_cascade(e
     finally:
         with _admin(urls) as conn:
             conn.execute("DELETE FROM organization_suspensions WHERE org_id = %s", (world["org"],))
-            conn.execute("UPDATE organizations SET plan = 'growth' WHERE id = %s", (world["org"],))
+            conn.execute("UPDATE organizations SET plan = 'scale' WHERE id = %s", (world["org"],))
 
     # 3. Org purge (DELETE FROM organizations) cascades connections, runs, and check results cleanly.
     temp_org = str(uuid4())
@@ -583,7 +583,7 @@ def test_lease_expiry_housekeeping_protective_disconnect_and_org_purge_cascade(e
             "INSERT INTO profiles (id, email, full_name, email_verified_at) VALUES (%s, %s, 'Purge', now()) RETURNING *",
             (temp_user, f"purge-{uuid4().hex[:8]}@example.test"),
         ).fetchone()
-        conn.execute("INSERT INTO organizations (id, name, slug, plan) VALUES (%s, 'Purge Org', %s, 'growth')",
+        conn.execute("INSERT INTO organizations (id, name, slug, plan) VALUES (%s, 'Purge Org', %s, 'scale')",
                      (temp_org, f"purge-{uuid4().hex[:8]}"))
         conn.execute("INSERT INTO organization_members (org_id, user_id, role) VALUES (%s, %s, 'owner')", (temp_org, temp_user))
     thdrs = {"Authorization": f"Bearer {sessions.issue_session(prof)['access_token']}", "X-Organization-Id": temp_org}
@@ -710,7 +710,7 @@ def test_compliance_snapshot_pack_and_reviewer_end_to_end(env, urls, world):
         pack1 = p1.json()["pack"]
         html1 = client.get(f"/api/v1/packs/{pack1['id']}/html", headers=hdrs)
         assert html1.status_code == 200
-        assert "Internal cloud and identity posture (read-only)" in html1.text
+        assert "Cloud Security checks (read-only)" in html1.text
         assert "Cloud observed" in html1.text
         assert "S3 default encryption enabled" in html1.text
         assert m365_secret not in html1.text
@@ -748,19 +748,20 @@ def test_compliance_snapshot_pack_and_reviewer_end_to_end(env, urls, world):
         assert p2.status_code == 201, p2.text
         assert p2.json()["pack"]["snapshot_id"] != pack1["snapshot_id"]
 
-        # 3b. Growth sees internal_posture on snapshot reads, Starter downgrade NEVER leaks it (H-3).
-        snap_growth = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
-        assert snap_growth.status_code == 200 and "internal_posture" in snap_growth.json()["snapshot"]["content"]
-        with _admin(urls) as conn:
-            conn.execute("UPDATE organizations SET plan = 'starter' WHERE id = %s", (org_id,))
+        # 3b. Scale sees internal_posture on snapshot reads; Growth and Starter downgrades NEVER leak it (H-3).
+        snap_scale = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
+        assert snap_scale.status_code == 200 and "internal_posture" in snap_scale.json()["snapshot"]["content"]
         try:
-            snap_starter = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
-            assert snap_starter.status_code == 200, snap_starter.text
-            assert "internal_posture" not in snap_starter.json()["snapshot"]["content"]
-            assert "Core Banking AWS Account" not in snap_starter.text
+            for downgraded in ("growth", "starter"):
+                with _admin(urls) as conn:
+                    conn.execute("UPDATE organizations SET plan = %s WHERE id = %s", (downgraded, org_id))
+                snap_down = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
+                assert snap_down.status_code == 200, snap_down.text
+                assert "internal_posture" not in snap_down.json()["snapshot"]["content"]
+                assert "Core Banking AWS Account" not in snap_down.text
         finally:
             with _admin(urls) as conn:
-                conn.execute("UPDATE organizations SET plan = 'growth' WHERE id = %s", (org_id,))
+                conn.execute("UPDATE organizations SET plan = 'scale' WHERE id = %s", (org_id,))
 
         # 4. External Reviewer receives allow-listed internal_posture summary with ZERO sensitive leakage.
         with _admin(urls) as conn:

@@ -298,8 +298,8 @@ function RequirementRow({ req, zone, told }: { req: ComplianceRequirement; zone:
             <p className="text-xs text-soft flex items-center gap-1.5">
               <Cloud size={13} className="text-accent shrink-0" aria-hidden="true" />
               <span>
-                Internal cloud and identity evidence comes from{' '}
-                <Link to="/posture" className="text-accent underline">Internal Posture</Link>.
+                Read-only AWS and Microsoft 365 evidence comes from{' '}
+                <Link to="/cloud-security" className="text-accent underline">Cloud Security</Link>.
               </span>
             </p>
           )}

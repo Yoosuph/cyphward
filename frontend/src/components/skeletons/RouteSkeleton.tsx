@@ -347,10 +347,10 @@ export function PlatformSkeleton() {
 
 function PostureSkeleton() {
   return (
-    <SkeletonRegion label="internal posture" className="space-y-6 max-w-7xl mx-auto pb-12">
+    <SkeletonRegion label="Cloud Security" className="space-y-6 max-w-7xl mx-auto pb-12">
       <PageHead
-        title="Internal posture"
-        note="Read-only AWS and Microsoft 365 configuration checks feeding your NDPA 2023 readiness register."
+        title="Cloud Security"
+        note="Read-only security checks for your AWS and Microsoft 365 accounts, feeding your NDPA 2023 readiness register."
         actions={<SkActions widths={[96, 168]} />}
       />
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
@@ -381,6 +381,7 @@ export function RouteSkeleton({ pathname, search }: { pathname: string; search: 
       return <SettingsSkeleton tab={(['team', 'auth', 'notifications'] as const).find(t => t === tab) || 'general'} />;
     }
     case '/comply': return <ComplianceSkeleton section={params.get('section') || 'readiness'} />;
+    case '/cloud-security':
     case '/posture': return <PostureSkeleton />;
     case '/platform': return <PlatformSkeleton />;
     default:

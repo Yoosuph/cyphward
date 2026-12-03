@@ -85,4 +85,34 @@ def test_expired_trial_cannot_be_reactivated_by_plan_selection(client, auth_head
     response = client.get("/api/v1/billing/subscription", headers=_h(auth_headers, ALICE, ORG_A))
     assert response.status_code == 200
     assert response.json()["entitlements"]["monthly_scans"] == 0
+    assert response.json()["entitlements"]["cloud_security"] is False
     assert response.json()["billing_mode"] == "manual_confirmation"
+
+
+def test_scale_and_enterprise_entitlements_and_self_serve_guard():
+    import pytest
+    from fastapi import HTTPException
+    from backend.app.billing.subscriptions import resolve_plan
+    from backend.app.core.plans import parse_plan, parse_self_serve_plan
+
+    assert parse_self_serve_plan("starter") == "starter"
+    assert parse_self_serve_plan("growth") == "growth"
+    assert parse_self_serve_plan("scale") == "scale"
+    assert parse_plan("enterprise") == "enterprise"
+    with pytest.raises(HTTPException) as exc:
+        parse_self_serve_plan("enterprise")
+    assert exc.value.status_code == 422
+
+    scale = resolve_plan({"id": "x", "plan": "scale"}, None)
+    assert scale["cloud_security"] is True and scale["max_cloud_connections"] == 5
+    ent = resolve_plan({"id": "x", "plan": "enterprise"}, None)
+    assert ent["cloud_security"] is True and ent["max_cloud_connections"] == 50 and ent["monthly_scans"] is None
+    growth = resolve_plan({"id": "x", "plan": "growth"}, None)
+    assert growth["cloud_security"] is False and growth["max_cloud_connections"] == 0
+    lapsed_scale = resolve_plan(
+        {"id": "x", "plan": "scale"},
+        {"plan": "scale", "status": "past_due",
+         "current_period_end": datetime.now(timezone.utc).isoformat(),
+         "cancel_at_period_end": False},
+    )
+    assert lapsed_scale["cloud_security"] is False and lapsed_scale["max_cloud_connections"] == 0

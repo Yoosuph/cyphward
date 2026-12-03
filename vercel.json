@@ -176,7 +176,7 @@
       "permanent": false
     },
     {
-      "source": "/(overview|assets|findings|scans|domains|remediation|reports|settings|analytics|comply|posture|reviews|dashboard|copilot|detect|score|academy|sso|platform)",
+      "source": "/(overview|assets|findings|scans|domains|remediation|reports|settings|analytics|comply|cloud-security|posture|reviews|dashboard|copilot|detect|score|academy|sso|platform)",
       "has": [
         {
           "type": "host",
@@ -209,7 +209,7 @@
       "permanent": false
     },
     {
-      "source": "/(overview|assets|findings|scans|domains|remediation|reports|settings|analytics|comply|posture|reviews|dashboard|copilot|detect|score|academy|sso|platform)",
+      "source": "/(overview|assets|findings|scans|domains|remediation|reports|settings|analytics|comply|cloud-security|posture|reviews|dashboard|copilot|detect|score|academy|sso|platform)",
       "has": [
         {
           "type": "host",
@@ -285,7 +285,7 @@
       "destination": "https://api.cyphward.com/api/$1"
     },
     {
-      "source": "/(overview|assets|findings|scans|domains|remediation|reports|settings|login|signup|forgot-password|reset-password|analytics|comply|posture|reviews|dashboard|copilot|detect|score|academy|sso|platform)",
+      "source": "/(overview|assets|findings|scans|domains|remediation|reports|settings|login|signup|forgot-password|reset-password|analytics|comply|cloud-security|posture|reviews|dashboard|copilot|detect|score|academy|sso|platform)",
       "destination": "/app.html"
     },
     {

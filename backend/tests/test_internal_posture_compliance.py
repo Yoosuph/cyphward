@@ -226,8 +226,8 @@ def test_overview_maps_cloud_observed_and_gates_starter(monkeypatch):
     monkeypatch.setattr(compliance_status, "_findings", lambda org_id, ids: {})
     monkeypatch.setattr(compliance_status, "execute_query", lambda *a, **k: [])
 
-    # Growth plan sees unlocked internal_security group with cloud_observed evidence.
-    monkeypatch.setattr(compliance_status, "_plan", lambda org: "growth")
+    # Scale plan sees unlocked internal_security group with full cloud_checks detail.
+    monkeypatch.setattr(compliance_status, "_plan", lambda org: "scale")
     ov = compliance_status.overview({"id": "org-1"})
     assert ov["register"]["version"] == "ndpa-gaid-v1.3"
     assert posture_observation.POSTURE_NOTE.strip() in ov["note"]
@@ -241,6 +241,13 @@ def test_overview_maps_cloud_observed_and_gates_starter(monkeypatch):
     assert by_key["ndpa.s39.encryption_at_rest"]["status"] == "gap"
     assert by_key["ndpa.s39.encryption_at_rest"]["source"] == "cloud_observed"
     assert len(by_key["ndpa.s39.encryption_at_rest"]["cloud_checks"]) == 2
+
+    # Growth plan strips detailed cloud_checks while keeping readiness counts intact.
+    monkeypatch.setattr(compliance_status, "_plan", lambda org: "growth")
+    ov_growth = compliance_status.overview({"id": "org-1"})
+    internal_growth = next(g for g in ov_growth["groups"] if g["key"] == "internal_security")
+    assert internal_growth["locked"] is False
+    assert all("cloud_checks" not in r for r in internal_growth["requirements"])
 
     # Starter plan locks internal_security just like non-security groups.
     monkeypatch.setattr(compliance_status, "_plan", lambda org: "starter")
@@ -418,7 +425,7 @@ def test_pack_renders_internal_posture_safely_with_zero_banned_words(version):
         else pack_doc.build_v2("readiness_pack", snap_row, snap_with, NOW, None, "pack-1")
     )
     html_with = pack_render.to_html(doc_with)
-    assert "Internal cloud and identity posture (read-only)" in html_with
+    assert "Cloud Security checks (read-only)" in html_with
     assert "Cloud observed" in html_with
     assert "S3 default encryption enabled" in html_with
     # HTML escaping check for hostile display_name & summary
@@ -436,7 +443,7 @@ def test_pack_renders_internal_posture_safely_with_zero_banned_words(version):
     pdf_bytes = pack_render.to_pdf(doc_with)
     assert pdf_bytes.startswith(b"%PDF-")
     extracted = pack_render.pdf_extract_text(pdf_bytes)
-    assert "Internal cloud and identity posture" in extracted
+    assert "Cloud Security checks" in extracted
     assert "S3 default encryption enabled" in extracted
     for word in BANNED:
         assert word not in extracted.lower(), f"banned verdict word {word!r} in PDF text"
@@ -450,7 +457,7 @@ def test_pack_renders_internal_posture_safely_with_zero_banned_words(version):
         else pack_doc.build_v2("readiness_pack", snap_row, snap_without, NOW, None, "pack-2")
     )
     html_without = pack_render.to_html(doc_without)
-    assert "Internal cloud and identity posture (read-only)" not in html_without
+    assert "Cloud Security checks (read-only)" not in html_without
 
 
 # ── External Reviewer allow-list isolation ──────────────────────────────────
@@ -508,7 +515,7 @@ def test_reviewer_overview_includes_allowlisted_internal_posture(monkeypatch):
         "disclaimer": compliance_register.DISCLAIMER,
         "note": "Readiness note.",
         "register": {"version": "ndpa-gaid-v1.3", "title": "NDPA", "references_pending_review": 0},
-        "plan": "growth",
+        "plan": "scale",
         "readiness": {"with_evidence": 1, "present": 1, "gap": 0, "awaiting_input": 0, "not_assessed": 0, "applicable": 1},
         "domains": [],
         "groups": [
@@ -587,6 +594,11 @@ def test_reviewer_overview_includes_allowlisted_internal_posture(monkeypatch):
     assert "Secret Banking Acct" not in str(out)
     assert "444555666777" not in str(out)
 
+    # Growth orgs do not expose Cloud Security summary to reviewers.
+    fake_overview["plan"] = "growth"
+    out_growth = reviewer.overview(grant_ctx)
+    assert "internal_posture" not in out_growth
+
 
 def test_posture_observation_static_text_has_no_verdict_language():
     for text in posture_observation.all_static_text():
@@ -597,7 +609,9 @@ def test_posture_observation_static_text_has_no_verdict_language():
 
 def test_starter_snapshot_for_plan_strips_internal_posture():
     snap = _pack_snapshot(with_posture=True)
-    assert "internal_posture" in snapshot_store.for_plan(snap, starter=False)
+    assert "internal_posture" in snapshot_store.for_plan(snap, starter=False, cloud_security=True)
+    assert "internal_posture" not in snapshot_store.for_plan(snap, starter=False, cloud_security=False)
+    assert "internal_posture" not in snapshot_store.for_plan(snap, starter=True, cloud_security=False)
     starter_view = snapshot_store.for_plan(snap, starter=True)
     assert "internal_posture" not in starter_view
     assert starter_view["compliance"]["locked"] is True

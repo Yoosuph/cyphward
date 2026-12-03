@@ -49,9 +49,9 @@ const EXTENDED_MODULES = [
     badge: 'SUMMARIES',
   },
   {
-    to: '/posture',
+    to: '/cloud-security',
     idx: '08',
-    label: 'INTERNAL POSTURE',
+    label: 'CLOUD SECURITY',
     icon: Cloud,
     badge: 'AWS & M365',
   },

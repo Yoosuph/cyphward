@@ -61,7 +61,14 @@ def resolve_plan(org: Dict[str, Any], sub: Optional[Dict[str, Any]]) -> Dict[str
         slug = _org_plan_slug(org)
     ent = {"plan": slug, **PLANS[slug]}
     if status in ("past_due", "canceled"):
-        ent.update(monthly_scans=0, monthly_reports=0, max_domains=0, max_members=0)
+        ent.update(
+            monthly_scans=0,
+            monthly_reports=0,
+            max_domains=0,
+            max_members=0,
+            cloud_security=False,
+            max_cloud_connections=0,
+        )
     ent["subscription"] = (
         {"status": status,
          "current_period_end": str(sub.get("current_period_end")) if sub else None,

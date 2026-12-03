@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional
 import psycopg.errors
 from psycopg.types.json import Jsonb
 
+from backend.app.compliance import status as compliance_status
 from backend.app.core import database
 from backend.app.core.plans import require_quota
 from backend.app.core.database import execute_one, execute_query
@@ -61,7 +62,11 @@ def _insert_pack(conn, org: Dict[str, Any], user_id: Optional[str], snap: Dict[s
                  include_dpo: bool, request_key: Optional[str]) -> Dict[str, Any]:
     """Render and store one pack on an open transaction (the caller holds the organisation lock and has charged the quota)."""
     org_id = str(org["id"])
-    content = snap["content"]
+    content = snapshots.for_plan(
+        snap["content"],
+        starter=False,
+        cloud_security=compliance_status.has_cloud_security(org),
+    )
     end = snap["created_at"]
     section = dpo.build(org_id, end, content) if (kind == "dpo_section" or include_dpo) else None
     issued_at = conn.execute("SELECT clock_timestamp() AS t").fetchone()["t"].astimezone(timezone.utc)

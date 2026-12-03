@@ -96,7 +96,7 @@ export function OverviewView() {
 
 /* ── Organizations ─────────────────────────────────────────────────────── */
 const BILLING_OPTIONS: [string, string][] = [['', 'All'], ['paid', 'Paid'], ['trialing', 'Trialing'], ['free', 'Free']];
-const PLAN_OPTIONS: [string, string][] = [['', 'All'], ['starter', 'Starter'], ['growth', 'Growth'], ['other', 'Other']];
+const PLAN_OPTIONS: [string, string][] = [['', 'All'], ['starter', 'Starter'], ['growth', 'Growth'], ['scale', 'Scale'], ['enterprise', 'Enterprise'], ['other', 'Other']];
 const BILLING_TONE: Record<string, 'good' | 'warn' | 'neutral'> = { paid: 'good', trialing: 'warn', free: 'neutral' };
 // Deleted organizations are left out unless asked for (backend core/owner_lists.py).
 const DELETED_OPTIONS: [string, string][] = [['', 'Hide deleted'], ['include', 'Include deleted'], ['only', 'Deleted only']];

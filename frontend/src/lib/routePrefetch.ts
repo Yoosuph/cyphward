@@ -14,6 +14,7 @@ export const appPageLoaders = {
   '/settings': () => import('../pages/Settings'),
   '/platform': () => import('../pages/Platform'),
   '/comply': () => import('../pages/Compliance'),
+  '/cloud-security': () => import('../pages/Posture'),
   '/posture': () => import('../pages/Posture'),
 } as const;
 

@@ -411,15 +411,15 @@ function Workspace({ grant, onGone }: { grant: MyReviewGrant; onGone: () => void
       </section>
 
       {data.internal_posture && (
-        <section className={`${CARD} p-4 sm:p-5 space-y-2`} aria-label="Internal cloud and identity posture summary" data-testid="reviewer-internal-posture">
+        <section className={`${CARD} p-4 sm:p-5 space-y-2`} aria-label="Cloud Security read-only summary" data-testid="reviewer-internal-posture">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="mono text-[10px] tracking-[.16em] text-soft uppercase flex items-center gap-1.5">
               <Cloud size={12} className="text-accent" aria-hidden="true" />
-              Internal cloud &amp; identity posture · read-only summary
+              Cloud Security · read-only summary
             </p>
             <span className="text-[11px] mono text-soft">
               {data.internal_posture.provider_labels.join(' · ')} ({data.internal_posture.active_connections}{' '}
-              {data.internal_posture.active_connections === 1 ? 'environment' : 'environments'})
+              {data.internal_posture.active_connections === 1 ? 'account' : 'accounts'})
             </span>
           </div>
           <p className="text-xs text-ink">

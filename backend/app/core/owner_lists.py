@@ -18,7 +18,7 @@ The `deleted` filter shows them: "only" lists deleted organisations alone, "incl
 from typing import Any, Dict, Literal, Tuple
 
 Dir = Literal["asc", "desc"]
-PlanFilter = Literal["", "starter", "growth", "other"]
+PlanFilter = Literal["", "starter", "growth", "scale", "enterprise", "other"]
 YesNo = Literal["", "yes", "no"]
 OrgDeleted = Literal["", "only", "include"]
 
@@ -46,7 +46,7 @@ def _order(expr: str, direction: str) -> str:
 DELETED_FILTER = ("((%(deleted)s = '' AND NOT {col}) OR (%(deleted)s = 'only' AND {col}) "
                    "OR %(deleted)s = 'include')")
 
-_PLAN_FILTER = ("(%(plan)s = '' OR (%(plan)s = 'other' AND x.plan NOT IN ('starter', 'growth')) "
+_PLAN_FILTER = ("(%(plan)s = '' OR (%(plan)s = 'other' AND x.plan NOT IN ('starter', 'growth', 'scale', 'enterprise')) "
                 "OR x.plan = %(plan)s)")
 
 # ── Organizations ──────────────────────────────────────────────────────────
