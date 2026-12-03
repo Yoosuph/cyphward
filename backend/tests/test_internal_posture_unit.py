@@ -361,3 +361,13 @@ def test_aws_self_assumption_blocks_collector_account_even_without_extra_env(mon
     with pytest.raises(Exception) as exc:
         store._blocked_aws_account_ids()
     assert exc.value.status_code == 503
+
+
+def test_enforce_connection_limit_fails_closed_at_zero():
+    class _NeverCursor:
+        def execute(self, *a, **k):
+            raise AssertionError("DB should not be queried when max_connections <= 0")
+
+    with pytest.raises(Exception) as exc:
+        store._enforce_connection_limit(_NeverCursor(), ORG_A, max_connections=0)
+    assert exc.value.status_code == 403

@@ -748,7 +748,8 @@ def test_compliance_snapshot_pack_and_reviewer_end_to_end(env, urls, world):
         assert p2.status_code == 201, p2.text
         assert p2.json()["pack"]["snapshot_id"] != pack1["snapshot_id"]
 
-        # 3b. Scale sees internal_posture on snapshot reads; Growth and Starter downgrades NEVER leak it (H-3).
+        # 3b. Scale sees internal_posture on snapshot reads; Growth and Starter downgrades NEVER leak
+        #     internal_posture OR requirement cloud_checks, and a Growth pack omits Cloud Security cleanly.
         snap_scale = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
         assert snap_scale.status_code == 200 and "internal_posture" in snap_scale.json()["snapshot"]["content"]
         try:
@@ -757,8 +758,22 @@ def test_compliance_snapshot_pack_and_reviewer_end_to_end(env, urls, world):
                     conn.execute("UPDATE organizations SET plan = %s WHERE id = %s", (downgraded, org_id))
                 snap_down = client.get(f"/api/v1/snapshots/{pack1['snapshot_id']}", headers=hdrs)
                 assert snap_down.status_code == 200, snap_down.text
-                assert "internal_posture" not in snap_down.json()["snapshot"]["content"]
+                down_content = snap_down.json()["snapshot"]["content"]
+                assert "internal_posture" not in down_content
+                assert all("cloud_checks" not in r for r in down_content["compliance"]["requirements"])
                 assert "Core Banking AWS Account" not in snap_down.text
+                if downgraded == "growth":
+                    p_growth = client.post(
+                        "/api/v1/packs",
+                        headers=hdrs,
+                        json={"kind": "readiness_pack", "snapshot_id": pack1["snapshot_id"]},
+                    )
+                    assert p_growth.status_code == 201, p_growth.text
+                    html_growth = client.get(f"/api/v1/packs/{p_growth.json()['pack']['id']}/html", headers=hdrs)
+                    assert html_growth.status_code == 200
+                    assert "Cloud Security checks (read-only)" not in html_growth.text
+                    assert "Core Banking AWS Account" not in html_growth.text
+                    assert "Gap; nothing observed yet" not in html_growth.text
         finally:
             with _admin(urls) as conn:
                 conn.execute("UPDATE organizations SET plan = 'scale' WHERE id = %s", (org_id,))

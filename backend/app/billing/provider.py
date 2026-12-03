@@ -13,10 +13,11 @@ logger = logging.getLogger("cyphward.billing")
 
 PROVIDER_NAME = "manual"
 
-# NGN per month. Retired tiers never invoice (custom/legacy handling).
+# NGN per 30-day period. Enterprise uses custom agreements; retired tiers never invoice.
 PLAN_PRICES_KOBO = {
     "starter": 1_500_000,    # ₦15,000
     "growth": 2_500_000,     # ₦25,000
+    "scale": 12_000_000,     # ₦120,000
 }
 
 

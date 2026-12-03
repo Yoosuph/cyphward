@@ -59,7 +59,7 @@ export const PUBLIC_PLANS: PublicPlan[] = [
       'Cloud Security for up to 5 AWS & Microsoft 365 accounts (read-only)',
       'Up to 25 domains · 50 members · 1,000 scans per calendar month',
       '1,000 report/evidence units per calendar month',
-      'Cloud-verified NDPA controls included in Evidence Packs & Reviewer views',
+      'Cloud-observed NDPA controls included in Evidence Packs & Reviewer views',
       'Extra cloud accounts available at ₦25,000 / 30 days each',
     ],
     cta: 'TRY SCALE FOR 30 DAYS',
@@ -74,7 +74,7 @@ export const ENTERPRISE_PLAN = {
   blurb: 'For commercial banks, Tier-1 PSPs, telcos and multi-account organizations with strict security and procurement requirements.',
   points: [
     'Unlimited domains, scans, reports and workspace members',
-    'Multi-account AWS Organizations & Microsoft 365 Cloud Security (50+ accounts)',
+    'Multi-account AWS Organizations & Microsoft 365 Cloud Security (up to 50 accounts, expandable)',
     'Dedicated isolated Cloud Security worker and custom IP allowlisting',
     'Vendor security review support, architecture packs and custom SLA',
     'Annual purchase order / invoice billing (NGN or USD equivalent)',

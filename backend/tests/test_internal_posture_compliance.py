@@ -594,10 +594,11 @@ def test_reviewer_overview_includes_allowlisted_internal_posture(monkeypatch):
     assert "Secret Banking Acct" not in str(out)
     assert "444555666777" not in str(out)
 
-    # Growth orgs do not expose Cloud Security summary to reviewers.
+    # Growth orgs do not expose Cloud Security summary OR requirement-level cloud_checks to reviewers.
     fake_overview["plan"] = "growth"
     out_growth = reviewer.overview(grant_ctx)
     assert "internal_posture" not in out_growth
+    assert "cloud_checks" not in out_growth["groups"][0]["requirements"][0]
 
 
 def test_posture_observation_static_text_has_no_verdict_language():
@@ -609,11 +610,32 @@ def test_posture_observation_static_text_has_no_verdict_language():
 
 def test_starter_snapshot_for_plan_strips_internal_posture():
     snap = _pack_snapshot(with_posture=True)
-    assert "internal_posture" in snapshot_store.for_plan(snap, starter=False, cloud_security=True)
-    assert "internal_posture" not in snapshot_store.for_plan(snap, starter=False, cloud_security=False)
-    assert "internal_posture" not in snapshot_store.for_plan(snap, starter=True, cloud_security=False)
+    # Fail-closed default: 2-arg call without cloud_security=True strips internal_posture and cloud_checks.
+    default_non_starter = snapshot_store.for_plan(snap, starter=False)
+    assert "internal_posture" not in default_non_starter
+    assert all("cloud_checks" not in r for r in default_non_starter["compliance"]["requirements"])
+
+    scale_view = snapshot_store.for_plan(snap, starter=False, cloud_security=True)
+    assert "internal_posture" in scale_view
+    assert any(r.get("cloud_checks") for r in scale_view["compliance"]["requirements"])
+
+    growth_view = snapshot_store.for_plan(snap, starter=False, cloud_security=False)
+    assert "internal_posture" not in growth_view
+    assert all("cloud_checks" not in r for r in growth_view["compliance"]["requirements"])
+
+    # Downgraded Growth pack renders cleanly without contradictory "nothing observed yet" or Cloud Security section.
+    snap_row = {"id": "snap-1", "seq": 1, "content_sha256": "a" * 64}
+    doc_growth = pack_doc.build_v2("readiness_pack", snap_row, growth_view, NOW, None, "pack-growth")
+    html_growth = pack_render.to_html(doc_growth)
+    assert "Cloud Security checks (read-only)" not in html_growth
+    assert "S3 default encryption enabled" not in html_growth
+    assert "Cloud Security check details require the Scale or Enterprise plan" in html_growth
+    assert "Gap; nothing observed yet" not in html_growth
+    assert "and Cloud observed come from" not in html_growth
+
     starter_view = snapshot_store.for_plan(snap, starter=True)
     assert "internal_posture" not in starter_view
+    assert all("cloud_checks" not in r for r in starter_view["compliance"]["requirements"])
     assert starter_view["compliance"]["locked"] is True
 
 

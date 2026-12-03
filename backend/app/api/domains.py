@@ -11,7 +11,8 @@ from backend.app.core.database import execute_one, execute_query
 from backend.app.scanner.domain_verifier import generate_verification_token, verify_domain_dns_txt
 from backend.app.core.auth import get_current_org, require_admin, log_audit, membership_role
 from backend.app.core.suspension import require_active_admin
-from backend.app.core.plans import entitlements_for, require_quota, usage_for_org
+from backend.app.billing.subscriptions import resolve_plan
+from backend.app.core.plans import require_quota, usage_for_org
 
 router = APIRouter(prefix="/api/v1/domains", tags=["Domains"])
 
@@ -92,7 +93,8 @@ def add_monitored_host(
     if existing:
         raise HTTPException(status_code=400, detail=f"{hostname} is already registered.")
     usage = usage_for_org(str(org["id"]))
-    ent = entitlements_for(org)
+    sub = execute_one("SELECT * FROM subscriptions WHERE org_id = %s", (str(org["id"]),))
+    ent = resolve_plan(org, sub)
     limit = ent.get("max_domains")
     if limit is not None and usage["domains"] + len(
         execute_query(

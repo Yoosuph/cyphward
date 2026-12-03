@@ -42,7 +42,7 @@ SOURCE_BULLET_NAMED_CLOUD = ("Source labels: Tool observed, Externally observed 
 
 
 def _has_cloud_evidence(snapshot: Dict[str, Any], reqs: List[Dict[str, Any]]) -> bool:
-    return bool(snapshot.get("internal_posture")) or any(r.get("source") == "cloud_observed" for r in reqs)
+    return bool(snapshot.get("internal_posture")) or any(r.get("cloud_checks") for r in reqs)
 
 
 def _source_bullet(snapshot: Dict[str, Any], reqs: List[Dict[str, Any]]) -> str:
@@ -168,7 +168,11 @@ def _segment_parts(item: Dict[str, Any], req: Dict[str, Any], attestations_by_q:
             title = c.get("title") or c.get("check_key") or "check"
             st = POSTURE_CHECK_STATUS_LABELS.get(str(c.get("status") or ""), str(c.get("status") or ""))
             parts.append(flat(f"{prov} ({env}): {title} - {st}, observed {when(c.get('observed_at'))}", v2))
-        return parts or ["nothing observed yet"]
+        if parts:
+            return parts
+        if req.get("status") in ("present", "gap"):
+            return ["Cloud Security check details require the Scale or Enterprise plan"]
+        return ["nothing observed yet"]
     if item["source"] in OBSERVED_SOURCES:
         for d in req["domains"]:
             if d.get("source") == item["source"]:

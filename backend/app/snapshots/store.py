@@ -138,9 +138,12 @@ def verify(row: Dict[str, Any]) -> bool:
     return builder.sha256_of(builder.canonical(row["content"])) == row["content_sha256"]
 
 
-def for_plan(content: Dict[str, Any], starter: bool, *, cloud_security: Optional[bool] = None) -> Dict[str, Any]:
-    """Gate snapshot content on read: Starter sees security-only compliance; Cloud Security requires Scale/Enterprise."""
-    allow_cloud = (not starter) if cloud_security is None else bool(cloud_security)
+def for_plan(content: Dict[str, Any], starter: bool, *, cloud_security: bool = False) -> Dict[str, Any]:
+    """Gate snapshot content on read: Starter sees security-only compliance; Cloud Security requires Scale/Enterprise.
+
+    Defaults `cloud_security=False` (fail closed) so callers must opt in explicitly only for Scale/Enterprise.
+    """
+    allow_cloud = bool(cloud_security) and not starter
     if not starter and allow_cloud:
         return content
     base = content if allow_cloud else {k: v for k, v in content.items() if k != "internal_posture"}

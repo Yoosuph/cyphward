@@ -168,6 +168,15 @@ def test_manual_destination_requires_explicit_operator_target():
     validate_destination("postgresql://cyphward_app@127.0.0.1/cyphward_test", "local")
 
 
+def test_scale_plan_manual_payment_reconciles_at_120k_ngn(world, urls):
+    with pytest.raises(ValueError, match="current NGN price in kobo"):
+        _call(urls, world, plan="scale", amount_kobo=2_500_000, reference=f"SCALE-BAD-{world['tag']}", apply=True)
+    res = _call(urls, world, plan="scale", amount_kobo=12_000_000, reference=f"SCALE-OK-{world['tag']}", apply=True)
+    assert res["state"] == "recorded"
+    sub, count, audit = _state(urls, world)
+    assert sub["plan"] == "scale" and sub["status"] == "active" and count == audit == 1
+
+
 def test_cli_apply_refuses_before_connection_without_payment_confirmation(monkeypatch):
     from backend.scripts import record_manual_payment as script
     monkeypatch.setattr(script.psycopg, "connect", lambda *a, **k: pytest.fail("Must refuse before connecting"))

@@ -34,10 +34,17 @@ def _require_enabled(org: Dict[str, Any]) -> None:
         raise HTTPException(404, "Not found.")
 
 
-def _require_enabled_and_plan(org: Dict[str, Any]) -> None:
+def _require_enabled_and_plan(org: Dict[str, Any]) -> int:
+    """Ensure feature flag is ON and org holds Scale/Enterprise Cloud Security entitlement.
+
+    Resolves entitlements once per request and returns the effective connection limit (>0)
+    so callers never perform a second TOCTOU subscription lookup.
+    """
     _require_enabled(org)
-    if not compliance_status.has_cloud_security(org):
+    limit = compliance_status.cloud_connection_limit(org)
+    if limit <= 0:
         raise HTTPException(403, SCALE_DETAIL)
+    return limit
 
 
 class _Strict(BaseModel):
@@ -78,7 +85,7 @@ class UpdateConnectionBody(_Strict):
 @router.get("/providers")
 def list_providers(org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, Any]:
     """Return supported read-only posture providers and minimal permission profiles."""
-    _require_enabled_and_plan(org)
+    max_conns = _require_enabled_and_plan(org)
     aws_configured = False
     if config.POSTURE_COLLECTOR_AWS_PRINCIPAL_ARN:
         try:
@@ -110,7 +117,7 @@ def list_providers(org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, 
                 "checks": [k for k, v in contracts.CHECK_CATALOG.items() if v["provider"] == "microsoft_365"],
             },
         ],
-        "max_connections_per_org": compliance_status.cloud_connection_limit(org),
+        "max_connections_per_org": max_conns,
     }
 
 
@@ -127,9 +134,9 @@ def list_connections(
     include_disconnected: bool = Query(default=False),
     org: Dict[str, Any] = Depends(get_current_org),
 ) -> Dict[str, Any]:
-    _require_enabled_and_plan(org)
+    max_conns = _require_enabled_and_plan(org)
     items = store.list_connections(str(org["id"]), include_disconnected=include_disconnected)
-    return {"connections": items, "max_connections_per_org": compliance_status.cloud_connection_limit(org)}
+    return {"connections": items, "max_connections_per_org": max_conns}
 
 
 @router.post("/connections", status_code=201)
@@ -138,11 +145,10 @@ def create_connection(
     org: Dict[str, Any] = Depends(require_active_admin),
 ) -> Dict[str, Any]:
     """Create a read-only AWS or Microsoft 365 connection and enqueue an initial connectivity test."""
-    _require_enabled_and_plan(org)
+    max_conns = _require_enabled_and_plan(org)
     check_rate_limit(f"posture-write:{org['id']}", _WRITE_LIMIT_PER_HOUR, 3600)
     org_id = str(org["id"])
     user_id = str(org["current_user_id"]) if org.get("current_user_id") else None
-    max_conns = compliance_status.cloud_connection_limit(org)
     if isinstance(body, CreateAwsConnectionBody):
         return store.create_aws_connection(
             org_id,

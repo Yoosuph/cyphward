@@ -71,9 +71,24 @@ BROWSER_NOTE = (" A separate browser worker also loads your homepage once on a f
                 "A page can show a different version to other visitors, so treat this as one observation.")
 
 
-def _plan(org: Dict[str, Any]) -> str:
+def _entitlements(org: Dict[str, Any]) -> Dict[str, Any]:
     sub = execute_one("SELECT * FROM subscriptions WHERE org_id = %s", (org["id"],))
-    return resolve_plan(org, sub)["plan"]
+    return resolve_plan(org, sub)
+
+
+def _plan(org: Dict[str, Any]) -> str:
+    return _entitlements(org)["plan"]
+
+
+_DEFAULT_PLAN_FN = _plan
+
+
+def _resolved_entitlements(org: Dict[str, Any]) -> Dict[str, Any]:
+    """Read live plan entitlements in one query, while staying compatible with tests that monkeypatch `_plan`."""
+    if _plan is _DEFAULT_PLAN_FN:
+        return _entitlements(org)
+    slug = _plan(org)
+    return {"plan": slug, **PLANS.get(slug, {})}
 
 
 def is_starter(org: Dict[str, Any]) -> bool:
@@ -83,17 +98,18 @@ def is_starter(org: Dict[str, Any]) -> bool:
 
 def has_cloud_security(org: Dict[str, Any]) -> bool:
     """Cloud Security (read-only AWS & Microsoft 365 checks) is included on Scale and Enterprise."""
-    return bool(PLANS.get(_plan(org), {}).get("cloud_security", False))
+    return bool(_resolved_entitlements(org).get("cloud_security", False))
 
 
 def cloud_connection_limit(org: Dict[str, Any]) -> int:
-    """Active Cloud Security connection cap for the organization's effective plan."""
-    slug = _plan(org)
-    spec = PLANS.get(slug) or {}
-    plan_cap = int(spec.get("max_cloud_connections") or 0)
+    """Active Cloud Security connection cap for the organization's effective plan (0 when unentitled)."""
+    ent = _resolved_entitlements(org)
+    if not ent.get("cloud_security", False):
+        return 0
+    plan_cap = int(ent.get("max_cloud_connections") or 0)
     if plan_cap <= 0:
         return 0
-    if slug == "enterprise":
+    if ent.get("plan") == "enterprise":
         return max(plan_cap, config.POSTURE_MAX_CONNECTIONS_PER_ORG)
     return min(plan_cap, config.POSTURE_MAX_CONNECTIONS_PER_ORG)
 

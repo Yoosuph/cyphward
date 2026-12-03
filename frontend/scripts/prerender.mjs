@@ -27,7 +27,7 @@ const PAGES = [
     url: '/pricing',
     file: 'pricing/index.html',
     title: 'Pricing — Cyphward',
-    description: 'Starter ₦15,000 and Growth ₦25,000 per 30 days. Compare scan allowances and Compliance workflows. Start a 30-day trial, no card required; continuation is arranged manually.',
+    description: 'Starter ₦15,000, Growth ₦25,000, Scale ₦120,000 (with read-only AWS & Microsoft 365 Cloud Security), and Enterprise (Custom). Start a 30-day trial, no card required.',
     canonical: 'https://cyphward.com/pricing',
   },
   {

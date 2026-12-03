@@ -14,7 +14,7 @@ const SHARED_CHECKS = [
 
 const CLOUD_SECURITY_CHECKS = [
   'AWS: 11 read-only checks covering IAM MFA, root security, public S3 buckets, encryption, RDS exposure, open admin ports, and CloudTrail',
-  'Microsoft 365: 7 read-only checks covering admin MFA, security defaults, legacy auth, external forwarding, audit logging, and app consent',
+  'Microsoft 365: 7 read-only checks covering admin MFA, user MFA coverage, security defaults / Conditional Access, legacy authentication, global admin count, guest invites, and audit logging',
   'Zero write access and zero static AWS keys — AWS connects via cross-account sts:AssumeRole with a unique server-generated ExternalId',
   'Cyphward checks configuration settings only: it never reads S3 files, database rows, emails, documents, or internal networks',
 ];

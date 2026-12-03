@@ -226,7 +226,15 @@ def verify_aws_prepare_token(prepare_token: str, org_id: str) -> str:
 
 # ── Connection lifecycle ──────────────────────────────────────────────────
 def _enforce_connection_limit(cur, org_id: str, max_connections: Optional[int] = None) -> None:
-    limit = config.POSTURE_MAX_CONNECTIONS_PER_ORG if max_connections is None else max(1, int(max_connections))
+    if max_connections is None:
+        limit = config.POSTURE_MAX_CONNECTIONS_PER_ORG
+    else:
+        limit = int(max_connections)
+        if limit <= 0:
+            raise HTTPException(
+                403,
+                "Cloud Security (AWS and Microsoft 365) is part of the Scale and Enterprise plans.",
+            )
     cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"posture_conn:{org_id}",))
     cur.execute(
         "SELECT count(*) AS n FROM posture_connections WHERE org_id = %s AND status <> 'disconnected'",
@@ -700,16 +708,27 @@ def claim_next_run(worker_id: str, lease_seconds: Optional[int] = None) -> Optio
 
                 # Claim next eligible run: lock BOTH posture_connections (FOR SHARE) and posture_runs (FOR UPDATE)
                 # with SKIP LOCKED so a connection currently being disconnected/deleted is skipped instead of
-                # dispatching a pre-wipe secret_ciphertext.
+                # dispatching a pre-wipe secret_ciphertext. Also skip downgraded or lapsed plans.
                 cur.execute(
                     """SELECT r.id, c.provider, c.external_id, c.config, c.secret_ciphertext
                     FROM posture_runs r
                     JOIN posture_connections c ON c.id = r.connection_id AND c.org_id = r.org_id
+                    JOIN organizations o ON o.id = r.org_id
+                    LEFT JOIN subscriptions sub ON sub.org_id = r.org_id
                     WHERE (r.status = 'queued' OR (r.status = 'running' AND r.lease_expires_at < clock_timestamp()))
                       AND r.attempts < r.max_attempts
                       AND c.status <> 'disconnected'
                       AND NOT EXISTS (SELECT 1 FROM organization_suspensions os
                                       WHERE os.org_id = r.org_id AND os.status IN ('suspended', 'deleted'))
+                      AND (
+                        (sub.id IS NULL AND lower(o.plan) IN ('scale', 'enterprise'))
+                        OR (
+                          sub.id IS NOT NULL
+                          AND lower(sub.status) IN ('trialing', 'active')
+                          AND (sub.current_period_end IS NULL OR sub.current_period_end > clock_timestamp())
+                          AND lower(sub.plan) IN ('scale', 'enterprise')
+                        )
+                      )
                     ORDER BY (CASE WHEN r.kind = 'test' THEN 0 ELSE 1 END), r.requested_at ASC, r.id ASC
                     FOR SHARE OF c SKIP LOCKED
                     FOR UPDATE OF r SKIP LOCKED
