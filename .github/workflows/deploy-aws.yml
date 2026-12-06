@@ -1,0 +1,564 @@
+name: Deploy AWS EC2
+
+# Automatic CD for Cyphward's AWS EC2 services via GitHub OIDC + AWS SSM.
+# - Runs ONLY on Yoosuph/cyphward `main` after `CI` succeeds (or manual workflow_dispatch on `main`).
+# - Uses short-lived OIDC tokens with per-tier IAM roles (zero static AWS keys, zero inbound SSH port 22).
+# - Refuses stale/out-of-order CI completions (TARGET_SHA must match live origin/main).
+# - Computes multi-commit diffs since the last successful auto-deploy run so multi-commit pushes,
+#   failed-then-fixed CI sequences, and concurrency-skipped intermediate runs never drop a service.
+# - Every service smoke-tests offline before cutover and rolls back automatically on failure.
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Service(s) to deploy from main"
+        required: true
+        default: "api"
+        type: choice
+        options:
+          - api
+          - scanner
+          - posture
+          - browser
+          - all
+      allow_rollback:
+        description: "Allow deploying an older commit than currently recorded on host"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-ec2-deploy
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan EC2 deployment
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: read
+    if: >-
+      github.repository == 'Yoosuph/cyphward' &&
+      (
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.event == 'push' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == 'Yoosuph/cyphward' &&
+          github.event.workflow_run.conclusion == 'success'
+        )
+      )
+    outputs:
+      sha: ${{ steps.detect.outputs.sha }}
+      api: ${{ steps.detect.outputs.api }}
+      scanner: ${{ steps.detect.outputs.scanner }}
+      posture: ${{ steps.detect.outputs.posture }}
+      browser: ${{ steps.detect.outputs.browser }}
+      migrations_changed: ${{ steps.detect.outputs.migrations_changed }}
+      skipped_stale: ${{ steps.detect.outputs.skipped_stale }}
+      allow_rollback: ${{ steps.detect.outputs.allow_rollback }}
+    steps:
+      - name: Check out verified main commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Determine affected services
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TARGET: ${{ inputs.target || '' }}
+          ALLOW_ROLLBACK: ${{ inputs.allow_rollback || 'false' }}
+          TARGET_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys, urllib.error, urllib.request
+
+          sha = os.environ["TARGET_SHA"].strip()
+          if not re.fullmatch(r"\A[0-9a-f]{40}\Z", sha):
+              sys.exit(f"Invalid TARGET_SHA: {sha!r}")
+
+          event = os.environ["EVENT_NAME"]
+          dispatch_target = os.environ.get("DISPATCH_TARGET", "").strip()
+          allow_rollback = os.environ.get("ALLOW_ROLLBACK", "false").strip().lower() == "true"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          gh_token = os.environ["GH_TOKEN"]
+
+          api = scanner = posture = browser = migrations = skipped_stale = False
+          changed = []
+
+          api_re = re.compile(
+              r"^(backend/(?!tests/)|shared/|requirements\.txt$|Dockerfile\.api(\.dockerignore)?$|scripts/deploy/deploy-api\.sh$)"
+          )
+          scanner_re = re.compile(
+              r"^(scanner/|backend/app/scanner/|shared/|Dockerfile\.scanner(\.dockerignore)?$|scripts/deploy/deploy-scanner\.sh$)"
+          )
+          posture_re = re.compile(
+              r"^(posture_worker/|backend/app/posture/(contracts|crypto)\.py$|Dockerfile\.posture(\.dockerignore)?$|scripts/deploy/deploy-posture\.sh$)"
+          )
+          browser_re = re.compile(
+              r"^(browser_worker/|backend/app/scanner/ip_guard\.py$|shared/|Dockerfile\.browser(\.dockerignore)?$|scripts/deploy/deploy-browser\.sh$)"
+          )
+          mig_re = re.compile(r"^supabase/migrations/")
+
+          def single_commit_changed(commit_sha: str) -> list[str]:
+              has_parent = subprocess.run(
+                  ["git", "rev-parse", "--verify", f"{commit_sha}^1"],
+                  capture_output=True,
+              ).returncode == 0
+              if has_parent:
+                  out = subprocess.run(
+                      ["git", "diff", "--name-only", f"{commit_sha}^1", commit_sha],
+                      capture_output=True,
+                      text=True,
+                      check=True,
+                  ).stdout.splitlines()
+              else:
+                  out = subprocess.run(
+                      ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha],
+                      capture_output=True,
+                      text=True,
+                      check=True,
+                  ).stdout.splitlines()
+              return [line.strip() for line in out if line.strip()]
+
+          def gh_get(url: str):
+              req = urllib.request.Request(
+                  url,
+                  headers={
+                      "Authorization": f"Bearer {gh_token}",
+                      "Accept": "application/vnd.github+json",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          if event == "workflow_dispatch":
+              if dispatch_target == "all":
+                  api = scanner = posture = browser = True
+              elif dispatch_target == "api":
+                  api = True
+              elif dispatch_target == "scanner":
+                  scanner = True
+              elif dispatch_target == "posture":
+                  posture = True
+              elif dispatch_target == "browser":
+                  browser = True
+              else:
+                  sys.exit(f"Unsupported dispatch target: {dispatch_target!r}")
+              changed = single_commit_changed(sha)
+              migrations = any(mig_re.search(p) for p in changed)
+          else:
+              # Guard against out-of-order CI completion or historical CI re-runs downgrading production.
+              ls_remote = subprocess.run(
+                  ["git", "ls-remote", "origin", "refs/heads/main"],
+                  capture_output=True,
+                  text=True,
+                  check=True,
+              ).stdout.strip()
+              live_main_sha = ls_remote.split()[0] if ls_remote else ""
+              if not re.fullmatch(r"\A[0-9a-f]{40}\Z", live_main_sha):
+                  sys.exit(f"Could not resolve live origin/main SHA from ls-remote: {ls_remote!r}")
+              if live_main_sha != sha:
+                  skipped_stale = True
+                  print(
+                      f"Skipping stale CI run: TARGET_SHA={sha[:7]} does not match live origin/main={live_main_sha[:7]}"
+                  )
+              else:
+                  # Query explicit verified deployment baselines (environment=aws-ec2-deploy-baseline).
+                  # Unlike Actions run history, this is never polluted by failed-CI skips,
+                  # stale skips, or fork PRs.
+                  base_sha = None
+                  api_ok = False
+                  prior_success_baselines = 0
+                  try:
+                      deployments = gh_get(
+                          f"https://api.github.com/repos/{repo}/deployments"
+                          "?environment=aws-ec2-deploy-baseline&per_page=10"
+                      )
+                      api_ok = True
+                      for dep in deployments:
+                          dep_id = dep.get("id")
+                          cand = str(dep.get("sha") or "").strip()
+                          if not dep_id or not re.fullmatch(r"\A[0-9a-f]{40}\Z", cand):
+                              continue
+                          statuses = gh_get(
+                              f"https://api.github.com/repos/{repo}/deployments/{dep_id}/statuses?per_page=1"
+                          )
+                          if not statuses or statuses[0].get("state") != "success":
+                              continue
+                          prior_success_baselines += 1
+                          if cand == sha:
+                              continue
+                          is_anc = subprocess.run(
+                              ["git", "merge-base", "--is-ancestor", cand, sha],
+                              capture_output=True,
+                          ).returncode == 0
+                          if is_anc:
+                              base_sha = cand
+                              break
+                  except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
+                      print(f"WARN: could not query verified deployment baseline: {exc}")
+
+                  if base_sha:
+                      print(f"Diffing against verified deployment baseline {base_sha[:7]}..{sha[:7]}")
+                      diff = subprocess.run(
+                          ["git", "diff", "--name-only", base_sha, sha],
+                          capture_output=True,
+                          text=True,
+                          check=True,
+                      ).stdout.splitlines()
+                      changed = [line.strip() for line in diff if line.strip()]
+                  elif api_ok and prior_success_baselines == 0:
+                      # First-ever run before any baseline deployment exists: inspect this commit cleanly.
+                      changed = single_commit_changed(sha)
+                  else:
+                      # Unable to verify ancestor baseline (API error or rewritten history): fail safe and deploy all.
+                      print("WARN: no valid verified ancestor baseline found; deploying all services defensively")
+                      api = scanner = posture = browser = True
+                      changed = single_commit_changed(sha)
+
+                  migrations = any(mig_re.search(p) for p in changed)
+                  if not (api and scanner and posture and browser):
+                      api = any(api_re.search(p) for p in changed)
+                      scanner = any(scanner_re.search(p) for p in changed)
+                      posture = any(posture_re.search(p) for p in changed)
+                      browser = any(browser_re.search(p) for p in changed)
+
+          out = os.environ["GITHUB_OUTPUT"]
+          with open(out, "a", encoding="utf-8") as fh:
+              fh.write(f"sha={sha}\n")
+              fh.write(f"api={'true' if api else 'false'}\n")
+              fh.write(f"scanner={'true' if scanner else 'false'}\n")
+              fh.write(f"posture={'true' if posture else 'false'}\n")
+              fh.write(f"browser={'true' if browser else 'false'}\n")
+              fh.write(f"migrations_changed={'true' if migrations else 'false'}\n")
+              fh.write(f"skipped_stale={'true' if skipped_stale else 'false'}\n")
+              fh.write(f"allow_rollback={'true' if allow_rollback else 'false'}\n")
+
+          print(
+              f"Plan sha={sha[:7]} event={event} stale={skipped_stale} api={api} scanner={scanner} "
+              f"posture={posture} browser={browser} migrations={migrations} changed_files={len(changed)}"
+          )
+          PY
+
+  deploy-api:
+    name: Deploy Core API (EC2)
+    needs: plan
+    if: ${{ needs.plan.outputs.api == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Configure AWS credentials via GitHub OIDC (API role)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_API }}
+          aws-region: ${{ vars.AWS_DEPLOY_REGION }}
+          role-session-name: cyphward-cd-api-${{ github.run_id }}
+
+      - name: Deploy cyphward-api via SSM
+        env:
+          TARGET_SHA: ${{ needs.plan.outputs.sha }}
+          INSTANCE_ID: ${{ vars.AWS_API_INSTANCE_ID }}
+          AWS_REGION: ${{ vars.AWS_DEPLOY_REGION }}
+          ALLOW_ROLLBACK: ${{ needs.plan.outputs.allow_rollback }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$ALLOW_ROLLBACK" = "true" ]; then
+            EXTRA_ARGS+=(--allow-rollback)
+          fi
+          python3 scripts/deploy/run-ssm-deploy.py \
+            --target api \
+            --sha "$TARGET_SHA" \
+            --instance-id "$INSTANCE_ID" \
+            --region "$AWS_REGION" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Verify public API health endpoint (status + database connected)
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 10); do
+            BODY="$(curl -sf --max-time 8 https://api.cyphward.com/health || true)"
+            if [ -n "$BODY" ] && python3 -c '
+          import json, sys
+          d = json.loads(sys.argv[1])
+          assert d.get("status") == "healthy", d
+          assert d.get("database") == "connected", d
+          ' "$BODY" 2>/dev/null; then
+              echo "$BODY"
+              echo "PUBLIC_API_HEALTH_OK"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "ERROR: https://api.cyphward.com/health did not report status=healthy and database=connected" >&2
+          exit 1
+
+  deploy-scanner:
+    name: Deploy Scanner Worker (EC2)
+    needs: plan
+    if: ${{ needs.plan.outputs.scanner == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Configure AWS credentials via GitHub OIDC (Scanner role)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_SCANNER }}
+          aws-region: ${{ vars.AWS_DEPLOY_REGION }}
+          role-session-name: cyphward-cd-scanner-${{ github.run_id }}
+
+      - name: Deploy cyphward-scanner via SSM
+        env:
+          TARGET_SHA: ${{ needs.plan.outputs.sha }}
+          INSTANCE_ID: ${{ vars.AWS_SCANNER_INSTANCE_ID }}
+          AWS_REGION: ${{ vars.AWS_DEPLOY_REGION }}
+          ALLOW_ROLLBACK: ${{ needs.plan.outputs.allow_rollback }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$ALLOW_ROLLBACK" = "true" ]; then
+            EXTRA_ARGS+=(--allow-rollback)
+          fi
+          python3 scripts/deploy/run-ssm-deploy.py \
+            --target scanner \
+            --sha "$TARGET_SHA" \
+            --instance-id "$INSTANCE_ID" \
+            --region "$AWS_REGION" \
+            "${EXTRA_ARGS[@]}"
+
+  deploy-posture:
+    name: Deploy Posture Worker (EC2)
+    needs: plan
+    if: ${{ needs.plan.outputs.posture == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Configure AWS credentials via GitHub OIDC (Workers role)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_WORKERS }}
+          aws-region: ${{ vars.AWS_DEPLOY_REGION }}
+          role-session-name: cyphward-cd-posture-${{ github.run_id }}
+
+      - name: Deploy cyphward-posture via SSM
+        env:
+          TARGET_SHA: ${{ needs.plan.outputs.sha }}
+          INSTANCE_ID: ${{ vars.AWS_BROWSER_INSTANCE_ID }}
+          AWS_REGION: ${{ vars.AWS_DEPLOY_REGION }}
+          ALLOW_ROLLBACK: ${{ needs.plan.outputs.allow_rollback }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$ALLOW_ROLLBACK" = "true" ]; then
+            EXTRA_ARGS+=(--allow-rollback)
+          fi
+          python3 scripts/deploy/run-ssm-deploy.py \
+            --target posture \
+            --sha "$TARGET_SHA" \
+            --instance-id "$INSTANCE_ID" \
+            --region "$AWS_REGION" \
+            "${EXTRA_ARGS[@]}"
+
+  deploy-browser:
+    name: Deploy Browser Worker (EC2)
+    # Serialized after deploy-posture because both run on cyphward-browser-aws (avoid concurrent Docker builds / OOM).
+    needs: [plan, deploy-posture]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.browser == 'true' &&
+      (needs.deploy-posture.result == 'success' || needs.deploy-posture.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+
+      - name: Configure AWS credentials via GitHub OIDC (Workers role)
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN_WORKERS }}
+          aws-region: ${{ vars.AWS_DEPLOY_REGION }}
+          role-session-name: cyphward-cd-browser-${{ github.run_id }}
+
+      - name: Deploy cyphward-browser via SSM
+        env:
+          TARGET_SHA: ${{ needs.plan.outputs.sha }}
+          INSTANCE_ID: ${{ vars.AWS_BROWSER_INSTANCE_ID }}
+          AWS_REGION: ${{ vars.AWS_DEPLOY_REGION }}
+          ALLOW_ROLLBACK: ${{ needs.plan.outputs.allow_rollback }}
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [ "$ALLOW_ROLLBACK" = "true" ]; then
+            EXTRA_ARGS+=(--allow-rollback)
+          fi
+          python3 scripts/deploy/run-ssm-deploy.py \
+            --target browser \
+            --sha "$TARGET_SHA" \
+            --instance-id "$INSTANCE_ID" \
+            --region "$AWS_REGION" \
+            "${EXTRA_ARGS[@]}"
+
+  summary:
+    name: Deployment Summary
+    needs: [plan, deploy-api, deploy-scanner, deploy-posture, deploy-browser]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Record verified deployment baseline
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TARGET: ${{ inputs.target || '' }}
+          TARGET_SHA: ${{ needs.plan.outputs.sha }}
+          API_RESULT: ${{ needs.deploy-api.result }}
+          SCANNER_RESULT: ${{ needs.deploy-scanner.result }}
+          POSTURE_RESULT: ${{ needs.deploy-posture.result }}
+          BROWSER_RESULT: ${{ needs.deploy-browser.result }}
+          SKIPPED_STALE: ${{ needs.plan.outputs.skipped_stale }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys, urllib.request
+
+          if os.environ["SKIPPED_STALE"] == "true":
+              print("Stale run skipped; not advancing aws-ec2-deploy-baseline.")
+              sys.exit(0)
+
+          event = os.environ["EVENT_NAME"]
+          dispatch_target = os.environ.get("DISPATCH_TARGET", "")
+          # Only advance the global baseline on full automatic runs or manual target=all runs.
+          if event == "workflow_dispatch" and dispatch_target != "all":
+              print(f"Partial workflow_dispatch (target={dispatch_target}); not advancing global baseline.")
+              sys.exit(0)
+
+          results = {
+              "api": os.environ["API_RESULT"],
+              "scanner": os.environ["SCANNER_RESULT"],
+              "posture": os.environ["POSTURE_RESULT"],
+              "browser": os.environ["BROWSER_RESULT"],
+          }
+          if not all(r in ("success", "skipped") for r in results.values()):
+              print(f"One or more deploy jobs did not succeed ({results}); not advancing baseline.")
+              sys.exit(0)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["TARGET_SHA"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "Content-Type": "application/json",
+          }
+
+          def gh_post(url: str, body: dict):
+              req = urllib.request.Request(
+                  url,
+                  data=json.dumps(body).encode("utf-8"),
+                  headers=headers,
+                  method="POST",
+              )
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          dep = gh_post(
+              f"https://api.github.com/repos/{repo}/deployments",
+              {
+                  "ref": sha,
+                  "environment": "aws-ec2-deploy-baseline",
+                  "auto_merge": False,
+                  "required_contexts": [],
+                  "transient_environment": False,
+                  "production_environment": False,
+                  "description": f"Verified EC2 deploy baseline for {sha[:7]} (run {run_id})",
+              },
+          )
+          gh_post(
+              f"https://api.github.com/repos/{repo}/deployments/{dep['id']}/statuses",
+              {
+                  "state": "success",
+                  "description": f"All affected EC2 services verified at {sha[:7]}",
+                  "log_url": f"https://github.com/{repo}/actions/runs/{run_id}",
+              },
+          )
+          print(f"Recorded verified deployment baseline id={dep['id']} sha={sha[:7]}")
+          PY
+
+      - name: Write job summary
+        env:
+          TARGET_SHA: ${{ needs.plan.outputs.sha }}
+          API_RESULT: ${{ needs.deploy-api.result }}
+          SCANNER_RESULT: ${{ needs.deploy-scanner.result }}
+          POSTURE_RESULT: ${{ needs.deploy-posture.result }}
+          BROWSER_RESULT: ${{ needs.deploy-browser.result }}
+          MIGRATIONS_CHANGED: ${{ needs.plan.outputs.migrations_changed }}
+          SKIPPED_STALE: ${{ needs.plan.outputs.skipped_stale }}
+        run: |
+          {
+            echo "### AWS EC2 Auto-Deploy (\`${TARGET_SHA:0:7}\`)"
+            echo ""
+            if [ "${SKIPPED_STALE}" = "true" ]; then
+              echo "> **Skipped:** Commit \`${TARGET_SHA:0:7}\` is no longer the tip of \`main\` — refused stale deploy to prevent downgrade."
+            else
+              echo "| Service | Result |"
+              echo "| --- | --- |"
+              echo "| Core API (\`cyphward-api\`) | \`${API_RESULT}\` |"
+              echo "| Scanner Worker (\`cyphward-scanner\`) | \`${SCANNER_RESULT}\` |"
+              echo "| Posture Worker (\`cyphward-posture\`) | \`${POSTURE_RESULT}\` |"
+              echo "| Browser Worker (\`cyphward-browser\`) | \`${BROWSER_RESULT}\` |"
+            fi
+            if [ "${MIGRATIONS_CHANGED}" = "true" ]; then
+              echo ""
+              echo "> **Note:** \`supabase/migrations/\` changed in this commit. Database migrations are intentionally not run automatically — ensure the migration has been backed up and applied to production Postgres."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
