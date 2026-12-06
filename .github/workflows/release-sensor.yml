@@ -1,0 +1,121 @@
+name: Release Network Sensor
+
+# Builds reproducible static cyphward-sensor binaries (Linux amd64/arm64 + Windows amd64.exe)
+# with SHA256SUMS.txt and publishes an immutable GitHub Release on Yoosuph/cyphward.
+on:
+  push:
+    tags:
+      - "sensor-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "New immutable release tag to publish from main (e.g. sensor-v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build & publish cyphward-sensor binaries
+    # Allow only pushed sensor-v* tags OR manual workflow_dispatch strictly from main.
+    if: >-
+      github.repository == 'Yoosuph/cyphward' &&
+      (
+        (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sensor-v')) ||
+        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: local
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: sensor/go.mod
+          cache-dependency-path: sensor/go.sum
+
+      - name: Run full Go vet and race tests
+        working-directory: sensor
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build reproducible static binaries and checksums
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag || '' }}
+          GIT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if [[ ! "$TAG" =~ ^sensor-v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]; then
+            echo "ERROR: invalid sensor release tag: $TAG" >&2
+            exit 1
+          fi
+          # Releases are strictly immutable: refuse to overwrite an existing release or reuse an existing tag on dispatch.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "ERROR: release $TAG already exists; refusing to overwrite published binaries" >&2
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && git rev-parse "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "ERROR: git tag $TAG already exists; refusing to attach main binaries to a pre-existing tag" >&2
+            exit 1
+          fi
+
+          SEMVER="${TAG#sensor-v}"
+          SHORT_SHA="${GIT_SHA:0:7}"
+          BUILD_DATE="$(git show -s --format=%cI HEAD)"
+          LDFLAGS="-s -w -X github.com/Yoosuph/cyphward/sensor/internal/version.Version=${SEMVER} -X github.com/Yoosuph/cyphward/sensor/internal/version.Commit=${SHORT_SHA} -X github.com/Yoosuph/cyphward/sensor/internal/version.BuildDate=${BUILD_DATE}"
+
+          mkdir -p dist
+          pushd sensor >/dev/null
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o ../dist/cyphward-sensor-linux-amd64 ./cmd/cyphward-sensor
+          CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o ../dist/cyphward-sensor-linux-arm64 ./cmd/cyphward-sensor
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o ../dist/cyphward-sensor-windows-amd64.exe ./cmd/cyphward-sensor
+          popd >/dev/null
+
+          # Smoke-test the built Linux binary before publishing.
+          ./dist/cyphward-sensor-linux-amd64 version --json | EXPECTED_VER="$SEMVER" python3 -c "
+          import json, os, sys
+          d = json.load(sys.stdin)
+          assert d['version'] == os.environ['EXPECTED_VER'], d
+          assert len(d['checks']) == 12, d
+          print('RELEASE_BINARY_SMOKE_OK', d['version'], len(d['checks']))
+          "
+
+          pushd dist >/dev/null
+          sha256sum cyphward-sensor-linux-amd64 cyphward-sensor-linux-arm64 cyphward-sensor-windows-amd64.exe > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          popd >/dev/null
+
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=${SEMVER}" >> "$GITHUB_ENV"
+
+      - name: Publish immutable GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "ERROR: release $RELEASE_TAG already exists; refusing to overwrite" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "Cyphward Network Sensor v${RELEASE_VERSION}" \
+            --notes "Downloadable Cyphward Network Scanner sensor (Linux amd64/arm64 + Windows amd64.exe). Verify integrity with \`sha256sum -c SHA256SUMS.txt\`."

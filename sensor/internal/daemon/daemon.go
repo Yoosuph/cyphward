@@ -1,0 +1,217 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"runtime"
+	"time"
+
+	"github.com/Yoosuph/cyphward/sensor/internal/client"
+	"github.com/Yoosuph/cyphward/sensor/internal/config"
+	"github.com/Yoosuph/cyphward/sensor/internal/engine"
+	"github.com/Yoosuph/cyphward/sensor/internal/model"
+	"github.com/Yoosuph/cyphward/sensor/internal/scope"
+	"github.com/Yoosuph/cyphward/sensor/internal/version"
+)
+
+// Runner executes the outbound heartbeat and scan-claim daemon loop.
+// Scans run in a managed background goroutine so heartbeats, pause/revocation kill-switches,
+// and scan_windows enforcement remain responsive throughout long scans.
+type Runner struct {
+	Config        config.Config
+	Client        *client.Client
+	Logger        *log.Logger
+	AllowLoopback bool
+	NowFunc       func() time.Time
+}
+
+type activeScan struct {
+	runID  string
+	cancel context.CancelFunc
+	done   chan error
+}
+
+// Run loops until ctx is cancelled or sensor credentials are revoked.
+func (r *Runner) Run(ctx context.Context) error {
+	if r.Logger == nil {
+		r.Logger = log.New(os.Stderr, "[cyphward-sensor] ", log.LstdFlags)
+	}
+	nowFn := r.NowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+
+	hostname, _ := os.Hostname()
+	hbInterval := time.Duration(r.Config.HeartbeatSeconds) * time.Second
+	pollInterval := time.Duration(r.Config.PollSeconds) * time.Second
+	if hbInterval <= 0 {
+		hbInterval = 60 * time.Second
+	}
+	if pollInterval <= 0 {
+		pollInterval = 20 * time.Second
+	}
+
+	paused := false
+	var active *activeScan
+
+	cancelAndWaitActive := func(reason string) error {
+		if active == nil {
+			return nil
+		}
+		r.Logger.Printf("cancelling active run=%s (%s)", active.runID, reason)
+		active.cancel()
+		err := <-active.done
+		active = nil
+		return err
+	}
+
+	sendHeartbeat := func() error {
+		resp, err := r.Client.Heartbeat(ctx, model.HeartbeatRequest{
+			Hostname:     hostname,
+			OS:           runtime.GOOS,
+			Arch:         runtime.GOARCH,
+			Version:      version.Version,
+			AllowedCIDRs: r.Config.AllowedCIDRs,
+		})
+		if err != nil {
+			if errors.Is(err, client.ErrRevoked) {
+				_ = cancelAndWaitActive("sensor credentials revoked")
+				return err
+			}
+			r.Logger.Printf("heartbeat error: %v", err)
+			return nil
+		}
+		paused = resp.Status == "paused"
+		if paused && active != nil {
+			if jobErr := cancelAndWaitActive("sensor paused from dashboard"); errors.Is(jobErr, client.ErrRevoked) {
+				return jobErr
+			}
+		}
+		return nil
+	}
+
+	if err := sendHeartbeat(); err != nil {
+		return err
+	}
+	r.Logger.Printf("daemon started (version=%s, allowed_cidrs=%v, heartbeat=%s, poll=%s)",
+		version.Version, r.Config.AllowedCIDRs, hbInterval, pollInterval)
+
+	hbTicker := time.NewTicker(hbInterval)
+	defer hbTicker.Stop()
+	pollTicker := time.NewTicker(pollInterval)
+	defer pollTicker.Stop()
+
+	for {
+		var activeDone chan error
+		if active != nil {
+			activeDone = active.done
+		}
+
+		select {
+		case <-ctx.Done():
+			r.Logger.Printf("daemon shutting down")
+			_ = cancelAndWaitActive("daemon shutdown")
+			return nil
+
+		case jobErr := <-activeDone:
+			active = nil
+			if errors.Is(jobErr, client.ErrRevoked) {
+				return jobErr
+			}
+
+		case <-hbTicker.C:
+			if err := sendHeartbeat(); err != nil {
+				return err
+			}
+
+		case <-pollTicker.C:
+			inWindow, err := scope.InAnyWindow(r.Config.ScanWindows, nowFn())
+			if err != nil {
+				r.Logger.Printf("invalid scan_windows config: %v", err)
+				continue
+			}
+			if !inWindow {
+				if active != nil {
+					if jobErr := cancelAndWaitActive("scan window closed"); errors.Is(jobErr, client.ErrRevoked) {
+						return jobErr
+					}
+				}
+				continue
+			}
+			if paused || active != nil {
+				continue
+			}
+
+			job, err := r.Client.ClaimJob(ctx)
+			if err != nil {
+				if errors.Is(err, client.ErrRevoked) {
+					return err
+				}
+				r.Logger.Printf("claim error: %v", err)
+				continue
+			}
+			if job == nil {
+				continue
+			}
+
+			jobCtx, jobCancel := context.WithCancel(ctx)
+			doneCh := make(chan error, 1)
+			active = &activeScan{
+				runID:  job.RunID,
+				cancel: jobCancel,
+				done:   doneCh,
+			}
+			go func(j *model.ClaimedJob, jctx context.Context, jcancel context.CancelFunc, ch chan error) {
+				defer jcancel()
+				ch <- r.executeJob(ctx, jctx, j, nowFn)
+			}(job, jobCtx, jobCancel, doneCh)
+		}
+	}
+}
+
+func (r *Runner) executeJob(parentCtx, jobCtx context.Context, job *model.ClaimedJob, nowFn func() time.Time) error {
+	r.Logger.Printf("claimed run=%s requested_cidrs=%v", job.RunID, job.RequestedCIDRs)
+	report, err := engine.Run(jobCtx, engine.RunOptions{
+		TriggerMode:    "dashboard_queued",
+		RequestedCIDRs: job.RequestedCIDRs,
+		Ports:          job.Ports,
+		Config:         r.Config,
+		AllowLoopback:  r.AllowLoopback,
+		NowFunc:        nowFn,
+		ProgressFn: func(msg string) {
+			r.Logger.Printf("run=%s %s", job.RunID, msg)
+		},
+	})
+	if err != nil {
+		msg := fmt.Sprintf("scan refused, cancelled, or failed locally: %v", err)
+		r.Logger.Printf("run=%s %s", job.RunID, msg)
+		// Use a short-lived context derived from parentCtx (or background if shutting down) to report failure.
+		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 10*time.Second)
+		defer cancel()
+		if failErr := r.Client.FailRun(reportCtx, job.RunID, msg); failErr != nil {
+			r.Logger.Printf("run=%s failed to report error to API: %v", job.RunID, failErr)
+			if errors.Is(failErr, client.ErrRevoked) {
+				return failErr
+			}
+		}
+		return nil
+	}
+
+	if err := r.Client.CompleteRun(parentCtx, job.RunID, report); err != nil {
+		r.Logger.Printf("run=%s upload failed: %v", job.RunID, err)
+		if errors.Is(err, client.ErrRevoked) {
+			return err
+		}
+		reportCtx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), 10*time.Second)
+		defer cancel()
+		_ = r.Client.FailRun(reportCtx, job.RunID, fmt.Sprintf("completed scan upload failed: %v", err))
+		return nil
+	}
+	r.Logger.Printf("run=%s completed: hosts=%d open_ports=%d findings=%d (critical=%d high=%d)",
+		job.RunID, report.HostsDiscovered, report.OpenPortsCount,
+		report.FindingsSummary.Total, report.FindingsSummary.Critical, report.FindingsSummary.High)
+	return nil
+}
