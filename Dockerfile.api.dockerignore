@@ -1,0 +1,15 @@
+# Strict allowlist for Core API builds — never bake .git/, frontend/, docs/,
+# tests/, workers/, or untracked host files into cyphward-api.
+*
+!requirements.txt
+!.deploy-constraints.txt
+!backend/
+!backend/**
+backend/tests/
+backend/tests/**
+backend/**/__pycache__/
+backend/**/*.pyc
+!shared/
+!shared/**
+shared/**/__pycache__/
+shared/**/*.pyc

@@ -1,0 +1,16 @@
+# Strict allowlist for Scanner worker builds.
+*
+!shared/
+!shared/**
+shared/**/__pycache__/
+shared/**/*.pyc
+!backend/
+!backend/**
+backend/tests/
+backend/tests/**
+backend/**/__pycache__/
+backend/**/*.pyc
+!scanner/
+!scanner/**
+scanner/**/__pycache__/
+scanner/**/*.pyc
