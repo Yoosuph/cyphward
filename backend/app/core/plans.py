@@ -144,7 +144,11 @@ def usage_for_org(org_id: str, exclude_snapshot_id: Optional[str] = None) -> Dic
         (org_id,),
     )
     domains = execute_one(
-        "SELECT count(*) AS n FROM domains WHERE org_id = %s", (org_id,)
+        """
+        SELECT count(*) AS n FROM domains
+        WHERE org_id = %s AND verification_status NOT IN ('revoked', 'expired') AND revoked_at IS NULL
+        """,
+        (org_id,),
     )
     members = execute_one(
         "SELECT count(*) AS n FROM organization_members WHERE org_id = %s",

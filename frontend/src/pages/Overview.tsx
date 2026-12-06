@@ -197,7 +197,7 @@ export default function Overview() {
   const domainCoverageLine = data.domain_coverage_line?.trim() || null;
   const nucleiLabel = assessment?.coverage?.version === 2 ? assessment.coverage.nuclei?.label?.trim() || null : null;
   const verifiedDomains = domains.filter(d => d.verification_status === 'verified');
-  const pendingDomain = domains.find(d => d.verification_status !== 'verified');
+  const pendingDomain = domains.find(d => d.verification_status === 'pending' || d.verification_status === 'failed');
   const canManageDomains = ['owner', 'admin'].includes(activeOrganization?.membership_role || 'member');
 
   return (

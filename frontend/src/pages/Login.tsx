@@ -3,6 +3,7 @@ import AuthSidePanel from '../components/AuthSidePanel';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, KeyRound, Lock, Eye, EyeOff, Sun, Moon, Globe, AlertCircle } from 'lucide-react';
 import { clearReviewIntent, reviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
+import { clearSignupIntents, parseInviteParam, stashInviteIntentForOAuth } from '../lib/signupIntent';
 import { useAuth, IDLE_REASON_KEY } from '../lib/auth';
 import { startGoogleOneTap } from '../lib/googleOneTap';
 import { signInWithGooglePopup } from '../lib/googlePopup';
@@ -44,18 +45,20 @@ export default function Login() {
   // Errors bounced back from the backend OAuth flow (/login?error=…).
   const [searchParams] = useSearchParams();
   // Team-invitation links arrive as ?invite= — carry it through every
-  // in-app navigation so InviteAcceptance can consume it after sign-in.
-  const inviteParam = (() => {
-    const t = searchParams.get('invite');
-    return t ? `?invite=${encodeURIComponent(t)}` : '';
-  })();
+  // in-app navigation (and Google OAuth redirect fallback) so InviteAcceptance
+  // can consume it after sign-in.
+  const inviteToken = parseInviteParam(searchParams);
+  const inviteParam = inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : '';
   // An emailed reviewer invitation (/reviews/accept) sends people here with ?review=<grant id>: after sign-in they go
   // to /reviews (or confirm their email first), never into organisation set-up. Routing only; it grants nothing.
   const [reviewId] = useState(() => reviewIntent(searchParams));
   const toOnboarding = reviewId ? `/onboarding${reviewQuery(reviewId)}` : `/onboarding${inviteParam}`;
   const toOverview = reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`;
   useEffect(() => {
-    if (tenant) clearReviewIntent();
+    if (tenant) {
+      clearReviewIntent();
+      clearSignupIntents();
+    }
   }, [tenant]);
   useEffect(() => {
     const code = searchParams.get('error');
@@ -95,11 +98,13 @@ export default function Login() {
         const step = await completeExternalLogin(started as AuthTokens);
         if (step && step !== 'complete' && step !== 'none') {
           clearReviewIntent();
+          clearSignupIntents();
           nav(toOnboarding, { replace: true });
         } else if (step === 'none') {
           setError('Your session could not be restored. Please sign in again.');
         } else {
           clearReviewIntent();
+          clearSignupIntents();
           nav(toOverview, { replace: true });
         }
         return;
@@ -139,11 +144,13 @@ export default function Login() {
           const step = await completeExternalLogin(tokens as AuthTokens);
           if (step && step !== 'complete' && step !== 'none') {
             clearReviewIntent();
+            clearSignupIntents();
             nav(toOnboarding, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please sign in again.');
           } else {
             clearReviewIntent();
+            clearSignupIntents();
             nav(toOverview, { replace: true });
           }
         } catch {
@@ -200,6 +207,7 @@ export default function Login() {
     const first = (name || '').split(' ')[0];
     toast(`Welcome back${first ? `, ${first}` : ''}!`);
     clearReviewIntent();
+    clearSignupIntents();
 
     // Navigate from the server-resolved onboarding step (no stale state).
     if (onboarding && onboarding !== 'complete' && onboarding !== 'none') {
@@ -287,6 +295,7 @@ export default function Login() {
     try {
       const result = await signInWithGooglePopup();
       if (result.error === 'popup_blocked') {
+        if (inviteToken) stashInviteIntentForOAuth(inviteToken);
         window.location.href = '/api/v1/auth/google';
         return;
       }
@@ -306,11 +315,13 @@ export default function Login() {
           const step = await completeExternalLogin(tokens);
           if (step && step !== 'complete' && step !== 'none') {
             clearReviewIntent();
+            clearSignupIntents();
             nav(toOnboarding, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please sign in again.');
           } else {
             clearReviewIntent();
+            clearSignupIntents();
             nav(toOverview, { replace: true });
           }
         } catch {

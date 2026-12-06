@@ -118,7 +118,14 @@ def world(disposable_postgres_url, monkeypatch):
 def _assessed_org(world, plan="growth", **kw):
     org = world.make_org(plan, **kw)
     owner = world.make_person(org, "owner")
-    domain = world.make_domain(org, "assessed.snapshot.test")
+    # Verified domains are globally unique across organizations: keep the
+    # canonical name for the first org in a test and mint a unique name for
+    # additional orgs created in the same test.
+    taken = world.rows(
+        "SELECT 1 FROM domains WHERE lower(domain) = 'assessed.snapshot.test' AND verification_status = 'verified' LIMIT 1"
+    )
+    domain_name = f"assessed-{org[:8]}.snapshot.test" if taken else "assessed.snapshot.test"
+    domain = world.make_domain(org, domain_name)
     scan = world.make_scan(org, domain)
     finding = world.make_finding(org, domain, scan)
     return org, owner, domain, scan, finding

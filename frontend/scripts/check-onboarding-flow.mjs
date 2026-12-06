@@ -38,15 +38,28 @@ try {
       total_assets: 0, total_findings: 0, critical: 0, high: 0, medium: 0, low: 0,
     }, subscores: [], factors: [], recent_scans: recentScans,
   });
+  let verifySucceeds = false;
+  let addDomainConflict = false;
   await page.setRequestInterception(true);
   page.on('request', request => {
     const url = new URL(request.url());
+    if (url.origin !== origin) return void request.abort();
     if (!url.pathname.startsWith('/api/')) return void request.continue();
     if (request.method() === 'DELETE' && /\/domains\/[^/]+$/.test(url.pathname)) {
       const id = url.pathname.split('/').pop();
       deleteCalls.push(id);
       domains = domains.filter(d => d.id !== id);
       return void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ deleted: true }) });
+    }
+    if (request.method() === 'POST' && /\/domains\/[^/]+\/verify$/.test(url.pathname)) {
+      if (verifySucceeds) {
+        domains = domains.map(d => ({ ...d, verification_status: 'verified', verified_at: '2026-12-06T08:00:00Z' }));
+        return void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'verified', message: 'Domain verified!', details: { verified: true } }) });
+      }
+      return void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'pending', message: "We didn't find the verification TXT record at _cyphward.www.mycompany.ng yet.", details: { verified: false, hosts_checked: ['_cyphward.www.mycompany.ng', '_cyphward.mycompany.ng'] } }) });
+    }
+    if (request.method() === 'POST' && url.pathname.endsWith('/domains') && addDomainConflict) {
+      return void request.respond({ status: 409, contentType: 'application/json', body: JSON.stringify({ detail: 'taken.ng is already registered on Cyphward. If you believe it belongs to you, contact security@cyphward.com.' }) });
     }
     let body = {};
     let status = 200;
@@ -59,6 +72,9 @@ try {
       body = { access_token: 'mock-token', refresh_token: 'mock-refresh', user, expires_in: 3600 };
       if (refreshUnavailable) { status = 503; body = { detail: 'Temporary refresh outage' }; }
       if (delayRefresh) { delayedRefresh = request; return; }
+    }
+    else if (url.pathname.endsWith('/auth/exchange')) {
+      body = { access_token: 'mock-token', refresh_token: 'mock-refresh', user, expires_in: 3600 };
     }
     else if (url.pathname.endsWith('/members/invites/accept')) { status = 403; body = { detail: 'Verify first' }; }
     else if (url.pathname.endsWith('/auth/verification')) body = { email: user.email, verified: emailVerified };
@@ -189,12 +205,12 @@ try {
   await page.setViewport({ width: 320, height: 900 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
 
-  // The relative host must include the subdomain when editing a parent zone.
+  // The relative host must default to the parent zone for subdomains (www.mycompany.ng -> mycompany.ng -> _cyphward.www).
+  org.plan = 'scale';
   domains = [{ ...domains[0], domain: 'www.mycompany.ng' }];
   await page.goto(`${origin}/onboarding/verify-domain`);
   await page.waitForSelector('#dns-zone');
-  await page.$eval('#dns-zone', input => { input.value = ''; });
-  await page.type('#dns-zone', 'mycompany.ng');
+  assert.equal(await page.$eval('#dns-zone', input => input.value), 'mycompany.ng', 'Subdomain defaults DNS zone to registrable parent');
   // At 320px the fixed cookie notice can cover this button; click it directly.
   await page.$eval('button[aria-label="Copy DNS host name"]', button => button.click());
   assert.equal(await page.evaluate(() => window.__copied), '_cyphward.www');
@@ -205,6 +221,29 @@ try {
   await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('Denied'); }; });
   await page.$eval('button[aria-label="Copy DNS TXT value"]', button => button.click());
   await page.waitForFunction(() => document.body.textContent.includes('Select and copy the text'));
+
+  // Regression: verifying on /onboarding/verify-domain after a reload (when onboardingStep
+  // is already 'complete') must show the verified state and move cleanly to /onboarding/complete
+  // instead of redirecting prematurely to /domains.
+  verifySucceeds = true;
+  await page.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.includes("I'VE ADDED THE RECORD")).click());
+  await page.waitForFunction(() => document.body.textContent.includes('Domain verified'));
+  assert.equal(new URL(page.url()).pathname, '/onboarding/verify-domain');
+  await page.waitForFunction(() => location.pathname === '/onboarding/complete', { timeout: 4000 });
+  await page.waitForFunction(() => document.body.textContent.includes('Cloud Security is active on your plan'), { timeout: 5000 });
+  verifySucceeds = false;
+  org.plan = 'growth';
+  domains = [{ id: 'pending-domain', org_id: org.id, domain: 'mycompany.ng',
+    verification_status: 'pending', verification_token: 'secret-token', created_at: '2026-10-11T00:00:00Z' }];
+
+  // Regression: 409 domain-conflict detail surfaces cleanly on Add Domain instead of generic sign-in error.
+  addDomainConflict = true;
+  await page.goto(`${origin}/onboarding/add-domain`);
+  await page.waitForSelector('#domain');
+  await page.type('#domain', 'taken.ng');
+  await page.evaluate(() => [...document.querySelectorAll('button[type="submit"]')][0].click());
+  await page.waitForFunction(() => document.body.textContent.includes('security@cyphward.com'));
+  addDomainConflict = false;
 
   // Tablet navigation stays available while the desktop sidebar is hidden.
   await page.setViewport({ width: 820, height: 900 });
@@ -287,6 +326,38 @@ try {
   await delayedRefresh.respond({ status: 200, contentType: 'application/json', body: JSON.stringify({ access_token: 'late-token', refresh_token: 'late-refresh', user, expires_in: 3600 }) });
   await page.waitForFunction(() => window.__lateRefreshStatus === 409);
   assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('cyphward-session')).user.id), 'other-user');
+  // Regression (R2-H1): signed-out /auth/callback must preserve stashed plan intent
+  // across the Google redirect fallback, land on /onboarding/create-org?plan=scale with
+  // Scale preselected, and clear the stashed sessionStorage key once consumed.
+  hasOrg = false;
+  emailVerified = true;
+  const oauthPage = await browser.newPage();
+  oauthPage.on('pageerror', error => errors.push(error.message));
+  await oauthPage.setRequestInterception(true);
+  oauthPage.on('request', request => {
+    const url = new URL(request.url());
+    if (url.origin !== origin) return void request.abort();
+    if (!url.pathname.startsWith('/api/')) return void request.continue();
+    let body = {};
+    if (url.pathname.endsWith('/auth/exchange')) body = { access_token: 'mock-token', refresh_token: 'mock-refresh', user, expires_in: 3600 };
+    else if (url.pathname.endsWith('/auth/bootstrap')) body = { user, email_verified: true, memberships: [] };
+    else if (url.pathname.endsWith('/reviews/grants')) body = { grants: [] };
+    else if (url.pathname.includes('/notifications')) body = { notifications: [], unread_count: 0 };
+    void request.respond({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+  });
+  await oauthPage.goto(`${origin}/login`);
+  await oauthPage.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.setItem('cyphward-plan-intent', 'scale');
+  });
+  await oauthPage.goto(`${origin}/auth/callback?otc=test-otc`);
+  await oauthPage.waitForFunction(() => location.pathname === '/onboarding/create-org', { timeout: 10000 });
+  assert.equal(new URL(oauthPage.url()).searchParams.get('plan'), 'scale', 'OAuth callback preserves stashed plan=scale');
+  await oauthPage.waitForFunction(() => [...document.querySelectorAll('button[aria-pressed="true"]')].some(b => b.textContent.includes('Scale')));
+  assert.equal(await oauthPage.evaluate(() => sessionStorage.getItem('cyphward-plan-intent')), null, 'Stashed plan intent is cleared after OAuth callback consumes it');
+  await oauthPage.close();
+  hasOrg = true;
+
   assert.deepEqual(errors, []);
   console.log('PASS: onboarding/DNS/mobile navigation, setup checklist, first-run tour (auto-start, spotlight, skip, replay, 390px, never for established workspaces), branded delete confirm, no native dialogs, bootstrap and refresh outages, invitation preservation, concurrent refresh and late account-switch response');
 } finally {

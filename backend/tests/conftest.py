@@ -633,6 +633,13 @@ class FakeStore:
 
         if s.startswith("SELECT count(*) AS n FROM domains WHERE org_id = %s"):
             org_id = params[0]
+            if "NOT IN ('revoked', 'expired')" in s:
+                return [{"n": sum(
+                    1 for d in self.domains
+                    if d["org_id"] == org_id
+                    and d.get("verification_status") not in ("revoked", "expired")
+                    and d.get("revoked_at") is None
+                )}]
             return [{"n": sum(1 for d in self.domains if d["org_id"] == org_id)}]
 
         # Active-scan count (tenant lookup). The monthly-quota variant
@@ -1618,8 +1625,84 @@ class FakeStore:
                       if x["id"] == did and x["org_id"] == org_id), None)
             return [d] if d else []
 
+        if s.startswith("SELECT pg_advisory_xact_lock("):
+            return [{"pg_advisory_xact_lock": None}]
+
+        if s.startswith("SELECT verification_status, revoked_at FROM domains WHERE id = %s AND org_id = %s"):
+            did, org_id = params
+            return [
+                {"verification_status": d.get("verification_status"), "revoked_at": d.get("revoked_at")}
+                for d in self.domains
+                if d["id"] == did and d["org_id"] == org_id
+            ][:1]
+
+        if s.startswith("SELECT id FROM domains WHERE org_id = %s AND lower(domain) = %s") or s.startswith("SELECT id FROM domains WHERE org_id = %s AND domain = %s"):
+            org_id, dom = params
+            return [d for d in self.domains
+                    if d["org_id"] == org_id and d["domain"].lower() == str(dom).lower()][:1]
+
+        if s.startswith("SELECT id FROM domains WHERE lower(domain) = %s AND verification_status = 'verified' AND org_id <> %s"):
+            dom, org_id = params
+            return [d for d in self.domains
+                    if d["domain"].lower() == str(dom).lower()
+                    and d.get("verification_status") == "verified"
+                    and d["org_id"] != org_id][:1]
+
         if s.startswith("SELECT id FROM domains WHERE domain = %s"):
             return [d for d in self.domains if d["domain"] == params[0]][:1]
+
+        if s.startswith("INSERT INTO domains (org_id, domain, verification_status, verification_token)"):
+            org_id, dom, tok = params
+            row = {
+                "id": f"dom-{len(self.domains) + 1}",
+                "org_id": org_id,
+                "domain": dom,
+                "verification_status": "pending",
+                "verification_token": tok,
+                "verified_at": None,
+                "revoked_at": None,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            self.domains.append(row)
+            return [row.copy()]
+
+        if s.startswith("UPDATE domains SET verification_status = 'verified'"):
+            did, org_id = params
+            updated = []
+            for d in self.domains:
+                if (
+                    d["id"] == did
+                    and d["org_id"] == org_id
+                    and d.get("verification_status") == "pending"
+                    and d.get("revoked_at") is None
+                ):
+                    d["verification_status"] = "verified"
+                    d["verified_at"] = datetime.now(timezone.utc).isoformat()
+                    updated.append({"id": d["id"]})
+            return updated
+
+        if s.startswith("UPDATE domains SET verification_status = 'revoked'"):
+            dom, org_id = params
+            for d in self.domains:
+                if (
+                    d["domain"].lower() == str(dom).lower()
+                    and d["org_id"] != org_id
+                    and d.get("verification_status") == "pending"
+                    and d.get("revoked_at") is None
+                ):
+                    d["verification_status"] = "revoked"
+                    d["revoked_at"] = datetime.now(timezone.utc).isoformat()
+            return []
+
+        if s.startswith("UPDATE domains SET updated_at = now() WHERE id = %s AND org_id = %s"):
+            return []
+
+        if s.startswith("UPDATE domains SET verification_status = 'pending'"):
+            did, org_id = params
+            for d in self.domains:
+                if d["id"] == did and d["org_id"] == org_id:
+                    d["verification_status"] = "pending"
+            return []
 
         if s.startswith("SELECT id FROM domains WHERE id = %s AND org_id = %s"):
             did, org_id = params

@@ -37,9 +37,6 @@ export default function OnboardingLayout() {
     if (!organization || (path.endsWith('/verify-domain') && !primaryDomain)) {
       return <Navigate to="/onboarding/add-domain" replace />;
     }
-    if (path.endsWith('/verify-domain') && primaryDomain?.verification_status === 'verified') {
-      return <Navigate to="/domains" replace />;
-    }
     if (!['/onboarding/add-domain', '/onboarding/verify-domain', '/onboarding/complete'].includes(path)) {
       return <Navigate to={{ pathname: "/overview", search: location.search }} replace />;
     }

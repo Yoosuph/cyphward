@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { CheckCircle2, Loader2, AlertCircle, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { useToast } from '../../components/Toast';
@@ -17,12 +17,23 @@ export default function VerifyDomain() {
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [hostsChecked, setHostsChecked] = useState<string[]>([]);
   const [verified, setVerified] = useState(false);
   const [watching, setWatching] = useState(false);
   const [nextIn, setNextIn] = useState(RECHECK_SECONDS);
   const [autoChecks, setAutoChecks] = useState(0);
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  const redirectTimer = useRef<number | null>(null);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      if (redirectTimer.current !== null) {
+        window.clearTimeout(redirectTimer.current);
+        redirectTimer.current = null;
+      }
+    };
+  }, []);
 
   const check = useCallback(async (manual: boolean) => {
     if (busy) return;
@@ -34,16 +45,23 @@ export default function VerifyDomain() {
     if (result.ok && result.verified) {
       setWatching(false);
       setVerified(true);
+      setHostsChecked([]);
       toast('Domain verified!');
-      setTimeout(() => {
+      if (redirectTimer.current !== null) window.clearTimeout(redirectTimer.current);
+      redirectTimer.current = window.setTimeout(() => {
+        redirectTimer.current = null;
+        if (!mounted.current) return;
         completeOnboarding();
         nav('/onboarding/complete', { replace: true });
       }, 1200);
       return;
     }
+    setHostsChecked(result.hostsChecked || []);
     setError(result.error || "We can't see the TXT record yet. If you just saved it, that's normal: DNS changes can take a few minutes.");
     setNextIn(RECHECK_SECONDS);
-    if (manual) {
+    if (result.retryable === false) {
+      setWatching(false);
+    } else if (manual) {
       setAutoChecks(0);
       setWatching(true);
     }
@@ -66,6 +84,11 @@ export default function VerifyDomain() {
   }, [watching, busy, verified, nextIn, autoChecks, check]);
 
   if (!primaryDomain) return null;
+  // Stale visit to /onboarding/verify-domain for an already-verified domain:
+  // never kick out a user who just verified in this view (busy/verified).
+  if (!verified && !busy && primaryDomain.verification_status === 'verified') {
+    return <Navigate to="/domains" replace />;
+  }
   const domain = primaryDomain.domain;
 
   const handleSkip = () => {
@@ -109,7 +132,14 @@ export default function VerifyDomain() {
             : 'bg-red-500/10 border border-red-500/30 mono text-red-500'}`}
         >
           <AlertCircle size={14} className="flex-none mt-0.5" />
-          <span>{error}</span>
+          <div className="space-y-1 min-w-0">
+            <p>{error}</p>
+            {hostsChecked.length > 0 && (
+              <p className="text-[11px] opacity-85 break-all">
+                Checked: <span className="mono">{hostsChecked.slice(0, 3).join(', ')}</span>
+              </p>
+            )}
+          </div>
         </div>
       )}
 

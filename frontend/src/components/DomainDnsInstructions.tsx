@@ -1,28 +1,28 @@
 import { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { useToast } from './Toast';
-
-// Two-label public suffixes common for our customers (example.com.ng is a root domain).
-const TWO_LABEL_SUFFIXES = ['com.ng', 'org.ng', 'net.ng', 'edu.ng', 'gov.ng', 'name.ng', 'co.ke', 'or.ke', 'co.za', 'org.za', 'com.gh', 'co.uk', 'org.uk'];
-
-/** A root domain is almost always its own DNS zone; subdomains often are not. */
-function isRootDomain(domain: string) {
-  const labels = domain.split('.');
-  const suffix = labels.slice(-2).join('.');
-  return labels.length === 2 || (labels.length === 3 && TWO_LABEL_SUFFIXES.includes(suffix));
-}
+import {
+  cleanDomainInput,
+  defaultZoneForDomain,
+  formatVerificationValue,
+  isRootDomain,
+  isValidDnsZone,
+  relativeVerificationHost,
+} from '../lib/dnsZone';
 
 export default function DomainDnsInstructions({ domain, token }: { domain: string; token?: string }) {
-  const [zone, setZone] = useState(domain);
-  const [showZone, setShowZone] = useState(() => !isRootDomain(domain));
+  const cleanDomain = cleanDomainInput(domain);
+  const defaultZone = defaultZoneForDomain(cleanDomain);
+  const [zone, setZone] = useState(() => defaultZone);
+  const [showZone, setShowZone] = useState(() => !isRootDomain(cleanDomain));
   const [copied, setCopied] = useState<string | null>(null);
   const toast = useToast();
-  const dnsZone = zone.trim().toLowerCase().replace(/\.$/, '');
-  const validZone = !!dnsZone && (domain === dnsZone || domain.endsWith(`.${dnsZone}`));
-  const fullName = `_cyphward.${domain}`;
-  const prefix = validZone && domain !== dnsZone ? domain.slice(0, -(dnsZone.length + 1)) : '';
-  const host = prefix ? `_cyphward.${prefix}` : '_cyphward';
-  const value = token?.startsWith('cyphward-verification=') ? token : `cyphward-verification=${token || ''}`;
+  const dnsZone = cleanDomainInput(zone);
+  const validZone = isValidDnsZone(cleanDomain, dnsZone);
+  const fullName = `_cyphward.${cleanDomain}`;
+  const host = validZone ? relativeVerificationHost(cleanDomain, dnsZone) : '_cyphward';
+  const value = formatVerificationValue(token);
+  const acceptsParentApex = validZone && dnsZone === defaultZone && cleanDomain === `www.${dnsZone}`;
 
   const copy = async (text: string, kind: string) => {
     try {
@@ -37,7 +37,7 @@ export default function DomainDnsInstructions({ domain, token }: { domain: strin
 
   if (!token) return <p role="alert" className="text-xs text-accent">Verification instructions are unavailable. Reload this page to retrieve the domain's token.</p>;
 
-  const instructions = `Verify domain ownership for ${domain} on Cyphward.\nDNS zone: ${dnsZone}\nType: TXT\nName / Host: ${host}\nFull record name: ${fullName}\nValue: ${value}\nTTL: 300 seconds (or provider default)\nSave the record, then return to Cyphward and click Verify domain. DNS changes may take time to appear.`;
+  const instructions = `Verify domain ownership for ${cleanDomain} on Cyphward.\nDNS zone: ${dnsZone}\nType: TXT\nName / Host: ${host}\nFull record name: ${fullName}\nValue: ${value}\nTTL: 300 seconds (or provider default)\nSave the record, then return to Cyphward and click Verify domain. DNS changes may take time to appear.`;
   const row = (label: string, text: string, kind: string, ariaLabel: string) => (
     <div>
       <p className="text-[10px] mono text-soft">{label}</p>
@@ -61,7 +61,7 @@ export default function DomainDnsInstructions({ domain, token }: { domain: strin
           My DNS provider uses a different zone
         </button>
       )}
-      {!validZone && <p role="alert" className="text-xs text-accent">Enter {domain} or a parent DNS zone containing this domain.</p>}
+      {!validZone && <p role="alert" className="text-xs text-accent">Enter {cleanDomain} or a parent DNS zone containing this domain.</p>}
       <div className="p-3 bg-inset rounded border border-line space-y-1">
         <p className="text-[10px] mono text-soft">DNS RECORD TO ADD · TXT</p>
         {row('NAME / HOST', validZone ? host : 'Choose a valid DNS zone above', 'host', 'Copy DNS host name')}
@@ -69,7 +69,13 @@ export default function DomainDnsInstructions({ domain, token }: { domain: strin
         {row('VALUE', value, 'value', 'Copy DNS TXT value')}
         <p className="text-xs text-soft">TTL: 300 seconds, or your provider's default.</p>
       </div>
-      <p className="text-xs text-soft">If your provider appends the zone automatically, use Name / Host. If it expects the complete name, use Full record name. After saving, allow time for DNS to update, then verify. If you do not manage DNS, copy these instructions for your administrator and explore the dashboard while they complete setup.</p>
+      <p className="text-xs text-soft">
+        If your provider appends the zone automatically, use Name / Host. If it expects the complete name, use Full record name.
+        {acceptsParentApex && (
+          <> Already added <code className="mono text-ink">_cyphward</code> on <code className="mono text-ink">{dnsZone}</code>? Cyphward accepts that too.</>
+        )}{' '}
+        After saving, allow time for DNS to update, then verify. If you do not manage DNS, copy these instructions for your administrator and explore the dashboard while they complete setup.
+      </p>
       <button type="button" disabled={!validZone} onClick={() => copy(instructions, 'instructions')} className="btn w-full justify-center min-h-[44px]">
         <Copy size={14} /> COPY INSTRUCTIONS FOR MY DNS ADMIN
       </button>

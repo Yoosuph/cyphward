@@ -274,12 +274,12 @@ def _build_chat_context(org: Dict[str, Any]) -> Dict[str, Any]:
                 "domain": d.get("domain"),
                 "verified": d.get("verification_status") == "verified",
                 "verification_status": d.get("verification_status") or "pending",
-                # Only unverified domains need the DNS proof record — the bot
-                # can hand it over verbatim when someone asks how to verify.
+                # Only pending domains need the DNS proof record — never emit
+                # dead tokens for verified, revoked, or expired domains.
                 **(
-                    {}
-                    if d.get("verification_status") == "verified"
-                    else {"verification_token": d.get("verification_token")}
+                    {"verification_token": d.get("verification_token")}
+                    if d.get("verification_status") == "pending" and d.get("revoked_at") is None
+                    else {}
                 ),
             }
             for d in domains

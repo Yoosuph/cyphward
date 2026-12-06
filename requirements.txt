@@ -8,6 +8,7 @@ httpx>=0.27.0
 # Reads the pinned Nuclei templates to count a template's requests (scanner worker; installed in its image too)
 PyYAML>=6,<7
 dnspython>=2.6.0
+publicsuffixlist>=1.0.2
 inngest>=0.4.0
 pyjwt>=2.8.0
 cryptography>=42.0.0
