@@ -3,18 +3,59 @@ Cyphward Domains API Router
 Manages enterprise domains, cryptographic DNS TXT verification tokens, and verification status.
 Only VERIFIED domains may enter the scanning pipeline (spec §10, §40).
 """
+import re
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import List, Dict, Any, Optional
+import psycopg
 
+from backend.app.core import database
 from backend.app.core.database import execute_one, execute_query
-from backend.app.scanner.domain_verifier import generate_verification_token, verify_domain_dns_txt
+from backend.app.core.rate_limit import check_rate_limit
+from backend.app.scanner.domain_verifier import (
+    generate_verification_token,
+    is_public_suffix,
+    registrable_parent_zone,
+    verify_domain_dns_txt,
+)
 from backend.app.core.auth import get_current_org, require_admin, log_audit, membership_role
 from backend.app.core.suspension import require_active_admin
 from backend.app.billing.subscriptions import resolve_plan
 from backend.app.core.plans import require_quota, usage_for_org
 
 router = APIRouter(prefix="/api/v1/domains", tags=["Domains"])
+
+# Strict ASCII LDH DNS label & non-numeric TLD (rejects IPv4 literals, numeric
+# TLDs, and Unicode homographs before storing or querying DNS).
+_ASCII_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_ASCII_TLD_RE = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")
+
+# DNS verification fan-out budgets (PostgreSQL-backed, review M6).
+_VERIFY_DOMAIN_MAX = 15
+_VERIFY_ORG_MAX = 40
+_VERIFY_WINDOW_SECONDS = 300
+
+
+def _validate_domain_name(raw: str) -> str:
+    domain_clean = (raw or "").strip().lower()
+    if "://" in domain_clean:
+        domain_clean = domain_clean.split("://", 1)[1]
+    domain_clean = domain_clean.split("/")[0].split("?")[0].split("#")[0].split(":")[0].rstrip(".")
+
+    labels = domain_clean.split(".") if domain_clean else []
+    if (
+        not domain_clean
+        or len(labels) < 2
+        or len(domain_clean) > 253
+        or not all(_ASCII_LABEL_RE.match(label) for label in labels)
+        or not _ASCII_TLD_RE.match(labels[-1])
+        or is_public_suffix(domain_clean)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid domain name '{raw}'. Please provide a valid registrable domain name.",
+        )
+    return domain_clean
 
 
 class AddDomainRequest(BaseModel):
@@ -162,23 +203,24 @@ def add_domain(
     org: Dict[str, Any] = Depends(require_active_admin),
 ) -> Dict[str, Any]:
     """Register a new domain and generate a sovereign DNS TXT verification token."""
-    domain_clean = req.domain.strip().lower()
-    if "://" in domain_clean:
-        domain_clean = domain_clean.split("://")[1]
-    domain_clean = domain_clean.split("/")[0].split(":")[0]
-
-    if not domain_clean or "." not in domain_clean or " " in domain_clean or len(domain_clean) > 253:
-        raise HTTPException(status_code=400, detail=f"Invalid domain name '{req.domain}'. Please provide a valid fully qualified domain name.")
+    domain_clean = _validate_domain_name(req.domain)
 
     token = generate_verification_token()
 
-    existing = execute_one("SELECT id FROM domains WHERE org_id = %s AND domain = %s", (org["id"], domain_clean))
+    existing = execute_one(
+        "SELECT id FROM domains WHERE org_id = %s AND lower(domain) = %s",
+        (org["id"], domain_clean),
+    )
     if existing:
         raise HTTPException(status_code=400, detail=f"Domain {domain_clean} is already added.")
 
-    # One domain, one organisation: a name registered anywhere on the platform is refused.
-    # The message does not say who holds it.
-    held_elsewhere = execute_one("SELECT id FROM domains WHERE domain = %s", (domain_clean,))
+    # One verified domain, one organisation: an unverified pending claim from an
+    # abandoned workspace must never block the real owner from registering and
+    # proving DNS control. The message does not say who holds a verified domain.
+    held_elsewhere = execute_one(
+        "SELECT id FROM domains WHERE lower(domain) = %s AND verification_status = 'verified' AND org_id <> %s",
+        (domain_clean, org["id"]),
+    )
     if held_elsewhere:
         raise HTTPException(status_code=409, detail=(
             f"{domain_clean} is already registered on Cyphward. "
@@ -188,23 +230,36 @@ def add_domain(
     # Plan entitlement: domain-count limit (review P1 line 33).
     require_quota(org, "domains")
 
-    created = execute_one("""
-        INSERT INTO domains (org_id, domain, verification_status, verification_token)
-        VALUES (%s, %s, 'pending', %s)
-        RETURNING *;
-    """, (org["id"], domain_clean, token))
+    try:
+        created = execute_one("""
+            INSERT INTO domains (org_id, domain, verification_status, verification_token)
+            VALUES (%s, %s, 'pending', %s)
+            RETURNING *;
+        """, (org["id"], domain_clean, token))
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(status_code=400, detail=f"Domain {domain_clean} is already added.")
 
     log_audit(org["id"], org.get("current_user_id"), "domain.added", "domain", str(created["id"]),
               {"domain": domain_clean})
+
+    parent_zone = registrable_parent_zone(domain_clean)
+    if parent_zone and domain_clean.endswith(f".{parent_zone}"):
+        sub_prefix = domain_clean[: -(len(parent_zone) + 1)]
+        relative_host = f"_cyphward.{sub_prefix}"
+        suggested_zone = parent_zone
+    else:
+        relative_host = "_cyphward"
+        suggested_zone = domain_clean
 
     return {
         "message": f"Domain {domain_clean} added. Configure DNS TXT record to complete verification.",
         "domain": created,
         "dns_instructions": {
             "record_type": "TXT",
-            # Relative host when the selected DNS zone is this domain.
-            # Parent zones require the UI to include the subdomain prefix.
-            "host": "_cyphward",
+            "zone": suggested_zone,
+            # Relative host for the suggested DNS zone (e.g. `_cyphward` for
+            # root domains, `_cyphward.www` for `www.example.com` in `example.com`).
+            "host": relative_host,
             "full_name": f"_cyphward.{domain_clean}",
             "value": f"cyphward-verification={token}",
             "ttl": 300,
@@ -226,26 +281,112 @@ async def verify_domain(
         raise HTTPException(status_code=404, detail="Domain not found.")
 
     domain_name = domain_row["domain"]
+    domain_lower = domain_name.strip().lower()
     token = domain_row["verification_token"]
 
-    if domain_row["verification_status"] == "verified":
+    if domain_row["verification_status"] == "verified" and domain_row.get("revoked_at") is None:
         return {
             "status": "verified",
             "message": f"Domain {domain_name} is already verified.",
             "details": {"domain": domain_name, "verified": True},
         }
 
+    if domain_row["verification_status"] in ("revoked", "expired") or domain_row.get("revoked_at") is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{domain_name} can no longer be verified from this entry. Remove it and add it again if you control this domain.",
+        )
+
+    verified_elsewhere = execute_one(
+        "SELECT id FROM domains WHERE lower(domain) = %s AND verification_status = 'verified' AND org_id <> %s",
+        (domain_lower, org["id"]),
+    )
+    if verified_elsewhere:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{domain_name} is already registered on Cyphward. "
+                "If you believe it belongs to you, contact security@cyphward.com."
+            ),
+        )
+
+    # Bound DNS/DoH fan-out per domain and per workspace before network calls.
+    check_rate_limit(f"domain-verify:{org['id']}:{domain_id}", _VERIFY_DOMAIN_MAX, _VERIFY_WINDOW_SECONDS)
+    check_rate_limit(f"domain-verify-org:{org['id']}", _VERIFY_ORG_MAX, _VERIFY_WINDOW_SECONDS)
+
     check_result = await verify_domain_dns_txt(domain_name, token)
     is_verified = bool(check_result.get("verified"))
 
     if is_verified:
-        execute_query("""
-            UPDATE domains
-            SET verification_status = 'verified', verified_at = now(), updated_at = now()
-            WHERE id = %s AND org_id = %s
-        """, (domain_id, org["id"]))
+        try:
+            with database.get_db() as conn:
+                with conn.transaction():
+                    # Serialize verification commits per domain across orgs so
+                    # concurrent verifiers never deadlock on heap/index locks.
+                    conn.execute(
+                        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                        (f"domain-verify:{domain_lower}",),
+                    )
+                    still_taken = conn.execute(
+                        "SELECT id FROM domains WHERE lower(domain) = %s AND verification_status = 'verified' AND org_id <> %s",
+                        (domain_lower, org["id"]),
+                    ).fetchone()
+                    if still_taken:
+                        raise HTTPException(
+                            status_code=409,
+                            detail=(
+                                f"{domain_name} is already registered on Cyphward. "
+                                "If you believe it belongs to you, contact security@cyphward.com."
+                            ),
+                        )
+                    updated = conn.execute(
+                        """
+                        UPDATE domains
+                        SET verification_status = 'verified', verified_at = now(), updated_at = now()
+                        WHERE id = %s AND org_id = %s
+                          AND verification_status = 'pending' AND revoked_at IS NULL
+                        RETURNING id
+                        """,
+                        (domain_id, org["id"]),
+                    ).fetchone()
+                    if not updated:
+                        current = conn.execute(
+                            "SELECT verification_status, revoked_at FROM domains WHERE id = %s AND org_id = %s",
+                            (domain_id, org["id"]),
+                        ).fetchone()
+                        if not current:
+                            raise HTTPException(status_code=404, detail="Domain not found.")
+                        if current.get("verification_status") == "verified" and current.get("revoked_at") is None:
+                            return {
+                                "status": "verified",
+                                "message": f"Domain {domain_name} is already verified.",
+                                "details": check_result,
+                            }
+                        raise HTTPException(
+                            status_code=409,
+                            detail=f"{domain_name} can no longer be verified from this entry. Remove it and add it again if you control this domain.",
+                        )
+                    # Revoke any competing unverified claims in other workspaces.
+                    conn.execute(
+                        """
+                        UPDATE domains
+                        SET verification_status = 'revoked', revoked_at = now(), updated_at = now()
+                        WHERE lower(domain) = %s AND org_id <> %s
+                          AND verification_status = 'pending' AND revoked_at IS NULL
+                        """,
+                        (domain_lower, org["id"]),
+                    )
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"{domain_name} is already registered on Cyphward. "
+                    "If you believe it belongs to you, contact security@cyphward.com."
+                ),
+            )
+
         log_audit(org["id"], org.get("current_user_id"), "domain.verified", "domain", domain_id,
-                  {"domain": domain_name})
+                  {"domain": domain_name, "matched_host": check_result.get("matched_host")})
 
         return {
             "status": "verified",
@@ -253,14 +394,21 @@ async def verify_domain(
             "details": check_result
         }
 
-    # Stays pending per spec lifecycle (PENDING -> VERIFIED / EXPIRED / REVOKED)
+    # Touch updated_at only if the row is still pending & unrevoked so a slow
+    # failed lookup can never downgrade a concurrent verify or resurrect a revoke.
     execute_query(
-        "UPDATE domains SET verification_status = 'pending', updated_at = now() WHERE id = %s AND org_id = %s",
+        """
+        UPDATE domains
+        SET updated_at = now()
+        WHERE id = %s AND org_id = %s
+          AND verification_status = 'pending' AND revoked_at IS NULL
+        """,
         (domain_id, org["id"]),
     )
+    primary_host = (check_result.get("hosts_checked") or [f"_cyphward.{domain_name}"])[0]
     return {
         "status": "pending",
-        "message": f"Verification failed for {domain_name}. Expected DNS TXT record with '{token}' was not detected.",
+        "message": f"We didn't find the verification TXT record at {primary_host} yet. Check the record name and value, then try again in a few minutes.",
         "details": check_result
     }
 

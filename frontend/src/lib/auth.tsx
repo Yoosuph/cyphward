@@ -26,6 +26,8 @@ type OnboardingStepValue = 'none' | 'verify_email' | 'create_org' | 'add_domain'
 import type { Tenant } from '../types';
 import { clearPageCache } from './pageCache';
 import { clearReviewIntent } from './reviewIntent';
+import { clearSignupIntents } from './signupIntent';
+import { humanError } from '../components/ui/StatePanels';
 
 const KEY = 'cyphward-tenant';
 const SIGNOUT_KEY = 'cyphward-signed-out';
@@ -103,7 +105,7 @@ interface Auth {
   signOut: () => Promise<void>;
   createOrganization: (name: string, plan: string) => Promise<{ ok: boolean; error?: string }>;
   addPrimaryDomain: (domain: string) => Promise<{ ok: boolean; error?: string }>;
-  verifyDomain: () => Promise<{ ok: boolean; verified: boolean; error?: string }>;
+  verifyDomain: () => Promise<{ ok: boolean; verified: boolean; error?: string; hostsChecked?: string[]; retryable?: boolean }>;
   completeOnboarding: () => void;
   refreshOnboarding: () => Promise<OnboardingStepValue>;
   refreshAfterInviteAccept: (orgId: string) => Promise<OnboardingStepValue>;
@@ -180,8 +182,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {}
   };
 
-  const clearAuthState = () => {
+  const clearAuthState = (clearIntents = true) => {
     clearPageCache();
+    if (clearIntents) {
+      clearReviewIntent();
+      clearSignupIntents();
+    }
     setBootstrapError(null);
     pendingOrgIdRef.current = undefined;
     setUser(null);
@@ -200,6 +206,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const previousUserId = loadSession()?.user.id || user?.id;
     if (previousUserId !== tokens.user.id) {
       pendingOrgIdRef.current = undefined;
+      if (previousUserId) {
+        clearReviewIntent();
+        clearSignupIntents();
+      }
       // Never render another account's workspace while bootstrap is loading.
       setTenant(null);
       setOrganization(null);
@@ -240,6 +250,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setOnboardingStep('verify_email');
       return 'verify_email';
     }
+
+    // Queue the one-time welcome email only after the inbox address is proven.
+    maybeSendWelcome(boot.user?.id);
 
     const first = (() => {
       const all = boot.memberships || [];
@@ -288,7 +301,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       (b.created_at || '').localeCompare(a.created_at || '')
     );
     const verified = domains.filter((d) => d.verification_status === 'verified');
-    setPrimaryDomain(verified[0] ?? domains[0] ?? null);
+    const pending = domains.filter((d) => d.verification_status === 'pending' || d.verification_status === 'failed');
+    setPrimaryDomain(verified[0] ?? pending[0] ?? null);
     // Email and a workspace unlock the dashboard. Verification is required
     // only for scanning, and unfinished DNS setup remains available there.
     localStorage.removeItem(ONBOARDING_KEY);
@@ -356,7 +370,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const stored = loadSession();
         if (!stored) {
-          clearAuthState();
+          // Signed-out cold load (including /auth/callback and /login?review=...):
+          // preserve any stashed OAuth/review intents so the callback can consume them.
+          clearAuthState(false);
           return;
         }
         setUser(stored.user);
@@ -377,6 +393,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = async () => {
     clearPageCache();
     clearReviewIntent();
+    clearSignupIntents();
     setBootstrapError(null);
     pendingOrgIdRef.current = undefined;
     try {
@@ -485,7 +502,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const tokens = data as AuthTokens;
       beginSession(tokens);
       const onboarding = await reloadState();
-      maybeSendWelcome(tokens.user.id);
       const name = (tokens.user.full_name || '').trim() || cleanEmail.split('@')[0] || '';
       return { ok: true, name, onboarding };
     } catch (e) {
@@ -504,7 +520,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem(SIGNOUT_KEY);
       localStorage.removeItem(IDLE_REASON_KEY);
       const onboarding = await reloadState();
-      maybeSendWelcome(tokens.user.id);
       const name = (tokens.user.full_name || '').trim();
       return { ok: true, name, onboarding };
     } catch (e) {
@@ -532,10 +547,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       // Our backend creates the account AND the session immediately; email
       // verification happens via the Brevo OTP onboarding step (no separate
-      // "confirm your email" screen).
+      // "confirm your email" screen). Welcome mail is sent once email is verified.
       const tokens = await registerRequest(cleanEmail, password, name);
       beginSession(tokens);
-      maybeSendWelcome(tokens.user.id);
       const onboarding = await reloadState();
       return { ok: true, needsOnboarding: onboarding !== 'complete', onboarding };
     } catch (e) {
@@ -548,7 +562,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const completeExternalLogin = async (tokens: AuthTokens): Promise<OnboardingStepValue> => {
     beginSession(tokens);
     localStorage.removeItem(SIGNOUT_KEY);
-    maybeSendWelcome(tokens.user.id);
     return reloadState();
   };
 
@@ -581,7 +594,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(ONBOARDING_KEY, 'add_domain');
       return { ok: true };
     } catch (e: any) {
-      return { ok: false, error: e.message || 'Failed to create organization' };
+      return { ok: false, error: humanError(e, 'Could not create the workspace. Please try again.') };
     }
   };
 
@@ -600,13 +613,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.setItem(ONBOARDING_KEY, 'verify_domain');
       return { ok: true };
     } catch (e: any) {
-      return { ok: false, error: e.message || 'Failed to add domain' };
+      return { ok: false, error: humanError(e, 'Could not add this domain. Check the name and try again.') };
     }
   };
 
-  const verifyDomain = async (): Promise<{ ok: boolean; verified: boolean; error?: string }> => {
+  const verifyDomain = async (): Promise<{ ok: boolean; verified: boolean; error?: string; hostsChecked?: string[]; retryable?: boolean }> => {
     if (!primaryDomain) {
-      return { ok: false, verified: false, error: 'No primary domain to verify' };
+      return { ok: false, verified: false, error: 'No primary domain to verify', retryable: false };
     }
 
     try {
@@ -622,21 +635,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return { ok: true, verified: true };
       }
 
+      const hostsChecked = Array.isArray(apiResult?.details?.hosts_checked)
+        ? (apiResult.details.hosts_checked as string[])
+        : undefined;
+
       if (apiResult && apiResult.details && !apiResult.details.verified) {
         return {
           ok: false,
           verified: false,
-          error: apiResult.message || 'DNS TXT record not found. Please ensure record has propagated and retry.'
+          error: apiResult.message || 'DNS TXT record not found. Please ensure the record has propagated and retry.',
+          hostsChecked,
+          retryable: true,
         };
       }
 
       return {
         ok: false,
         verified: false,
-        error: 'DNS TXT record could not be verified yet. Propagation may take a few minutes.'
+        error: 'DNS TXT record could not be verified yet. Propagation may take a few minutes.',
+        hostsChecked,
+        retryable: true,
       };
     } catch (e: any) {
-      return { ok: false, verified: false, error: e.message || 'Verification request failed' };
+      const status = typeof e?.status === 'number' ? e.status : undefined;
+      // Terminal 4xx responses (revoked/conflict/forbidden/not found) must not trigger auto-polling.
+      const retryable = status === undefined || status >= 500;
+      return {
+        ok: false,
+        verified: false,
+        error: humanError(e, 'Could not check your DNS record right now. Try again in a moment.'),
+        retryable,
+      };
     }
   };
 

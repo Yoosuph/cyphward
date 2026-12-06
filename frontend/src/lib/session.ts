@@ -65,6 +65,13 @@ export function saveSession(tokens: AuthTokens): void {
         localStorage.removeItem(key);
         sessionStorage.removeItem(key);
       }
+      // Clear stashed redirect intents only when switching between two accounts,
+      // never on a fresh login from a signed-out state (AuthCallback consumes them).
+      if (previous?.user.id) {
+        for (const key of ['cyphward-plan-intent', 'cyphward-invite-intent', 'cyphward-review-intent']) {
+          sessionStorage.removeItem(key);
+        }
+      }
     }
     const enriched: AuthTokens = {
       ...tokens,

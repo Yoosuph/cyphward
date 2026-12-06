@@ -122,6 +122,10 @@ async def send_welcome_email(
     if not email:
         raise HTTPException(status_code=400, detail="Account has no email address on file.")
 
+    # Never send welcome mail to an unverified inbox address.
+    if not user.get("email_verified_at"):
+        return {"sent": False, "reason": "email_unverified"}
+
     now = time.time()
     try:
         check_rate_limit(f"welcome:{user['id']}", _WELCOME_MAX_SENDS, _WELCOME_WINDOW_SECONDS)

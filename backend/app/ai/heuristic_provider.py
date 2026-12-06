@@ -236,18 +236,28 @@ class HeuristicAIProvider(AIProvider):
                 )
                 pending = [
                     d for d in domains
-                    if not d.get("verified") and d.get("verification_token")
+                    if d.get("verification_status") == "pending" and d.get("verification_token")
                 ]
                 if "verif" in q_lower and pending:
+                    from backend.app.scanner.domain_verifier import registrable_parent_zone
+
                     d0 = pending[0]
+                    dom_name = str(d0.get("domain") or "").strip().lower()
+                    tok = str(d0.get("verification_token") or "").strip()
+                    txt_val = tok if tok.startswith("cyphward-verification=") else f"cyphward-verification={tok}"
+                    parent = registrable_parent_zone(dom_name)
+                    if parent and dom_name.endswith(f".{parent}"):
+                        rel_host = f"_cyphward.{dom_name[: -(len(parent) + 1)]}"
+                    else:
+                        rel_host = "_cyphward"
                     answer += (
-                        f"\n\nTo verify **{d0.get('domain')}**, add this TXT record at your DNS provider:\n\n"
+                        f"\n\nTo verify **{dom_name}**, add this TXT record at your DNS provider:\n\n"
                         f"```dns\n"
-                        f"Host:  @\n"
+                        f"Host:  {rel_host}  (full name: _cyphward.{dom_name})\n"
                         f"Type:  TXT\n"
-                        f"Value: {d0.get('verification_token')}\n"
+                        f"Value: {txt_val}\n"
                         f"```\n\n"
-                        f"DNS changes take a few minutes to a few hours. Then hit **Verify** on the Domains page."
+                        f"DNS changes take a few minutes. Then click **Check now** on the Domains page."
                     )
                 elif pending:
                     answer += "\n\nWant to verify the unverified one, or check something specific?"

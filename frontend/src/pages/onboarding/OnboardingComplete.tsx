@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, Radar } from 'lucide-react';
+import { CheckCircle2, Cloud, Radar } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { launchScan } from '../../lib/api';
 
@@ -11,6 +11,7 @@ export default function OnboardingComplete() {
   const [error, setError] = useState('');
   const canScan = primaryDomain?.verification_status === 'verified';
   const canManage = ['owner', 'admin'].includes(organization?.membership_role || 'member');
+  const hasCloudSecurity = organization?.plan === 'scale' || organization?.plan === 'enterprise';
 
   const handleScan = async () => {
     if (!canManage || !canScan || !primaryDomain || busy) return;
@@ -82,6 +83,25 @@ export default function OnboardingComplete() {
         {busy ? 'STARTING SCAN…' : canScan ? 'START FIRST SCAN' : primaryDomain ? 'VERIFY DOMAIN' : 'ADD DOMAIN'}
       </button>}
       {canManage && canScan && <p className="text-xs text-soft">Starting a scan uses one scan from your workspace's monthly allowance. Results will appear on the Scans page.</p>}
+
+      {hasCloudSecurity && (
+        <div className="p-3.5 bg-inset rounded border border-line text-left space-y-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-ink">
+            <Cloud size={14} className="text-accent shrink-0" />
+            <span>Cloud Security is active on your plan</span>
+          </div>
+          <p className="text-xs text-soft">
+            Connect read-only AWS IAM roles or Microsoft 365 tenants to check internal cloud security alongside your public domains.
+          </p>
+          <button
+            type="button"
+            onClick={() => nav('/cloud-security', { replace: true })}
+            className="btn btn-ghost w-full justify-center text-xs"
+          >
+            OPEN CLOUD SECURITY →
+          </button>
+        </div>
+      )}
 
       <button
         onClick={() => nav('/', { replace: true })}

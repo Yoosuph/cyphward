@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertCircle } from 'lucide-react';
-import { clearReviewIntent, reviewIntent, reviewQuery, reviewsPath } from '../lib/reviewIntent';
+import { clearReviewIntent, reviewIntent, reviewsPath } from '../lib/reviewIntent';
+import { takeStashedInviteIntent, takeStashedPlanIntent } from '../lib/signupIntent';
 import { useAuth } from '../lib/auth';
 import { exchangeOtp, mfaStart, mfaVerify } from '../lib/api';
 import StrataField from '../components/StrataField';
@@ -23,18 +24,28 @@ export default function AuthCallback() {
   const started = useRef(false);
 
   const finishWithTokens = async (tokens: Parameters<typeof completeExternalLogin>[0]) => {
-    const step = await completeExternalLogin(tokens);
-    // The Google redirect drops the query, so a reviewer invitation's intent comes from this tab's storage.
-    // Clear auth-origin storage once consumed so later logins in this tab are never redirected.
+    // Consume OAuth-stashed intents before completeExternalLogin writes the
+    // session, so they survive the signed-out Google redirect and are cleared
+    // once consumed (never leaking into later logins in this tab).
     const reviewId = reviewIntent('');
+    const stashedPlan = takeStashedPlanIntent();
+    const stashedInvite = takeStashedInviteIntent();
+    const step = await completeExternalLogin(tokens);
+    const carry = new URLSearchParams();
+    if (stashedInvite) carry.set('invite', stashedInvite);
+    if (stashedPlan) carry.set('plan', stashedPlan);
+    if (reviewId) carry.set('review', reviewId);
+    const carryStr = carry.toString() ? `?${carry.toString()}` : '';
+    const inviteQuery = stashedInvite ? `?invite=${encodeURIComponent(stashedInvite)}` : '';
+
     if (step && step !== 'complete' && step !== 'none') {
       clearReviewIntent();
-      nav(`/onboarding${reviewQuery(reviewId)}`, { replace: true });
+      nav(`/onboarding${carryStr}`, { replace: true });
     } else if (step === 'none') {
       setError('Your session could not be restored. Please sign in again.');
     } else {
       clearReviewIntent();
-      nav(reviewId ? reviewsPath(reviewId) : '/overview', { replace: true });
+      nav(reviewId ? reviewsPath(reviewId) : `/overview${inviteQuery}`, { replace: true });
     }
   };
 

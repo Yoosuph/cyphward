@@ -131,8 +131,8 @@ export async function addDomain(domain: string): Promise<{ domain: Domain; dns_i
   const data = await apiFetch<{ domain: Domain; dns_instructions: any }>('/domains', {
     method: 'POST',
     body: JSON.stringify({ domain }),
-  });
-  if (!data) throw new Error('Failed to add domain. Ensure you are signed in.');
+  }, true);
+  if (!data) throw new Error('Failed to add domain. Please try again.');
   return data;
 }
 
@@ -140,7 +140,7 @@ export async function verifyDomain(domainId: string): Promise<{ status: string; 
   const data = await apiFetch<{ status: string; message: string; details: any }>(`/domains/${domainId}/verify`, {
     method: 'POST',
     body: JSON.stringify({}),
-  });
+  }, true);
   if (!data) throw new Error('Domain verification request failed. Please try again.');
   return data;
 }
@@ -335,7 +335,7 @@ export async function createOrganization(payload: {
   return apiFetch('/organizations', {
     method: 'POST',
     body: JSON.stringify(payload),
-  });
+  }, true);
 }
 
 export async function listMyOrganizations(): Promise<any[] | null> {

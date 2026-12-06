@@ -1,17 +1,9 @@
 import { FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowRight, Globe, AlertCircle, Info } from 'lucide-react';
+import { ArrowRight, AlertCircle, Info, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { useToast } from '../../components/Toast';
-
-/** Accept pasted URLs: drop scheme, path, port and a trailing dot. */
-function cleanInput(value: string) {
-  return value.trim().toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/[/?#].*$/, '')
-    .replace(/:\d+$/, '')
-    .replace(/\.$/, '');
-}
+import { cleanDomainInput, isRootDomain } from '../../lib/dnsZone';
 
 export default function AddDomain() {
   const { addPrimaryDomain, organization, completeOnboarding } = useAuth();
@@ -22,15 +14,16 @@ export default function AddDomain() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  const cleaned = cleanDomainInput(domain);
+  const hasCloudSecurity = organization?.plan === 'scale' || organization?.plan === 'enterprise';
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (busy || !domain.trim()) return;
     setBusy(true);
     setError('');
 
-    const cleanDomain = cleanInput(domain);
-
-    const result = await addPrimaryDomain(cleanDomain);
+    const result = await addPrimaryDomain(cleaned);
 
     if (!result.ok) {
       setBusy(false);
@@ -73,11 +66,11 @@ export default function AddDomain() {
           autoCapitalize="none"
           spellCheck={false}
         />
-        {cleanInput(domain).startsWith('www.') && cleanInput(domain).split('.').length > 2 && (
+        {cleaned.startsWith('www.') && !isRootDomain(cleaned) && (
           <p className="text-xs text-soft mt-1.5">
-            Most people mean the root domain.{' '}
-            <button type="button" className="text-accent underline" onClick={() => setDomain(cleanInput(domain).slice(4))}>
-              Use {cleanInput(domain).slice(4)} instead
+            Most people mean the root domain (scans www, mail, and SPF/DMARC too).{' '}
+            <button type="button" className="text-accent underline" onClick={() => setDomain(cleaned.slice(4))}>
+              Use {cleaned.slice(4)} instead
             </button>
           </p>
         )}
@@ -89,6 +82,15 @@ export default function AddDomain() {
           Next you'll add one DNS record to prove you own this domain. If someone else manages your DNS, you can copy the instructions for them.
         </span>
       </div>
+
+      {hasCloudSecurity && (
+        <div className="p-3 bg-inset rounded border border-line text-xs text-soft flex items-start gap-2">
+          <ShieldCheck size={14} className="text-ok flex-none mt-0.5" />
+          <span>
+            Your plan also includes <strong className="text-ink">Cloud Security</strong> for AWS and Microsoft 365. You can connect accounts anytime after opening your dashboard.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="p-3 bg-red-500/10 border border-red-500/30 rounded text-xs mono text-red-500 flex items-start gap-2">

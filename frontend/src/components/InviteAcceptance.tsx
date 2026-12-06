@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { useToast } from './Toast';
 import { acceptInvite } from '../lib/api';
+import { clearSignupIntents } from '../lib/signupIntent';
 
 /**
  * Consumes an ?invite=<token> query param (the emailed team-invitation link).
@@ -33,6 +34,7 @@ export default function InviteAcceptance() {
   const token = new URLSearchParams(location.search).get('invite');
 
   const dropInviteParam = () => {
+    clearSignupIntents();
     const qs = new URLSearchParams(location.search);
     qs.delete('invite');
     nav({ search: qs.toString() ? `?${qs.toString()}` : '' }, { replace: true });

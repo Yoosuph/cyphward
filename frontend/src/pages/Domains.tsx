@@ -28,6 +28,7 @@ import { EmptyPanel, ErrorPanel, humanError } from '../components/ui/StatePanels
 import { useOrgZone } from '../lib/orgZone';
 import { fmtDayZone } from './compliance/shared';
 import DomainDnsInstructions from '../components/DomainDnsInstructions';
+import { cleanDomainInput, formatVerificationValue, isRootDomain, relativeVerificationHost } from '../lib/dnsZone';
 import { writeGuard } from '../lib/suspension';
 import { useOrgSuspended } from '../lib/useOrgSuspended';
 
@@ -59,6 +60,16 @@ export default function Domains() {
   // "How to verify" modal — DNS steps + inline check result
   const [instructionModal, setInstructionModal] = useState<Domain | null>(null);
   const [modalCheck, setModalCheck] = useState<'idle' | 'checking' | 'failed' | 'verified'>('idle');
+  const [modalDiagnostic, setModalDiagnostic] = useState<{ message?: string; hostsChecked?: string[] } | null>(null);
+  const modalCloseTimer = useRef<number | null>(null);
+
+  const clearModalTimer = () => {
+    if (modalCloseTimer.current !== null) {
+      window.clearTimeout(modalCloseTimer.current);
+      modalCloseTimer.current = null;
+    }
+  };
+  useEffect(() => () => clearModalTimer(), []);
   // Manually monitored hosts per domain (probed every scan).
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [hostsByDomain, setHostsByDomain] = useState<Record<string, { id: string; hostname: string }[]>>({});
@@ -100,15 +111,17 @@ export default function Domains() {
 
   const handleAddDomain = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newDomainInput.trim()) return;
+    const cleaned = cleanDomainInput(newDomainInput);
+    if (!cleaned) return;
 
     setAdding(true);
     try {
-      const res = await addDomain(newDomainInput.trim());
+      const res = await addDomain(cleaned);
       toast('Domain added. Follow the steps to verify it.');
       setAddModalOpen(false);
       setNewDomainInput('');
       setModalCheck('idle');
+      setModalDiagnostic(null);
       setInstructionModal(res.domain);
       await loadDomains();
     } catch (err) {
@@ -119,27 +132,39 @@ export default function Domains() {
   };
 
   const openInstructions = (dom: Domain) => {
+    clearModalTimer();
     setModalCheck('idle');
+    setModalDiagnostic(null);
     setInstructionModal(dom);
   };
 
   const handleVerify = async (domain: Domain, fromModal = false) => {
+    clearModalTimer();
     setVerifyingId(domain.id);
-    if (fromModal) setModalCheck('checking');
+    if (fromModal) {
+      setModalCheck('checking');
+      setModalDiagnostic(null);
+    }
     try {
       const res = await verifyDomain(domain.id);
       if (res.status === 'verified') {
         toast(`${domain.domain} is verified.`);
+        setModalDiagnostic(null);
         if (fromModal) {
           setModalCheck('verified');
-          window.setTimeout(() => {
+          modalCloseTimer.current = window.setTimeout(() => {
+            modalCloseTimer.current = null;
             setInstructionModal(null);
-            loadDomains();
+            void loadDomains();
           }, 900);
         } else {
           await loadDomains();
         }
       } else {
+        const hostsChecked = Array.isArray(res.details?.hosts_checked)
+          ? (res.details.hosts_checked as string[])
+          : undefined;
+        setModalDiagnostic({ message: res.message, hostsChecked });
         if (fromModal) {
           setModalCheck('failed');
         } else {
@@ -151,7 +176,9 @@ export default function Domains() {
         await loadDomains();
       }
     } catch (err) {
-      toast(humanError(err, 'We could not check right now. Try again in a moment.'));
+      const msg = humanError(err, 'We could not check right now. Try again in a moment.');
+      toast(msg);
+      setModalDiagnostic({ message: msg });
       if (fromModal) setModalCheck('failed');
     } finally {
       setVerifyingId(null);
@@ -234,7 +261,7 @@ export default function Domains() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedToken(id);
-      setTimeout(() => setCopiedToken(null), 2000);
+      setTimeout(() => setCopiedToken(current => (current === id ? null : current)), 2000);
       toast(id === 'modal-host' ? 'Record host copied.' : 'Record value copied.');
     } catch {
       toast('Could not copy. Select the text and copy it yourself.');
@@ -329,6 +356,8 @@ export default function Domains() {
                         className={`px-2 py-0.5 rounded text-[10px] uppercase font-bold inline-flex items-center gap-1 ${
                           dom.verification_status === 'verified'
                             ? 'bg-ok/15 text-ok border border-ok/30'
+                            : dom.verification_status === 'revoked' || dom.verification_status === 'expired'
+                            ? 'bg-red-500/15 text-red-500 border border-red-500/30'
                             : dom.verification_status === 'failed'
                             ? 'bg-accent/15 text-accent border border-accent/30'
                             : 'bg-amber-500/15 text-amber-500 border border-amber-500/30'
@@ -336,6 +365,8 @@ export default function Domains() {
                       >
                         {dom.verification_status === 'verified' ? (
                           <CheckCircle2 size={11} />
+                        ) : dom.verification_status === 'revoked' || dom.verification_status === 'expired' ? (
+                          <AlertTriangle size={11} />
                         ) : (
                           <Clock size={11} />
                         )}
@@ -346,19 +377,34 @@ export default function Domains() {
                     <td data-label="Record" className="py-3 px-4">
                       {dom.verification_status === 'verified' ? (
                         <span className="text-[11px] text-soft">In place</span>
+                      ) : dom.verification_status === 'revoked' || dom.verification_status === 'expired' ? (
+                        <span className="text-[11px] text-soft">Remove and add again to verify</span>
                       ) : (
-                      <div className="flex items-center gap-1.5 max-w-xs">
-                        <code className="text-[11px] text-soft bg-inset px-2 py-0.5 rounded border border-line truncate">
-                          cyphward-verification={dom.verification_token}
-                        </code>
-                        <button
-                          onClick={() => copyText(`cyphward-verification=${dom.verification_token}`, dom.id)}
-                          className="btn-tactile p-1 hover:text-accent text-soft shrink-0 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center"
-                          title="Copy verification TXT value"
-                          aria-label="Copy verification record"
-                        >
-                          {copiedToken === dom.id ? <Check size={12} className="text-ok" /> : <Copy size={12} />}
-                        </button>
+                      <div className="space-y-1 max-w-xs min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-soft min-w-0">
+                          <span>TXT host:</span>
+                          <code className="text-ink font-semibold break-all min-w-0">{relativeVerificationHost(dom.domain)}</code>
+                          <button
+                            type="button"
+                            onClick={() => openInstructions(dom)}
+                            className="underline text-accent hover:opacity-80 min-h-[44px] sm:min-h-0 inline-flex items-center"
+                          >
+                            Setup steps
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <code className="text-[11px] text-soft bg-inset px-2 py-0.5 rounded border border-line truncate min-w-0">
+                            {formatVerificationValue(dom.verification_token)}
+                          </code>
+                          <button
+                            onClick={() => copyText(formatVerificationValue(dom.verification_token), dom.id)}
+                            className="btn-tactile p-1 hover:text-accent text-soft shrink-0 min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center"
+                            title="Copy verification TXT value"
+                            aria-label="Copy verification record"
+                          >
+                            {copiedToken === dom.id ? <Check size={12} className="text-ok" /> : <Copy size={12} />}
+                          </button>
+                        </div>
                       </div>
                       )}
                     </td>
@@ -372,35 +418,39 @@ export default function Domains() {
                     </td>
 
                     <td className="stack-actions py-3 px-4 text-right space-x-2">
-                      <button
-                        data-write="domain-verify"
-                        {...writeGuard(suspended, verifyingId === dom.id)}
-                        onClick={() => handleVerify(dom)}
-                        className={`btn-tactile px-2.5 py-1 rounded text-[11px] border font-medium transition-colors min-h-[44px] sm:min-h-0 ${
-                          dom.verification_status === 'verified'
-                            ? 'border-line bg-raised hover:bg-inset text-soft'
-                            : 'bg-ok/20 border-ok text-ok hover:bg-ok/30'
-                        }`}
-                      >
-                        {verifyingId === dom.id ? (
-                          <span className="flex items-center gap-1">
-                            <RefreshCw size={10} className="animate-spin" /> Checking…
-                          </span>
-                        ) : dom.verification_status === 'verified' ? (
-                          'Check again'
-                        ) : (
-                          'Check now'
-                        )}
-                      </button>
+                      {dom.verification_status !== 'revoked' && dom.verification_status !== 'expired' && (
+                        <>
+                          <button
+                            data-write="domain-verify"
+                            {...writeGuard(suspended, verifyingId === dom.id)}
+                            onClick={() => handleVerify(dom)}
+                            className={`btn-tactile px-2.5 py-1 rounded text-[11px] border font-medium transition-colors min-h-[44px] sm:min-h-0 ${
+                              dom.verification_status === 'verified'
+                                ? 'border-line bg-raised hover:bg-inset text-soft'
+                                : 'bg-ok/20 border-ok text-ok hover:bg-ok/30'
+                            }`}
+                          >
+                            {verifyingId === dom.id ? (
+                              <span className="flex items-center gap-1">
+                                <RefreshCw size={10} className="animate-spin" /> Checking…
+                              </span>
+                            ) : dom.verification_status === 'verified' ? (
+                              'Check again'
+                            ) : (
+                              'Check now'
+                            )}
+                          </button>
 
-                      <button
-                        onClick={() => openInstructions(dom)}
-                        className="btn-tactile p-1 rounded hover:bg-inset text-soft hover:text-ink min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center"
-                        title="How to verify"
-                        aria-label={`How to verify ${dom.domain}`}
-                      >
-                        <ExternalLink size={13} />
-                      </button>
+                          <button
+                            onClick={() => openInstructions(dom)}
+                            className="btn-tactile p-1 rounded hover:bg-inset text-soft hover:text-ink min-w-[44px] min-h-[44px] sm:min-w-0 sm:min-h-0 inline-flex items-center justify-center"
+                            title="How to verify"
+                            aria-label={`How to verify ${dom.domain}`}
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                        </>
+                      )}
 
                       <button
                         onClick={() => handleDelete(dom.id, dom.domain)}
@@ -496,8 +546,22 @@ export default function Domains() {
               value={newDomainInput}
               onChange={e => setNewDomainInput(e.target.value)}
               required
+              autoCapitalize="none"
+              spellCheck={false}
               className="w-full bg-inset border border-line rounded px-3 py-2 min-h-[44px] text-xs mono text-ink placeholder:text-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent focus:border-accent"
             />
+            {cleanDomainInput(newDomainInput).startsWith('www.') && !isRootDomain(cleanDomainInput(newDomainInput)) && (
+              <p className="text-xs text-soft">
+                Most people mean the root domain (scans www, mail, and SPF/DMARC too).{' '}
+                <button
+                  type="button"
+                  className="text-accent underline"
+                  onClick={() => setNewDomainInput(cleanDomainInput(newDomainInput).slice(4))}
+                >
+                  Use {cleanDomainInput(newDomainInput).slice(4)} instead
+                </button>
+              </p>
+            )}
           </div>
 
           <div className="p-3 bg-inset/50 rounded border border-line text-[11px] mono text-soft space-y-1">
@@ -512,7 +576,7 @@ export default function Domains() {
       {/* How to verify: DNS steps and an inline check */}
       <Dialog
         open={Boolean(instructionModal)}
-        onClose={() => setInstructionModal(null)}
+        onClose={() => { clearModalTimer(); setInstructionModal(null); }}
         title="How to verify your domain"
         icon={<ShieldCheck size={16} className="text-ok" />}
         maxWidth="max-w-lg"
@@ -536,10 +600,17 @@ export default function Domains() {
             {modalCheck === 'failed' && (
               <div role="alert" className="p-3 bg-amber-500/10 border border-amber-500/30 rounded text-xs text-amber-500 flex items-start gap-2">
                 <AlertTriangle size={14} className="flex-none mt-0.5" />
-                <span>
-                  We cannot see the record yet. If you just added it, wait a few minutes and check
-                  again. DNS changes can take up to an hour.
-                </span>
+                <div className="space-y-1 min-w-0">
+                  <p>
+                    {modalDiagnostic?.message ||
+                      'We cannot see the record yet. If you just added it, wait a few minutes and check again. DNS changes can take up to an hour.'}
+                  </p>
+                  {modalDiagnostic?.hostsChecked && modalDiagnostic.hostsChecked.length > 0 && (
+                    <p className="text-[11px] opacity-90 break-all">
+                      Checked: <span className="mono">{modalDiagnostic.hostsChecked.slice(0, 3).join(', ')}</span>
+                    </p>
+                  )}
+                </div>
               </div>
             )}
 

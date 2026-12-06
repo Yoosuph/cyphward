@@ -3,6 +3,13 @@ import AuthSidePanel from '../components/AuthSidePanel';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Lock, Eye, EyeOff, Sun, Moon, Check, Globe, AlertCircle, User } from 'lucide-react';
 import { clearReviewIntent, reviewIntent, reviewsPath } from '../lib/reviewIntent';
+import {
+  clearSignupIntents,
+  parseInviteParam,
+  parsePlanParam,
+  stashInviteIntentForOAuth,
+  stashPlanIntentForOAuth,
+} from '../lib/signupIntent';
 import { useAuth } from '../lib/auth';
 import { startGoogleOneTap } from '../lib/googleOneTap';
 import { signInWithGooglePopup } from '../lib/googlePopup';
@@ -23,31 +30,28 @@ export default function Signup() {
   // Team-invitation links arrive as ?invite= — carry it through registration,
   // verification, and sign-in so InviteAcceptance can consume it.
   const [searchParams] = useSearchParams();
-  const inviteParam = (() => {
-    const t = searchParams.get('invite');
-    return t ? `?invite=${encodeURIComponent(t)}` : '';
-  })();
-  // Pricing-page plan choice (?plan=starter|growth|scale) survives signup so the
-  // workspace form opens with the chosen plan preselected.
-  const planParam = (() => {
-    const p = (searchParams.get('plan') || '').toLowerCase();
-    return p === 'starter' || p === 'growth' || p === 'scale' ? p : '';
-  })();
+  const inviteToken = parseInviteParam(searchParams);
+  const inviteParam = inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : '';
+  // Pricing-page plan choice (?plan=starter|growth|scale) survives signup (and
+  // Google redirect fallback) so the workspace form opens with it preselected.
+  const planParam = parsePlanParam(searchParams) || '';
   // From an emailed reviewer invitation: the new account skips organisation set-up and lands in /reviews once its
   // email is confirmed (routing only; access is still decided by the server on every request).
   const [reviewId] = useState(() => reviewIntent(searchParams));
   const loginQuery = reviewId ? `?review=${reviewId}` : inviteParam;
   const carryParams = (() => {
     const q = new URLSearchParams();
-    const invite = searchParams.get('invite');
-    if (invite) q.set('invite', invite);
+    if (inviteToken) q.set('invite', inviteToken);
     if (planParam) q.set('plan', planParam);
     if (reviewId) q.set('review', reviewId);
     const s = q.toString();
     return s ? `?${s}` : '';
   })();
   useEffect(() => {
-    if (tenant) clearReviewIntent();
+    if (tenant) {
+      clearReviewIntent();
+      clearSignupIntents();
+    }
   }, [tenant]);
 
   const [name, setName] = useState('');
@@ -83,11 +87,13 @@ export default function Signup() {
           const step = await completeExternalLogin(tokens as AuthTokens);
           if (step && step !== 'complete' && step !== 'none') {
             clearReviewIntent();
+            clearSignupIntents();
             nav(`/onboarding${carryParams}`, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please try again.');
           } else {
             clearReviewIntent();
+            clearSignupIntents();
             nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
           }
         } catch {
@@ -133,8 +139,13 @@ export default function Signup() {
     }
 
     const first = (name || '').trim().split(' ')[0] || email.split('@')[0];
-    toast(`Welcome to Cyphward${first ? `, ${first}` : ''}! Check your inbox for your welcome email.`);
+    if (result.onboarding === 'verify_email') {
+      toast(`Account created${first ? `, ${first}` : ''}. Enter the 6-digit code we sent to your inbox.`);
+    } else {
+      toast(`Welcome to Cyphward${first ? `, ${first}` : ''}!`);
+    }
     clearReviewIntent();
+    clearSignupIntents();
     if (result.needsOnboarding) {
       nav(`/onboarding${carryParams}`, { replace: true });
     } else {
@@ -147,6 +158,9 @@ export default function Signup() {
     try {
       const result = await signInWithGooglePopup();
       if (result.error === 'popup_blocked') {
+        // Stash strictly right before the full-page OAuth redirect (which drops query params).
+        if (planParam) stashPlanIntentForOAuth(planParam);
+        if (inviteToken) stashInviteIntentForOAuth(inviteToken);
         window.location.href = '/api/v1/auth/google';
         return;
       }
@@ -167,11 +181,13 @@ export default function Signup() {
           const step = await completeExternalLogin(tokens);
           if (step && step !== 'complete' && step !== 'none') {
             clearReviewIntent();
+            clearSignupIntents();
             nav(`/onboarding${carryParams}`, { replace: true });
           } else if (step === 'none') {
             setError('Your session could not be restored. Please try again.');
           } else {
             clearReviewIntent();
+            clearSignupIntents();
             nav((reviewId ? reviewsPath(reviewId) : `/overview${inviteParam}`), { replace: true });
           }
         } catch {

@@ -1,16 +1,18 @@
 import { FormEvent, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, Building, AlertCircle } from 'lucide-react';
+import { ArrowRight, AlertCircle } from 'lucide-react';
 import { useAuth } from '../../lib/auth';
 import { useToast } from '../../components/Toast';
 import { PUBLIC_PLANS } from '../../lib/publicPlans';
+import { clearSignupIntents, parsePlanParam } from '../../lib/signupIntent';
 
-const PLANS = PUBLIC_PLANS.map(plan => ({ id: plan.id, label: plan.name, price: `${plan.priceLabel} / 30 days`, desc: plan.blurb }));
-
-function initialPlan(searchParams: URLSearchParams): string {
-  const p = (searchParams.get('plan') || '').toLowerCase();
-  return p === 'starter' || p === 'growth' || p === 'scale' ? p : 'growth';
-}
+const PLANS = PUBLIC_PLANS.map(plan => ({
+  id: plan.id,
+  label: plan.name,
+  badge: plan.badge,
+  price: `${plan.priceLabel} / 30 days`,
+  desc: plan.blurb,
+}));
 
 export default function CreateOrganization() {
   const { createOrganization } = useAuth();
@@ -19,7 +21,7 @@ export default function CreateOrganization() {
   const toast = useToast();
 
   const [orgName, setOrgName] = useState('');
-  const [plan, setPlan] = useState(() => initialPlan(searchParams));
+  const [plan, setPlan] = useState(() => parsePlanParam(searchParams) || 'growth');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -37,6 +39,7 @@ export default function CreateOrganization() {
       return;
     }
 
+    clearSignupIntents();
     toast('Workspace created.');
     nav('/onboarding/add-domain', { replace: true });
   };
@@ -61,38 +64,45 @@ export default function CreateOrganization() {
           value={orgName}
           onChange={e => setOrgName(e.target.value)}
           required
+          minLength={2}
           autoFocus
         />
       </div>
 
       <div className="space-y-2">
         <label className="text-xs mono text-soft">PLAN · 30-DAY TRIAL, NO CARD NEEDED</label>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
           {PLANS.map(p => (
             <button
               key={p.id}
               type="button"
               onClick={() => setPlan(p.id)}
-              className={`p-3 rounded border text-left transition-all ${
+              aria-pressed={plan === p.id}
+              className={`p-3 rounded border text-left transition-all flex flex-col justify-between ${
                 plan === p.id
                   ? 'border-accent bg-accent/5 ring-1 ring-accent'
                   : 'border-line bg-inset hover:border-line-strong'
               }`}
             >
-              <div className="flex items-center justify-between">
-                <span className={`text-xs mono font-semibold ${plan === p.id ? 'text-accent' : 'text-ink'}`}>
-                  {p.label}
-                </span>
-                {plan === p.id && <div className="w-2 h-2 rounded-full bg-accent" />}
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`text-xs mono font-semibold ${plan === p.id ? 'text-accent' : 'text-ink'}`}>
+                    {p.label}
+                  </span>
+                  {plan === p.id && <div className="w-2 h-2 rounded-full bg-accent shrink-0" />}
+                </div>
+                {p.badge && (
+                  <p className="text-[9.5px] mono text-soft tracking-wider mt-0.5">{p.badge}</p>
+                )}
+                <div className={`text-sm font-medium mt-1.5 ${plan === p.id ? 'text-accent' : 'text-ink'}`}>
+                  {p.price}
+                </div>
               </div>
-              <div className={`text-sm font-medium mt-1 ${plan === p.id ? 'text-accent' : 'text-ink'}`}>
-                {p.price}
-              </div>
-              <p className="text-[10px] text-soft mt-1">{p.desc}</p>
+              <p className="text-[11px] text-soft mt-2 leading-relaxed">{p.desc}</p>
             </button>
           ))}
         </div>
-        <p className="text-[10px] text-soft">
+        <p className="text-[10.5px] text-soft">
           No automatic charge after the trial. Contact us for payment, renewal, or Enterprise scoping for banks and multi-account teams:{' '}
           <a className="underline" href="mailto:info@cyphward.com">Talk to us</a>.
         </p>
@@ -107,7 +117,7 @@ export default function CreateOrganization() {
 
       <button
         type="submit"
-        disabled={busy || !orgName.trim()}
+        disabled={busy || orgName.trim().length < 2}
         className="btn btn-solid w-full justify-center"
       >
         {busy ? (
