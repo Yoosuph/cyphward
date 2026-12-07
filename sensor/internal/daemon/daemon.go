@@ -29,6 +29,8 @@ type Runner struct {
 	NowFunc       func() time.Time
 	// ProgressMinGap is the minimum spacing between live progress POSTs (default 2s).
 	ProgressMinGap time.Duration
+	// ProgressInterval overrides the engine's periodic progress interval (engine default 3s when zero).
+	ProgressInterval time.Duration
 }
 
 const defaultProgressMinGap = 2 * time.Second
@@ -261,12 +263,13 @@ func (r *Runner) executeJob(parentCtx, jobCtx context.Context, jobCancel context
 	}()
 
 	report, err := engine.Run(jobCtx, engine.RunOptions{
-		TriggerMode:    "dashboard_queued",
-		RequestedCIDRs: job.RequestedCIDRs,
-		Ports:          job.Ports,
-		Config:         r.Config,
-		AllowLoopback:  r.AllowLoopback,
-		NowFunc:        nowFn,
+		TriggerMode:      "dashboard_queued",
+		RequestedCIDRs:   job.RequestedCIDRs,
+		Ports:            job.Ports,
+		Config:           r.Config,
+		AllowLoopback:    r.AllowLoopback,
+		NowFunc:          nowFn,
+		ProgressInterval: r.ProgressInterval,
 		ProgressFn: func(msg string) {
 			r.Logger.Printf("run=%s %s", job.RunID, msg)
 		},

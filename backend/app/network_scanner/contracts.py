@@ -690,11 +690,15 @@ class ScanReportPayload(_Strict):
     truncated: bool = False
     total_findings_before_truncation: int = Field(default=0, ge=0)
     findings_summary: FindingsSummaryPayload = Field(default_factory=FindingsSummaryPayload)
+    # "two_stage": only the hosts in probed_hosts were probed on every effective port. Absent means a
+    # full sweep (every pre-v0.3.0 sensor), where every targeted host was fully probed.
+    discovery_mode: Literal["full", "two_stage"] = "full"
+    probed_hosts: List[str] = Field(default_factory=list, max_length=MAX_HOSTS_PER_RUN)
     hosts: List[HostResultPayload] = Field(default_factory=list, max_length=MAX_HOSTS_PER_RUN)
     findings: List[FindingPayload] = Field(default_factory=list, max_length=MAX_FINDINGS_INPUT)
 
     @field_validator(
-        "requested_cidrs", "effective_cidrs", "excluded_cidrs", "effective_ports", "hosts", "findings",
+        "requested_cidrs", "effective_cidrs", "excluded_cidrs", "effective_ports", "probed_hosts", "hosts", "findings",
         mode="before",
     )
     @classmethod
@@ -705,6 +709,11 @@ class ScanReportPayload(_Strict):
     @classmethod
     def _pre_version(cls, v: Any) -> Any:
         return _pre_truncate_str(v, max_len=64)
+
+    @field_validator("probed_hosts")
+    @classmethod
+    def _check_probed_hosts(cls, v: List[str]) -> List[str]:
+        return [validate_ip_address(item) for item in v]
 
     @field_validator("client_run_id")
     @classmethod

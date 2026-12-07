@@ -389,8 +389,8 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 	}
 
 	tracker := newProgressTracker(len(targets), opts.SnapshotFn)
-	useTwoStage := !cfg.SkipHostDiscovery && len(targets) >= twoStageMinHosts && len(ports) >= twoStageMinPorts &&
-		allCIDRsOnLink(effectiveCIDRs, interfacePrefixesFn())
+	useTwoStage := !cfg.SkipHostDiscovery && len(targets) >= twoStageMinHosts && len(targets) <= twoStageMaxHosts &&
+		len(ports) >= twoStageMinPorts && allCIDRsOnLink(effectiveCIDRs, interfacePrefixesFn())
 
 	var discovered map[netip.Addr][]model.PortResult
 	if useTwoStage {
@@ -410,6 +410,11 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 		if emit != nil {
 			emit(fmt.Sprintf("Host discovery found %d responsive host(s) out of %d in %s; probing full %d-port set...",
 				len(liveTargets), len(targets), formatDurationShort(time.Since(started)), len(ports)))
+		}
+		report.DiscoveryMode = "two_stage"
+		report.ProbedHosts = make([]string, 0, len(liveTargets))
+		for _, ip := range liveTargets {
+			report.ProbedHosts = append(report.ProbedHosts, ip.String())
 		}
 		discovered = discoverOpenPorts(
 			ctx, liveTargets, ports, cfg.MaxConcurrency, probeCfg,

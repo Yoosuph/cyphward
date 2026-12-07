@@ -616,23 +616,27 @@ export default function NetworkScanner() {
     };
   }, []);
 
-  // Live auto-polling: 3s while scans are queued/running (for real-time progress bar & event log),
-  // 5s while enrollment wizard waits for a new sensor, or 30s on the Sensors tab.
+  // Live auto-polling: 3s while a scan is running (real-time progress bar & event log), 10s while
+  // scans are only queued (a queued run for an offline sensor can wait a long time), 5s while the
+  // enrollment wizard waits for a new sensor, or 30s on the Sensors tab.
   const waitingForEnrollment = addOpen && createdEnrollment !== null;
-  const hasActiveRun = useMemo(() => {
-    if (!overview) return false;
-    const activeRun = overview.recent_runs.some(r => r.status === 'queued' || r.status === 'running');
-    const activeOpenRun = runDetail !== null && (runDetail.run.status === 'queued' || runDetail.run.status === 'running');
-    return activeRun || activeOpenRun;
+  const runStatuses = useMemo(() => {
+    const statuses = overview ? overview.recent_runs.map(r => r.status) : [];
+    if (runDetail !== null) statuses.push(runDetail.run.status);
+    return statuses;
   }, [overview, runDetail]);
+  const hasRunningRun = runStatuses.includes('running');
+  const hasQueuedRun = runStatuses.includes('queued');
 
-  const pollIntervalMs = hasActiveRun
+  const pollIntervalMs = hasRunningRun
     ? 3000
-    : waitingForEnrollment
-      ? 5000
-      : tab === 'sensors' && (overview?.sensors.length ?? 0) > 0
-        ? 30000
-        : 0;
+    : hasQueuedRun
+      ? 10000
+        : waitingForEnrollment
+          ? 5000
+          : tab === 'sensors' && (overview?.sensors.length ?? 0) > 0
+            ? 30000
+            : 0;
 
   useEffect(() => {
     if (pollIntervalMs <= 0) return;

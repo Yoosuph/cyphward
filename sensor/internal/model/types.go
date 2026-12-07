@@ -62,23 +62,28 @@ type FindingsSummary struct {
 
 // ScanReport is the full output of a sensor run (saved locally and/or uploaded to Cyphward).
 type ScanReport struct {
-	ClientRunID     string          `json:"client_run_id"`
-	SensorVersion   string          `json:"sensor_version"`
-	TriggerMode     string          `json:"trigger_mode"`
-	RequestedCIDRs  []string        `json:"requested_cidrs"`
-	EffectiveCIDRs  []string        `json:"effective_cidrs"`
-	ExcludedCIDRs   []string        `json:"excluded_cidrs,omitempty"`
-	EffectivePorts  []int           `json:"effective_ports,omitempty"`
-	StartedAt       time.Time       `json:"started_at"`
-	CompletedAt     time.Time       `json:"completed_at"`
-	HostsTargeted   int             `json:"hosts_targeted"`
+	ClientRunID                   string          `json:"client_run_id"`
+	SensorVersion                 string          `json:"sensor_version"`
+	TriggerMode                   string          `json:"trigger_mode"`
+	RequestedCIDRs                []string        `json:"requested_cidrs"`
+	EffectiveCIDRs                []string        `json:"effective_cidrs"`
+	ExcludedCIDRs                 []string        `json:"excluded_cidrs,omitempty"`
+	EffectivePorts                []int           `json:"effective_ports,omitempty"`
+	StartedAt                     time.Time       `json:"started_at"`
+	CompletedAt                   time.Time       `json:"completed_at"`
+	HostsTargeted                 int             `json:"hosts_targeted"`
 	HostsDiscovered               int             `json:"hosts_discovered"`
 	OpenPortsCount                int             `json:"open_ports_count"`
 	Truncated                     bool            `json:"truncated,omitempty"`
 	TotalFindingsBeforeTruncation int             `json:"total_findings_before_truncation,omitempty"`
 	FindingsSummary               FindingsSummary `json:"findings_summary"`
-	Hosts           []HostResult    `json:"hosts"`
-	Findings        []Finding       `json:"findings"`
+	// DiscoveryMode is "two_stage" when only hosts that answered liveness/ARP got the full port set.
+	// ProbedHosts then lists exactly those hosts, so the server never auto-resolves findings on a host
+	// that was skipped. Omitted (full sweep) means every target was probed on every effective port.
+	DiscoveryMode string       `json:"discovery_mode,omitempty"`
+	ProbedHosts   []string     `json:"probed_hosts,omitempty"`
+	Hosts         []HostResult `json:"hosts"`
+	Findings      []Finding    `json:"findings"`
 }
 
 // EnrollRequest exchanges a single-use dashboard token for a scoped sensor API key.

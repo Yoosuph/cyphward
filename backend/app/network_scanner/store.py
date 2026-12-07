@@ -15,10 +15,11 @@ Security & concurrency invariants enforced here:
 - Finding auto-resolution never fires on truncated runs and requires explicit `hosts_targeted > 0`,
   `effective_cidrs`, and `effective_ports` coverage before resolving any open finding.
 """
+import ipaddress
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from uuid import UUID
 
 import psycopg.errors
@@ -1247,11 +1248,20 @@ def _apply_findings_lifecycle(
         (org_id, sensor_id),
     )
     probed_ports = set(report.effective_ports)
+    # A two-stage scan only probed live hosts on the full port set; a host it skipped may still have
+    # open ports, so its findings must stay open.
+    probed_hosts = (
+        {ipaddress.ip_address(ip) for ip in report.probed_hosts}
+        if report.discovery_mode == "two_stage"
+        else None
+    )
     to_resolve: List[str] = []
     for row in cur.fetchall():
         if row["fingerprint"] in seen_fps:
             continue
         if row["port"] not in probed_ports:
+            continue
+        if probed_hosts is not None and _parse_ip_or_none(row["host_ip"]) not in probed_hosts:
             continue
         if not contracts.ip_in_cidrs(row["host_ip"], report.effective_cidrs):
             continue
@@ -1270,6 +1280,13 @@ def _apply_findings_lifecycle(
             """,
             (org_id, to_resolve),
         )
+
+
+def _parse_ip_or_none(value: Any) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
+    try:
+        return ipaddress.ip_address(str(value).strip())
+    except ValueError:
+        return None
 
 
 def ingest_cli_run(sensor: Dict[str, Any], report: contracts.ScanReportPayload) -> Tuple[str, bool]:
@@ -1457,8 +1474,8 @@ def update_run_progress(
                     UPDATE network_scan_runs
                     SET progress = %s::jsonb,
                         hosts_targeted = GREATEST(hosts_targeted, %s),
-                        hosts_discovered = %s,
-                        open_ports_count = %s,
+                        hosts_discovered = GREATEST(hosts_discovered, %s),
+                        open_ports_count = GREATEST(open_ports_count, %s),
                         hosts_snapshot = CASE WHEN %s::boolean THEN %s::jsonb ELSE hosts_snapshot END,
                         lease_expires_at = CASE
                           WHEN lease_expires_at >= clock_timestamp()

@@ -20,8 +20,11 @@ import (
 var preferredLivenessPorts = []int{445, 80, 443, 22, 3389, 135, 8080, 53}
 
 const (
-	twoStageMinHosts        = 16
-	twoStageMinPorts        = 8
+	twoStageMinHosts = 16
+	twoStageMinPorts = 8
+	// twoStageMaxHosts keeps ARP-assisted discovery within the size of a default Linux neighbour table
+	// (gc_thresh3 = 1024); beyond that, entries for silent hosts may be evicted before we read them.
+	twoStageMaxHosts        = 1024
 	maxLivenessPortsPerHost = 4
 	maxLivenessTimeout      = 600 * time.Millisecond
 )
@@ -89,12 +92,13 @@ func arpCommandPath() string {
 var readARPCacheFn = readARPCache
 
 // readARPCache returns confirmed reachable IPv4 addresses from the local OS neighbor/ARP table and
-// whether the table could be read at all. On Linux this reads /proc/net/arp directly; on
+// whether the table could be read and contained at least one resolved entry. On Linux this reads /proc/net/arp directly; on
 // macOS/Windows it invokes the absolute-path `arp -a` once with a strict timeout.
 func readARPCache(ctx context.Context) (map[netip.Addr]struct{}, bool) {
 	if runtime.GOOS == "linux" {
 		if raw, err := os.ReadFile("/proc/net/arp"); err == nil {
-			return parseProcNetARP(raw), true
+			res := parseProcNetARP(raw)
+			return res, len(res) > 0
 		}
 		return map[netip.Addr]struct{}{}, false
 	}
@@ -108,7 +112,10 @@ func readARPCache(ctx context.Context) (map[netip.Addr]struct{}, bool) {
 	if err != nil {
 		return map[netip.Addr]struct{}{}, false
 	}
-	return parseARPCommandOutput(out), true
+	// An empty parse (e.g. localized output we cannot read) is treated as unreadable so callers fall
+	// back to a full sweep rather than trusting an empty neighbour table.
+	res := parseARPCommandOutput(out)
+	return res, len(res) > 0
 }
 
 // interfacePrefixesFn is overridable in tests.
