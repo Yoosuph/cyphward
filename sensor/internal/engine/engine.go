@@ -389,7 +389,8 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 	}
 
 	tracker := newProgressTracker(len(targets), opts.SnapshotFn)
-	useTwoStage := useTwoStageDiscovery(cfg.SkipHostDiscovery, len(targets), len(ports), cfg.RateLimitPerSec, effectiveCIDRs, interfacePrefixesFn())
+	useTwoStage := useTwoStageDiscovery(cfg.SkipHostDiscovery, len(targets), len(ports), cfg.RateLimitPerSec, cfg.MaxConcurrency,
+		effectiveCIDRs, interfacePrefixesFn())
 
 	var discovered map[netip.Addr][]model.PortResult
 	if useTwoStage {
