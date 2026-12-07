@@ -101,13 +101,16 @@ const maxLivenessSweep = 45 * time.Second
 
 // useTwoStageDiscovery decides whether ARP-assisted two-stage discovery is safe for this scan; every
 // other case uses the full sweep, which probes every target on every port.
-func useTwoStageDiscovery(skipHostDiscovery bool, targetCount, portCount, ratePerSec int, effectiveCIDRs []string, ifPrefixes []netip.Prefix) bool {
+func useTwoStageDiscovery(skipHostDiscovery bool, targetCount, portCount, ratePerSec, concurrency int, effectiveCIDRs []string, ifPrefixes []netip.Prefix) bool {
 	if skipHostDiscovery || targetCount < twoStageMinHosts || targetCount > twoStageMaxHosts ||
-		portCount < twoStageMinPorts || ratePerSec <= 0 {
+		portCount < twoStageMinPorts || ratePerSec <= 0 || concurrency <= 0 {
 		return false
 	}
-	livenessProbes := targetCount * min(portCount, maxLivenessPortsPerHost)
-	if time.Duration(livenessProbes)*time.Second/time.Duration(ratePerSec) > maxLivenessSweep {
+	livenessProbes := time.Duration(targetCount * min(portCount, maxLivenessPortsPerHost))
+	// The sweep is bounded both by the rate limiter and, when hosts are silent, by every probe
+	// waiting out the liveness timeout across the available concurrency.
+	if livenessProbes*time.Second/time.Duration(ratePerSec) > maxLivenessSweep ||
+		livenessProbes*maxLivenessTimeout/time.Duration(concurrency) > maxLivenessSweep {
 		return false
 	}
 	return allCIDRsIPv4(effectiveCIDRs) && allCIDRsOnLink(effectiveCIDRs, ifPrefixes)
@@ -143,8 +146,7 @@ var readARPCacheFn = readARPCache
 func readARPCache(ctx context.Context) (map[netip.Addr]struct{}, bool) {
 	if runtime.GOOS == "linux" {
 		if raw, err := os.ReadFile("/proc/net/arp"); err == nil {
-			res := parseProcNetARP(raw)
-			return res, len(res) > 0
+			return usableARPTable(parseProcNetARP(raw))
 		}
 		return map[netip.Addr]struct{}{}, false
 	}
@@ -158,10 +160,13 @@ func readARPCache(ctx context.Context) (map[netip.Addr]struct{}, bool) {
 	if err != nil {
 		return map[netip.Addr]struct{}{}, false
 	}
-	// An empty parse (e.g. localized output we cannot read) is treated as unreadable so callers fall
-	// back to a full sweep rather than trusting an empty neighbour table.
-	res := parseARPCommandOutput(out)
-	return res, len(res) > 0
+	return usableARPTable(parseARPCommandOutput(out))
+}
+
+// usableARPTable treats an empty parse (e.g. localized output we cannot read) as unreadable, so
+// callers fall back to a full sweep rather than trusting an empty neighbour table.
+func usableARPTable(entries map[netip.Addr]struct{}) (map[netip.Addr]struct{}, bool) {
+	return entries, len(entries) > 0
 }
 
 // interfacePrefixesFn is overridable in tests.
