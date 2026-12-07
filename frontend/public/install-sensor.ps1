@@ -234,6 +234,10 @@ public static extern System.IntPtr SendMessageTimeout(
             }
         }
 
+        # Stage the new binary first, so nothing is stopped if staging fails (e.g. antivirus).
+        $StageExe = Join-Path $InstallDir (".cyphward-sensor-" + [Guid]::NewGuid().ToString('N') + '.tmp')
+        Copy-Item -LiteralPath $TmpBin -Destination $StageExe -Force
+
         # A running sensor service locks the .exe; stop it for the swap and start it again afterwards
         # so the upgrade takes effect with the existing enrollment.
         $RestartService = $false
@@ -247,8 +251,6 @@ public static extern System.IntPtr SendMessageTimeout(
             $RestartService = $true
         }
 
-        $StageExe = Join-Path $InstallDir (".cyphward-sensor-" + [Guid]::NewGuid().ToString('N') + '.tmp')
-        Copy-Item -LiteralPath $TmpBin -Destination $StageExe -Force
         try {
             Move-Item -LiteralPath $StageExe -Destination $TargetExe -Force
             $StageExe = $null
