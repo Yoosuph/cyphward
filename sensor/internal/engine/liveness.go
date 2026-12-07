@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/Yoosuph/cyphward/sensor/internal/checks"
 )
 
 // preferredLivenessPorts lists universal enterprise/LAN ports checked first during Stage 1 host discovery.
@@ -22,9 +24,10 @@ var preferredLivenessPorts = []int{445, 80, 443, 22, 3389, 135, 8080, 53}
 const (
 	twoStageMinHosts = 16
 	twoStageMinPorts = 8
-	// twoStageMaxHosts keeps ARP-assisted discovery within the size of a default Linux neighbour table
-	// (gc_thresh3 = 1024); beyond that, entries for silent hosts may be evicted before we read them.
-	twoStageMaxHosts        = 1024
+	// twoStageMaxHosts keeps ARP-assisted discovery to roughly one /24. Larger sweeps take long enough
+	// that Linux neighbour GC (gc_thresh1 = 128, gc_stale_time = 60s) can evict a silent host's entry
+	// before the post-sweep ARP read, so they use the full sweep instead.
+	twoStageMaxHosts        = 256
 	maxLivenessPortsPerHost = 4
 	maxLivenessTimeout      = 600 * time.Millisecond
 )
@@ -88,6 +91,18 @@ func arpCommandPath() string {
 	return ""
 }
 
+// probeLivenessFn is overridable in tests.
+var probeLivenessFn = checks.ProbeTCPHostLiveness
+
+// useTwoStageDiscovery decides whether ARP-assisted two-stage discovery is safe for this scan; every
+// other case uses the full sweep, which probes every target on every port.
+func useTwoStageDiscovery(skipHostDiscovery bool, targetCount, portCount int, effectiveCIDRs []string, ifPrefixes []netip.Prefix) bool {
+	return !skipHostDiscovery &&
+		targetCount >= twoStageMinHosts && targetCount <= twoStageMaxHosts &&
+		portCount >= twoStageMinPorts &&
+		allCIDRsOnLink(effectiveCIDRs, ifPrefixes)
+}
+
 // readARPCacheFn is overridable in tests.
 var readARPCacheFn = readARPCache
 
@@ -108,7 +123,11 @@ func readARPCache(ctx context.Context) (map[netip.Addr]struct{}, bool) {
 	}
 	arpCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	out, err := exec.CommandContext(arpCtx, bin, "-a").Output()
+	args := []string{"-an"} // -n: no reverse DNS, which could blow the timeout on macOS/BSD
+	if runtime.GOOS == "windows" {
+		args = []string{"-a"} // Windows arp never resolves names and has no -n flag
+	}
+	out, err := exec.CommandContext(arpCtx, bin, args...).Output()
 	if err != nil {
 		return map[netip.Addr]struct{}{}, false
 	}
@@ -121,29 +140,49 @@ func readARPCache(ctx context.Context) (map[netip.Addr]struct{}, bool) {
 // interfacePrefixesFn is overridable in tests.
 var interfacePrefixesFn = localInterfacePrefixes
 
+// localInterfacePrefixes returns the prefixes of up, broadcast-capable Ethernet-like interfaces.
+// Tunnels and point-to-point links (WireGuard, OpenVPN tun, PPP) have no neighbour table, so a
+// subnet reached through them must never count as on-link.
 func localInterfacePrefixes() []netip.Prefix {
-	addrs, err := net.InterfaceAddrs()
+	ifaces, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	out := make([]netip.Prefix, 0, len(addrs))
-	for _, a := range addrs {
-		ipn, ok := a.(*net.IPNet)
-		if !ok {
+	var out []netip.Prefix
+	for _, iface := range ifaces {
+		if !arpCapableInterface(iface.Flags, iface.HardwareAddr) {
 			continue
 		}
-		addr, ok := netip.AddrFromSlice(ipn.IP)
-		if !ok {
-			continue
-		}
-		ones, _ := ipn.Mask.Size()
-		p, err := addr.Unmap().Prefix(ones)
+		addrs, err := iface.Addrs()
 		if err != nil {
 			continue
 		}
-		out = append(out, p)
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			addr, ok := netip.AddrFromSlice(ipn.IP)
+			if !ok {
+				continue
+			}
+			ones, _ := ipn.Mask.Size()
+			p, err := addr.Unmap().Prefix(ones)
+			if err != nil {
+				continue
+			}
+			out = append(out, p)
+		}
 	}
 	return out
+}
+
+func arpCapableInterface(flags net.Flags, hw net.HardwareAddr) bool {
+	return flags&net.FlagUp != 0 &&
+		flags&net.FlagBroadcast != 0 &&
+		flags&net.FlagPointToPoint == 0 &&
+		flags&net.FlagLoopback == 0 &&
+		len(hw) == 6
 }
 
 // allCIDRsOnLink reports whether every effective CIDR lies entirely inside a directly attached

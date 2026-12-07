@@ -19,7 +19,7 @@ const (
 	MaxAllowedConcurrency   = 64
 	DefaultRateLimitPerSec  = 50
 	MaxAllowedRateLimit     = 100
-	DefaultConnectTimeoutMs = 1200
+	DefaultConnectTimeoutMs = 2000
 	DefaultReadTimeoutMs    = 3000
 	DefaultHeartbeatSeconds = 60
 	DefaultPollSeconds      = 20

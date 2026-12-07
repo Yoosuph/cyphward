@@ -389,8 +389,7 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 	}
 
 	tracker := newProgressTracker(len(targets), opts.SnapshotFn)
-	useTwoStage := !cfg.SkipHostDiscovery && len(targets) >= twoStageMinHosts && len(targets) <= twoStageMaxHosts &&
-		len(ports) >= twoStageMinPorts && allCIDRsOnLink(effectiveCIDRs, interfacePrefixesFn())
+	useTwoStage := useTwoStageDiscovery(cfg.SkipHostDiscovery, len(targets), len(ports), effectiveCIDRs, interfacePrefixesFn())
 
 	var discovered map[netip.Addr][]model.PortResult
 	if useTwoStage {
@@ -621,7 +620,7 @@ func discoverLiveHosts(
 						if ctx.Err() != nil {
 							return
 						}
-						res, open, alive := checks.ProbeTCPHostLiveness(ctx, task.ip.String(), port, livenessCfg)
+						res, open, alive := probeLivenessFn(ctx, task.ip.String(), port, livenessCfg)
 						mu.Lock()
 						// Only definitive answers (open / refused) count as probed. A liveness probe that timed
 						// out under the shortened timeout is retried in stage 2 with the full connect timeout.
