@@ -69,12 +69,17 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	sendHeartbeat := func() error {
+		curRunID := ""
+		if active != nil {
+			curRunID = active.runID
+		}
 		resp, err := r.Client.Heartbeat(ctx, model.HeartbeatRequest{
 			Hostname:     hostname,
 			OS:           runtime.GOOS,
 			Arch:         runtime.GOARCH,
 			Version:      version.Version,
 			AllowedCIDRs: r.Config.AllowedCIDRs,
+			ActiveRunID:  &curRunID,
 		})
 		if err != nil {
 			if errors.Is(err, client.ErrRevoked) {

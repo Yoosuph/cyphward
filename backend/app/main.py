@@ -51,6 +51,7 @@ from backend.app.api import (
     newsletter,
     posture,
     posture_worker,
+    network_scanner,
 )
 from backend.app.workflows.inngest_workflow import (
     inngest_client,
@@ -124,6 +125,7 @@ _SECRET_INPUT_KEYS = frozenset({
     "clientsecret", "secret", "password", "newpassword", "currentpassword",
     "refreshtoken", "accesstoken", "apikey", "privatekey", "token",
     "xclaimtoken", "preparetoken", "authorization", "secretciphertext",
+    "enrollmenttoken", "sensorkey",
 })
 
 
@@ -211,6 +213,7 @@ app.include_router(contact.router)
 app.include_router(newsletter.router)
 app.include_router(posture.router)
 app.include_router(posture_worker.router)
+app.include_router(network_scanner.router)
 
 # ---------------------------------------------------------------------------
 # Startup recovery for legacy unleased local work. New local/Core executions

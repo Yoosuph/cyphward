@@ -114,6 +114,19 @@ def cloud_connection_limit(org: Dict[str, Any]) -> int:
     return min(plan_cap, config.POSTURE_MAX_CONNECTIONS_PER_ORG)
 
 
+def has_internal_scanner(org: Dict[str, Any]) -> bool:
+    """Network Scanner (customer-deployed internal sensor) is included on Scale and Enterprise."""
+    return bool(_resolved_entitlements(org).get("internal_scanner", False))
+
+
+def internal_sensor_limit(org: Dict[str, Any]) -> int:
+    """Active Network Scanner sensor cap for the organization's effective plan (0 when unentitled)."""
+    ent = _resolved_entitlements(org)
+    if not ent.get("internal_scanner", False):
+        return 0
+    return max(0, int(ent.get("max_internal_sensors") or 0))
+
+
 def _context(org_id: str) -> Dict[str, Any]:
     domains = execute_query(
         "SELECT id, domain FROM domains WHERE org_id = %s AND verification_status = 'verified' "
