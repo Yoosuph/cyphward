@@ -153,3 +153,11 @@ func TestWriteFileRestrictedPreservesPreExistingDirMode(t *testing.T) {
 		t.Fatalf("expected file mode 0600, got %04o", fileInfo.Mode().Perm())
 	}
 }
+
+func TestDefaultConnectTimeoutKeepsSlowHandshakes(t *testing.T) {
+	// Full sweeps of routed subnets treat a timeout as "closed", and a closed port lets the server
+	// auto-resolve its finding, so the default must stay generous.
+	if DefaultConnectTimeoutMs < 2000 {
+		t.Fatalf("DefaultConnectTimeoutMs=%d; must stay >= 2000", DefaultConnectTimeoutMs)
+	}
+}

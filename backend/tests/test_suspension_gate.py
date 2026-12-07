@@ -61,7 +61,7 @@ ALLOWED = {
         "claim", "runs/{run_id}/heartbeat", "runs/{run_id}/complete", "runs/{run_id}/fail")},
     **{("POST", f"/api/v1/network-scanner/{p}"): _SENSOR for p in (
         "sensors/enroll", "sensor/heartbeat", "sensor/claim", "sensor/runs/ingest",
-        "sensor/runs/{run_id}/complete", "sensor/runs/{run_id}/fail")},
+        "sensor/runs/{run_id}/progress", "sensor/runs/{run_id}/complete", "sensor/runs/{run_id}/fail")},
     **{("POST", f"/api/v1/owner/{p}"): _OWNER for p in (
         "session", "logout", "setup/authenticator", "setup/complete",
         "organizations/{org_id}/plan", "organizations/{org_id}/trial", "organizations/{org_id}/suspend",

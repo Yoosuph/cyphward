@@ -46,6 +46,261 @@ type RunOptions struct {
 	// OnStart is invoked strictly after config, scan_windows, target CIDRs, and ports are validated,
 	// right before any network probes are sent. Returning an error aborts the scan cleanly.
 	OnStart func(ctx context.Context) error
+	// SnapshotFn optionally receives structured live progress snapshots for dashboard streaming.
+	SnapshotFn func(snap model.ProgressSnapshot)
+}
+
+type hostPortKey struct {
+	ip   netip.Addr
+	port int
+}
+
+const (
+	maxSnapshotEvents = 20
+	maxSnapshotHosts  = 50
+	maxSnapshotPorts  = 32
+)
+
+type progressTracker struct {
+	mu              sync.Mutex
+	emitMu          sync.Mutex
+	snapshotFn      func(model.ProgressSnapshot)
+	phase           string
+	percent         int
+	probesCompleted int
+	probesTotal     int
+	hostsTargeted   int
+	findingsSoFar   int
+	currentTarget   string
+	events          []string
+	discovered      map[netip.Addr][]model.PortResult
+	hostnames       map[netip.Addr]string
+	seenFindings    map[string]struct{}
+	lastEmit        time.Time
+}
+
+func newProgressTracker(hostsTargeted int, snapshotFn func(model.ProgressSnapshot)) *progressTracker {
+	return &progressTracker{
+		snapshotFn:    snapshotFn,
+		hostsTargeted: hostsTargeted,
+		discovered:    make(map[netip.Addr][]model.PortResult),
+		hostnames:     make(map[netip.Addr]string),
+		seenFindings:  make(map[string]struct{}),
+	}
+}
+
+func (t *progressTracker) appendEventLocked(line string) {
+	cleaned := checks.SanitizeText(line, 220)
+	if cleaned == "" {
+		return
+	}
+	t.events = append(t.events, cleaned)
+	if len(t.events) > maxSnapshotEvents {
+		t.events = append([]string(nil), t.events[len(t.events)-maxSnapshotEvents:]...)
+	}
+}
+
+func (t *progressTracker) buildSnapshotLocked() model.ProgressSnapshot {
+	ips := make([]netip.Addr, 0, len(t.discovered))
+	totalPorts := 0
+	for ip, ports := range t.discovered {
+		if len(ports) > 0 {
+			ips = append(ips, ip)
+			totalPorts += len(ports)
+		}
+	}
+	sort.Slice(ips, func(i, j int) bool { return ips[i].Compare(ips[j]) < 0 })
+
+	hostLimit := len(ips)
+	if hostLimit > maxSnapshotHosts {
+		hostLimit = maxSnapshotHosts
+	}
+	hosts := make([]model.HostResult, 0, hostLimit)
+	for _, ip := range ips[:hostLimit] {
+		rawPorts := t.discovered[ip]
+		sortedPorts := make([]model.PortResult, len(rawPorts))
+		copy(sortedPorts, rawPorts)
+		sort.Slice(sortedPorts, func(i, j int) bool { return sortedPorts[i].Port < sortedPorts[j].Port })
+		if len(sortedPorts) > maxSnapshotPorts {
+			sortedPorts = sortedPorts[:maxSnapshotPorts]
+		}
+		// Keep live progress payload compact by omitting port banners until final report.
+		for i := range sortedPorts {
+			sortedPorts[i].Banner = ""
+		}
+		hosts = append(hosts, model.HostResult{
+			IP:        ip.String(),
+			Hostname:  t.hostnames[ip],
+			OpenPorts: sortedPorts,
+		})
+	}
+
+	eventsCopy := make([]string, len(t.events))
+	copy(eventsCopy, t.events)
+
+	snap := model.ProgressSnapshot{
+		Phase:           t.phase,
+		Percent:         t.percent,
+		ProbesCompleted: t.probesCompleted,
+		ProbesTotal:     t.probesTotal,
+		HostsTargeted:   t.hostsTargeted,
+		LiveHosts:       len(ips),
+		OpenPorts:       totalPorts,
+		FindingsSoFar:   t.findingsSoFar,
+		CurrentTarget:   t.currentTarget,
+		RecentEvents:    eventsCopy,
+		Hosts:           hosts,
+	}
+	boundSnapshotSize(&snap)
+	return snap
+}
+
+// maxSnapshotBytes keeps every live progress POST well under the API's progress body cap.
+const maxSnapshotBytes = 48 * 1024
+
+// boundSnapshotSize trims the host list (then events) until the JSON encoding fits maxSnapshotBytes.
+func boundSnapshotSize(snap *model.ProgressSnapshot) {
+	for {
+		raw, err := json.Marshal(snap)
+		if err != nil || len(raw) <= maxSnapshotBytes {
+			return
+		}
+		switch {
+		case len(snap.Hosts) > 0:
+			snap.Hosts = snap.Hosts[:len(snap.Hosts)*3/4]
+		case len(snap.RecentEvents) > 0:
+			snap.RecentEvents = snap.RecentEvents[len(snap.RecentEvents)/2:]
+			if len(snap.RecentEvents) == 1 {
+				snap.RecentEvents = nil
+			}
+		default:
+			return
+		}
+	}
+}
+
+func (t *progressTracker) flush() {
+	if t.snapshotFn == nil {
+		return
+	}
+	t.emitMu.Lock()
+	defer t.emitMu.Unlock()
+	t.mu.Lock()
+	if t.phase == "" {
+		t.mu.Unlock()
+		return
+	}
+	snap := t.buildSnapshotLocked()
+	t.lastEmit = time.Now()
+	t.mu.Unlock()
+	t.snapshotFn(snap)
+}
+
+func (t *progressTracker) maybeFlush(minInterval time.Duration) {
+	if t.snapshotFn == nil {
+		return
+	}
+	t.mu.Lock()
+	tooSoon := time.Since(t.lastEmit) < minInterval
+	t.mu.Unlock()
+	if tooSoon {
+		return
+	}
+	t.flush()
+}
+
+func (t *progressTracker) setPhase(phase string, pct, probesDone, probesTotal int, target, eventLine string) {
+	t.mu.Lock()
+	t.phase = phase
+	if pct > t.percent {
+		if pct > 99 {
+			pct = 99
+		}
+		t.percent = pct
+	}
+	t.probesCompleted = probesDone
+	t.probesTotal = probesTotal
+	t.currentTarget = checks.SanitizeText(target, 128)
+	if eventLine != "" {
+		t.appendEventLocked(eventLine)
+	}
+	t.mu.Unlock()
+	t.flush()
+}
+
+func (t *progressTracker) updateProgress(pct, probesDone, probesTotal int, target string) {
+	t.mu.Lock()
+	if pct > t.percent {
+		if pct > 99 {
+			pct = 99
+		}
+		t.percent = pct
+	}
+	t.probesCompleted = probesDone
+	t.probesTotal = probesTotal
+	if target != "" {
+		t.currentTarget = checks.SanitizeText(target, 128)
+	}
+	t.mu.Unlock()
+	t.flush()
+}
+
+func (t *progressTracker) recordOpenPort(ip netip.Addr, res model.PortResult, eventLine string) {
+	t.mu.Lock()
+	existing := t.discovered[ip]
+	dup := false
+	for _, p := range existing {
+		if p.Port == res.Port {
+			dup = true
+			break
+		}
+	}
+	if !dup {
+		t.discovered[ip] = append(existing, res)
+	}
+	if eventLine != "" {
+		t.appendEventLocked(eventLine)
+	}
+	t.mu.Unlock()
+	t.maybeFlush(1500 * time.Millisecond)
+}
+
+func (t *progressTracker) setHostnames(hostnames map[netip.Addr]string) {
+	t.mu.Lock()
+	for ip, hn := range hostnames {
+		if hn != "" {
+			t.hostnames[ip] = hn
+		}
+	}
+	t.mu.Unlock()
+}
+
+func (t *progressTracker) recordEvent(eventLine string) {
+	t.mu.Lock()
+	t.appendEventLocked(eventLine)
+	t.mu.Unlock()
+}
+
+func (t *progressTracker) recordFindings(items []model.Finding) {
+	if len(items) == 0 {
+		return
+	}
+	t.mu.Lock()
+	added := false
+	for _, f := range items {
+		if _, dup := t.seenFindings[f.Fingerprint]; dup {
+			continue
+		}
+		t.seenFindings[f.Fingerprint] = struct{}{}
+		t.findingsSoFar++
+		added = true
+		t.appendEventLocked(fmt.Sprintf("[!] %s %s %s:%d — %s",
+			strings.ToUpper(f.Severity), f.CheckID, f.HostIP, f.Port, f.Title))
+	}
+	t.mu.Unlock()
+	if added {
+		t.maybeFlush(1200 * time.Millisecond)
+	}
 }
 
 // Run executes a bounded, rate-limited internal network scan honoring all local safety guardrails.
@@ -133,24 +388,57 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 		}
 	}
 
-	if emit != nil {
-		totalProbes := len(targets) * len(ports)
-		minDur := time.Duration((float64(totalProbes) / float64(cfg.RateLimitPerSec)) * float64(time.Second))
-		timeoutDur := time.Duration((float64(totalProbes) * float64(cfg.ConnectTimeoutMs) / float64(cfg.MaxConcurrency)) * float64(time.Millisecond))
-		estLabel := ">=" + formatDurationShort(minDur)
-		if timeoutDur > minDur+5*time.Second {
-			estLabel = fmt.Sprintf("~%s-%s", formatDurationShort(minDur), formatDurationShort(timeoutDur))
-		}
-		emit(fmt.Sprintf("Scanning %s — %d host(s) x %d port(s) (%d probes; concurrency=%d, rate=%d/s, est %s)...",
-			strings.Join(effectiveCIDRs, ", "), len(targets), len(ports), totalProbes,
-			cfg.MaxConcurrency, cfg.RateLimitPerSec, estLabel))
-		if opts.VerboseProgress && totalProbes >= 500 && cfg.RateLimitPerSec < 50 {
-			emit("Tip: pass --rate 80 --concurrency 32 on fast LANs, or --cidr <ip> / --ports 22,80,443,445 for faster targeted scans.")
-		}
-	}
+	tracker := newProgressTracker(len(targets), opts.SnapshotFn)
+	useTwoStage := useTwoStageDiscovery(cfg.SkipHostDiscovery, len(targets), len(ports), cfg.RateLimitPerSec, effectiveCIDRs, interfacePrefixesFn())
 
-	// Phase 1: Safe TCP connect discovery
-	discovered := discoverOpenPorts(ctx, targets, ports, cfg.MaxConcurrency, probeCfg, emit, opts.VerboseProgress, progressInterval)
+	var discovered map[netip.Addr][]model.PortResult
+	if useTwoStage {
+		livenessPorts := selectLivenessPorts(ports)
+		if emit != nil {
+			emit(fmt.Sprintf("Scanning %s — %d host(s), %d port(s) (fast 2-stage LAN discovery; concurrency=%d, rate=%d/s)...",
+				strings.Join(effectiveCIDRs, ", "), len(targets), len(ports),
+				cfg.MaxConcurrency, cfg.RateLimitPerSec))
+		}
+		liveTargets, preDiscovered, probed := discoverLiveHosts(
+			ctx, targets, livenessPorts, cfg.MaxConcurrency, probeCfg,
+			emit, opts.VerboseProgress, progressInterval, tracker,
+		)
+		if err := ctx.Err(); err != nil {
+			return model.ScanReport{}, err
+		}
+		if emit != nil {
+			emit(fmt.Sprintf("Host discovery found %d responsive host(s) out of %d in %s; probing full %d-port set...",
+				len(liveTargets), len(targets), formatDurationShort(time.Since(started)), len(ports)))
+		}
+		report.DiscoveryMode = "two_stage"
+		report.ProbedHosts = make([]string, 0, len(liveTargets))
+		for _, ip := range liveTargets {
+			report.ProbedHosts = append(report.ProbedHosts, ip.String())
+		}
+		discovered = discoverOpenPorts(
+			ctx, liveTargets, ports, cfg.MaxConcurrency, probeCfg,
+			emit, opts.VerboseProgress, progressInterval, tracker,
+			preDiscovered, probed, 45, 85,
+		)
+	} else {
+		if emit != nil {
+			totalProbes := len(targets) * len(ports)
+			minDur := time.Duration((float64(totalProbes) / float64(cfg.RateLimitPerSec)) * float64(time.Second))
+			timeoutDur := time.Duration((float64(totalProbes) * float64(cfg.ConnectTimeoutMs) / float64(cfg.MaxConcurrency)) * float64(time.Millisecond))
+			estLabel := ">=" + formatDurationShort(minDur)
+			if timeoutDur > minDur+5*time.Second {
+				estLabel = fmt.Sprintf("~%s-%s", formatDurationShort(minDur), formatDurationShort(timeoutDur))
+			}
+			emit(fmt.Sprintf("Scanning %s — %d host(s) x %d port(s) (%d probes; concurrency=%d, rate=%d/s, est %s)...",
+				strings.Join(effectiveCIDRs, ", "), len(targets), len(ports), totalProbes,
+				cfg.MaxConcurrency, cfg.RateLimitPerSec, estLabel))
+		}
+		discovered = discoverOpenPorts(
+			ctx, targets, ports, cfg.MaxConcurrency, probeCfg,
+			emit, opts.VerboseProgress, progressInterval, tracker,
+			nil, nil, 0, 85,
+		)
+	}
 	if err := ctx.Err(); err != nil {
 		return model.ScanReport{}, err
 	}
@@ -158,7 +446,9 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 	// Build sorted host list + concurrent bounded reverse DNS lookups
 	hostIPs := make([]netip.Addr, 0, len(discovered))
 	for ip := range discovered {
-		hostIPs = append(hostIPs, ip)
+		if len(discovered[ip]) > 0 {
+			hostIPs = append(hostIPs, ip)
+		}
 	}
 	sort.Slice(hostIPs, func(i, j int) bool { return hostIPs[i].Compare(hostIPs[j]) < 0 })
 
@@ -166,6 +456,7 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 	if err := ctx.Err(); err != nil {
 		return model.ScanReport{}, err
 	}
+	tracker.setHostnames(hostnames)
 
 	hosts := make([]model.HostResult, 0, len(hostIPs))
 	totalOpenPorts := 0
@@ -193,8 +484,8 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 		}
 	}
 
-	// Phase 2: Targeted non-destructive protocol checks on discovered open ports
-	findings := runProtocolChecks(ctx, hosts, cfg.MaxConcurrency, probeCfg, emit, opts.VerboseProgress)
+	// Phase 3: Targeted non-destructive protocol checks on discovered open ports
+	findings := runProtocolChecks(ctx, hosts, cfg.MaxConcurrency, probeCfg, emit, opts.VerboseProgress, progressInterval, tracker)
 	if err := ctx.Err(); err != nil {
 		return model.ScanReport{}, err
 	}
@@ -205,6 +496,8 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 	report.CompletedAt = time.Now().UTC()
 
 	enforcePayloadSizeBound(&report)
+	tracker.setPhase("uploading", 99, 0, 0, "", fmt.Sprintf("Scan finished (%d host(s), %d open port(s), %d finding(s)); uploading results...",
+		report.HostsDiscovered, report.OpenPortsCount, report.FindingsSummary.Total))
 	return report, nil
 }
 
@@ -214,29 +507,69 @@ type probeTask struct {
 	port    int
 }
 
-func discoverOpenPorts(
+// discoverLiveHosts runs Stage 1 fast LAN host discovery:
+//  1. Reads the OS ARP/neighbor cache (instant, zero packets).
+//  2. Probes up to 4 high-signal ports strictly from effective_ports on remaining hosts with short-circuit
+//     on open port OR TCP RST (ECONNREFUSED).
+//  3. Re-reads the OS ARP cache after the sweep to catch firewalled local-LAN hosts that answered ARP.
+func discoverLiveHosts(
 	ctx context.Context,
 	targets []netip.Addr,
-	ports []int,
+	livenessPorts []int,
 	concurrency int,
 	probeCfg checks.ProbeConfig,
 	emit func(string),
 	verbose bool,
 	progressInterval time.Duration,
-) map[netip.Addr][]model.PortResult {
-	tasks := make(chan probeTask, concurrency*2)
-	var mu sync.Mutex
+	tracker *progressTracker,
+) ([]netip.Addr, map[netip.Addr][]model.PortResult, map[hostPortKey]struct{}) {
+	targetSet := make(map[netip.Addr]struct{}, len(targets))
+	for _, ip := range targets {
+		targetSet[ip] = struct{}{}
+	}
+
+	liveSet := make(map[netip.Addr]struct{})
 	discovered := make(map[netip.Addr][]model.PortResult)
+	probed := make(map[hostPortKey]struct{})
 
-	totalProbes := int64(len(targets)) * int64(len(ports))
+	arpBefore, arpOK := readARPCacheFn(ctx)
+	arpSeedCount := 0
+	for ip := range arpBefore {
+		if _, ok := targetSet[ip]; ok {
+			liveSet[ip] = struct{}{}
+			arpSeedCount++
+		}
+	}
+
+	remaining := make([]netip.Addr, 0, len(targets))
+	for _, ip := range targets {
+		if _, already := liveSet[ip]; !already {
+			remaining = append(remaining, ip)
+		}
+	}
+
+	totalProbes := int64(len(remaining)) * int64(len(livenessPorts))
+	startMsg := fmt.Sprintf("Discovering live hosts across %d targets (%d already in local ARP cache)...",
+		len(targets), arpSeedCount)
+	tracker.setPhase("discovering_hosts", 2, 0, int(totalProbes), "", startMsg)
+	if verbose && emit != nil && arpSeedCount > 0 {
+		emit(fmt.Sprintf("  [arp] %d target host(s) already present in local neighbor cache", arpSeedCount))
+	}
+
+	livenessCfg := probeCfg
+	if livenessCfg.ConnectTimeout > maxLivenessTimeout {
+		livenessCfg.ConnectTimeout = maxLivenessTimeout
+	}
+
+	var mu sync.Mutex
 	var completed atomic.Int64
-	var liveHosts atomic.Int64
-	var openPorts atomic.Int64
-	var lastHostIdx atomic.Int64
+	var responsive atomic.Int64
+	responsive.Store(int64(arpSeedCount))
+	var lastIdx atomic.Int64
 
-	var tickerWg sync.WaitGroup
-	stopTicker := make(chan struct{})
-	if verbose && emit != nil && totalProbes > 0 {
+	if len(remaining) > 0 && len(livenessPorts) > 0 {
+		var tickerWg sync.WaitGroup
+		stopTicker := make(chan struct{})
 		tickerWg.Add(1)
 		go func() {
 			defer tickerWg.Done()
@@ -250,18 +583,226 @@ func discoverOpenPorts(
 					return
 				case <-ticker.C:
 					done := completed.Load()
-					idx := int(lastHostIdx.Load())
+					idx := int(lastIdx.Load())
 					curHost := ""
-					if idx >= 0 && idx < len(targets) {
-						curHost = targets[idx].String()
+					if idx >= 0 && idx < len(remaining) {
+						curHost = remaining[idx].String()
 					}
-					pct := float64(done) * 100.0 / float64(totalProbes)
-					emit(fmt.Sprintf("  [discover] %d/%d probes (%.1f%%) · probing %s · %d live host(s), %d open port(s)",
-						done, totalProbes, pct, curHost, liveHosts.Load(), openPorts.Load()))
+					pct := 2
+					if totalProbes > 0 {
+						pct = 2 + int(done*42/totalProbes)
+					}
+					tracker.updateProgress(pct, int(done), int(totalProbes), curHost)
+					if verbose && emit != nil && totalProbes > 0 {
+						emit(fmt.Sprintf("  [discover] host sweep %d/%d (%.1f%%) · probing %s · %d responsive host(s)",
+							done, totalProbes, float64(done)*100.0/float64(totalProbes), curHost, responsive.Load()))
+					}
 				}
 			}
 		}()
+
+		type hostTask struct {
+			idx int
+			ip  netip.Addr
+		}
+		hostCh := make(chan hostTask, concurrency*2)
+		var wg sync.WaitGroup
+		for i := 0; i < concurrency; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for task := range hostCh {
+					if ctx.Err() != nil {
+						return
+					}
+					lastIdx.Store(int64(task.idx))
+					for pIdx, port := range livenessPorts {
+						if ctx.Err() != nil {
+							return
+						}
+						res, open, alive := probeLivenessFn(ctx, task.ip.String(), port, livenessCfg)
+						mu.Lock()
+						// Only definitive answers (open / refused) count as probed. A liveness probe that timed
+						// out under the shortened timeout is retried in stage 2 with the full connect timeout.
+						if open || alive {
+							probed[hostPortKey{ip: task.ip, port: port}] = struct{}{}
+						}
+						if open {
+							discovered[task.ip] = append(discovered[task.ip], res)
+							if _, existed := liveSet[task.ip]; !existed {
+								liveSet[task.ip] = struct{}{}
+								responsive.Add(1)
+							}
+						} else if alive {
+							if _, existed := liveSet[task.ip]; !existed {
+								liveSet[task.ip] = struct{}{}
+								responsive.Add(1)
+							}
+						}
+						mu.Unlock()
+
+						if open {
+							ev := fmt.Sprintf("[+] %s:%d/%s (%s) open", task.ip, res.Port, res.Protocol, res.Service)
+							if res.Banner != "" {
+								ev = fmt.Sprintf("%s — %s", ev, res.Banner)
+							}
+							tracker.recordOpenPort(task.ip, res, ev)
+							if verbose && emit != nil {
+								emit("  " + ev)
+							}
+							completed.Add(int64(len(livenessPorts) - pIdx))
+							break
+						}
+						if alive {
+							completed.Add(int64(len(livenessPorts) - pIdx))
+							break
+						}
+						completed.Add(1)
+					}
+				}
+			}()
+		}
+
+		go func() {
+			defer close(hostCh)
+			for idx, ip := range remaining {
+				select {
+				case <-ctx.Done():
+					return
+				case hostCh <- hostTask{idx: idx, ip: ip}:
+				}
+			}
+		}()
+
+		wg.Wait()
+		close(stopTicker)
+		tickerWg.Wait()
 	}
+
+	if ctx.Err() == nil {
+		// Re-read ARP cache after probes to pick up firewalled LAN hosts that answered ARP despite dropping TCP SYN.
+		arpAfter, arpAfterOK := readARPCacheFn(ctx)
+		if !arpOK || !arpAfterOK {
+			// Without a readable neighbor table we cannot tell silent-but-present hosts from absent
+			// ones, so fall back to probing every target in stage 2 (never silently skip hosts).
+			for _, ip := range targets {
+				liveSet[ip] = struct{}{}
+			}
+			if verbose && emit != nil {
+				emit("  [arp] neighbor cache unavailable; probing all targets on the full port set")
+			}
+		}
+		postARPNew := 0
+		for ip := range arpAfter {
+			if _, inScope := targetSet[ip]; !inScope {
+				continue
+			}
+			if _, existed := liveSet[ip]; !existed {
+				liveSet[ip] = struct{}{}
+				postARPNew++
+			}
+		}
+		if postARPNew > 0 && verbose && emit != nil {
+			emit(fmt.Sprintf("  [arp] +%d additional firewalled LAN host(s) detected via neighbor cache", postARPNew))
+		}
+	}
+
+	liveTargets := make([]netip.Addr, 0, len(liveSet))
+	for ip := range liveSet {
+		liveTargets = append(liveTargets, ip)
+	}
+	sort.Slice(liveTargets, func(i, j int) bool { return liveTargets[i].Compare(liveTargets[j]) < 0 })
+	tracker.recordEvent(fmt.Sprintf("Host discovery found %d responsive host(s) out of %d.", len(liveTargets), len(targets)))
+	return liveTargets, discovered, probed
+}
+
+func discoverOpenPorts(
+	ctx context.Context,
+	targets []netip.Addr,
+	ports []int,
+	concurrency int,
+	probeCfg checks.ProbeConfig,
+	emit func(string),
+	verbose bool,
+	progressInterval time.Duration,
+	tracker *progressTracker,
+	existing map[netip.Addr][]model.PortResult,
+	skipProbed map[hostPortKey]struct{},
+	pctStart int,
+	pctEnd int,
+) map[netip.Addr][]model.PortResult {
+	var mu sync.Mutex
+	discovered := make(map[netip.Addr][]model.PortResult, len(existing))
+	var liveHosts atomic.Int64
+	var openPorts atomic.Int64
+	for ip, list := range existing {
+		copied := make([]model.PortResult, len(list))
+		copy(copied, list)
+		discovered[ip] = copied
+		if len(copied) > 0 {
+			liveHosts.Add(1)
+			openPorts.Add(int64(len(copied)))
+		}
+	}
+
+	// Build exact remaining probe list so percentages and progress counters are exact.
+	todo := make([]probeTask, 0, len(targets)*len(ports))
+	for idx, ip := range targets {
+		for _, port := range ports {
+			if skipProbed != nil {
+				if _, done := skipProbed[hostPortKey{ip: ip, port: port}]; done {
+					continue
+				}
+			}
+			todo = append(todo, probeTask{hostIdx: idx, ip: ip, port: port})
+		}
+	}
+
+	totalProbes := int64(len(todo))
+	tracker.setPhase("probing_ports", pctStart, 0, int(totalProbes), "",
+		fmt.Sprintf("Probing %d host(s) across %d port(s) (%d probes)...", len(targets), len(ports), totalProbes))
+	if totalProbes == 0 {
+		tracker.updateProgress(pctEnd, 0, 0, "")
+		return discovered
+	}
+
+	tasks := make(chan probeTask, concurrency*2)
+	var completed atomic.Int64
+	var lastHostIdx atomic.Int64
+
+	var tickerWg sync.WaitGroup
+	stopTicker := make(chan struct{})
+	tickerWg.Add(1)
+	go func() {
+		defer tickerWg.Done()
+		ticker := time.NewTicker(progressInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopTicker:
+				return
+			case <-ticker.C:
+				done := completed.Load()
+				idx := int(lastHostIdx.Load())
+				curHost := ""
+				if idx >= 0 && idx < len(targets) {
+					curHost = targets[idx].String()
+				}
+				pct := pctStart
+				if totalProbes > 0 && pctEnd > pctStart {
+					pct = pctStart + int(done*int64(pctEnd-pctStart)/totalProbes)
+				}
+				tracker.updateProgress(pct, int(done), int(totalProbes), curHost)
+				if verbose && emit != nil {
+					pctFloat := float64(done) * 100.0 / float64(totalProbes)
+					emit(fmt.Sprintf("  [discover] %d/%d probes (%.1f%%) · probing %s · %d live host(s), %d open port(s)",
+						done, totalProbes, pctFloat, curHost, liveHosts.Load(), openPorts.Load()))
+				}
+			}
+		}
+	}()
 
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
@@ -281,12 +822,13 @@ func discoverOpenPorts(
 					discovered[task.ip] = append(discovered[task.ip], res)
 					openPorts.Add(1)
 					mu.Unlock()
+					ev := fmt.Sprintf("[+] %s:%d/%s (%s) open", task.ip, res.Port, res.Protocol, res.Service)
+					if res.Banner != "" {
+						ev = fmt.Sprintf("%s — %s", ev, res.Banner)
+					}
+					tracker.recordOpenPort(task.ip, res, ev)
 					if verbose && emit != nil {
-						if res.Banner != "" {
-							emit(fmt.Sprintf("  [+] %s:%d/%s (%s) open — %s", task.ip, res.Port, res.Protocol, res.Service, res.Banner))
-						} else {
-							emit(fmt.Sprintf("  [+] %s:%d/%s (%s) open", task.ip, res.Port, res.Protocol, res.Service))
-						}
+						emit("  " + ev)
 					}
 				}
 				completed.Add(1)
@@ -296,13 +838,11 @@ func discoverOpenPorts(
 
 	go func() {
 		defer close(tasks)
-		for idx, ip := range targets {
-			for _, port := range ports {
-				select {
-				case <-ctx.Done():
-					return
-				case tasks <- probeTask{hostIdx: idx, ip: ip, port: port}:
-				}
+		for _, task := range todo {
+			select {
+			case <-ctx.Done():
+				return
+			case tasks <- task:
 			}
 		}
 	}()
@@ -310,6 +850,7 @@ func discoverOpenPorts(
 	wg.Wait()
 	close(stopTicker)
 	tickerWg.Wait()
+	tracker.updateProgress(pctEnd, int(completed.Load()), int(totalProbes), "")
 	return discovered
 }
 
@@ -365,10 +906,30 @@ func runProtocolChecks(
 	probeCfg checks.ProbeConfig,
 	emit func(string),
 	verbose bool,
+	progressInterval time.Duration,
+	tracker *progressTracker,
 ) []model.Finding {
+	totalChecks := 0
+	for _, h := range hosts {
+		for _, p := range h.OpenPorts {
+			if checkLabelForPort(p.Port) != "" {
+				totalChecks++
+			}
+		}
+	}
+	tracker.setPhase("running_checks", 86, 0, totalChecks, "",
+		fmt.Sprintf("Running active security checks across %d discovered service(s)...", totalChecks))
+	if totalChecks == 0 {
+		tracker.updateProgress(98, 0, 0, "")
+		return nil
+	}
+
 	tasks := make(chan checkTask, concurrency*2)
 	var mu sync.Mutex
 	var all []model.Finding
+	var checksDone atomic.Int64
+	var curTarget atomic.Value
+	curTarget.Store("")
 
 	add := func(items ...model.Finding) {
 		if len(items) == 0 {
@@ -377,6 +938,7 @@ func runProtocolChecks(
 		mu.Lock()
 		all = append(all, items...)
 		mu.Unlock()
+		tracker.recordFindings(items)
 		if verbose && emit != nil {
 			for _, f := range items {
 				emit(fmt.Sprintf("  [!] [%-8s] %-11s %s:%d — %s",
@@ -384,6 +946,28 @@ func runProtocolChecks(
 			}
 		}
 	}
+
+	var tickerWg sync.WaitGroup
+	stopTicker := make(chan struct{})
+	tickerWg.Add(1)
+	go func() {
+		defer tickerWg.Done()
+		ticker := time.NewTicker(progressInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopTicker:
+				return
+			case <-ticker.C:
+				done := checksDone.Load()
+				pct := 86 + int(done*12/int64(totalChecks))
+				tgt, _ := curTarget.Load().(string)
+				tracker.updateProgress(pct, int(done), totalChecks, tgt)
+			}
+		}
+	}()
 
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
@@ -395,8 +979,11 @@ func runProtocolChecks(
 					return
 				}
 				p := task.port.Port
-				if verbose && emit != nil {
-					if label := checkLabelForPort(p); label != "" {
+				label := checkLabelForPort(p)
+				if label != "" {
+					curTarget.Store(fmt.Sprintf("%s:%d", task.host, p))
+					tracker.recordEvent(fmt.Sprintf("[check] %s:%d (%s) — %s", task.host, p, task.port.Service, label))
+					if verbose && emit != nil {
 						emit(fmt.Sprintf("  [check] %s:%d (%s) — %s", task.host, p, task.port.Service, label))
 					}
 				}
@@ -454,6 +1041,9 @@ func runProtocolChecks(
 				case 5986, 2376:
 					add(checks.CheckInternalTLS(ctx, task.host, task.hostname, p, probeCfg)...)
 				}
+				if label != "" {
+					checksDone.Add(1)
+				}
 			}
 		}()
 	}
@@ -472,6 +1062,9 @@ func runProtocolChecks(
 	}()
 
 	wg.Wait()
+	close(stopTicker)
+	tickerWg.Wait()
+	tracker.updateProgress(98, int(checksDone.Load()), totalChecks, "")
 	return all
 }
 

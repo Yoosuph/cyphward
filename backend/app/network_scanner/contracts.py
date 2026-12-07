@@ -690,11 +690,15 @@ class ScanReportPayload(_Strict):
     truncated: bool = False
     total_findings_before_truncation: int = Field(default=0, ge=0)
     findings_summary: FindingsSummaryPayload = Field(default_factory=FindingsSummaryPayload)
+    # "two_stage": only the hosts in probed_hosts were probed on every effective port. Absent means a
+    # full sweep (every pre-v0.3.0 sensor), where every targeted host was fully probed.
+    discovery_mode: Literal["full", "two_stage"] = "full"
+    probed_hosts: List[str] = Field(default_factory=list, max_length=MAX_HOSTS_PER_RUN)
     hosts: List[HostResultPayload] = Field(default_factory=list, max_length=MAX_HOSTS_PER_RUN)
     findings: List[FindingPayload] = Field(default_factory=list, max_length=MAX_FINDINGS_INPUT)
 
     @field_validator(
-        "requested_cidrs", "effective_cidrs", "excluded_cidrs", "effective_ports", "hosts", "findings",
+        "requested_cidrs", "effective_cidrs", "excluded_cidrs", "effective_ports", "probed_hosts", "hosts", "findings",
         mode="before",
     )
     @classmethod
@@ -705,6 +709,11 @@ class ScanReportPayload(_Strict):
     @classmethod
     def _pre_version(cls, v: Any) -> Any:
         return _pre_truncate_str(v, max_len=64)
+
+    @field_validator("probed_hosts")
+    @classmethod
+    def _check_probed_hosts(cls, v: List[str]) -> List[str]:
+        return [validate_ip_address(item) for item in v]
 
     @field_validator("client_run_id")
     @classmethod
@@ -758,6 +767,46 @@ class RunFailurePayload(_Strict):
     @classmethod
     def _pre_err(cls, v: Any) -> Any:
         return _pre_truncate_str(v, max_len=1000)
+
+
+ProgressPhase = Literal["discovering_hosts", "probing_ports", "running_checks", "uploading"]
+
+
+class RunProgressPayload(_Strict):
+    phase: ProgressPhase
+    percent: StrictInt = Field(ge=0, le=100)
+    probes_completed: StrictInt = Field(default=0, ge=0, le=2000000)
+    probes_total: StrictInt = Field(default=0, ge=0, le=2000000)
+    hosts_targeted: StrictInt = Field(default=0, ge=0, le=4096)
+    live_hosts: StrictInt = Field(default=0, ge=0, le=4096)
+    open_ports: StrictInt = Field(default=0, ge=0, le=1048576)
+    findings_so_far: StrictInt = Field(default=0, ge=0, le=10000)
+    current_target: Optional[str] = Field(default=None, max_length=128)
+    recent_events: List[str] = Field(default_factory=list, max_length=25)
+    hosts: List[HostResultPayload] = Field(default_factory=list, max_length=100)
+
+    @field_validator("recent_events", "hosts", mode="before")
+    @classmethod
+    def _none_lists(cls, v: Any) -> Any:
+        return _coerce_list(v)
+
+    @field_validator("current_target", mode="before")
+    @classmethod
+    def _clean_target(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = _pre_truncate_str(v, max_len=128)
+        return cleaned or None
+
+    @field_validator("recent_events")
+    @classmethod
+    def _clean_events(cls, v: List[str]) -> List[str]:
+        out: List[str] = []
+        for item in v[-20:]:
+            cleaned = sanitize_single_line(item, max_len=240)
+            if cleaned:
+                out.append(cleaned)
+        return out
 
 
 def deduplicate_and_cap_findings(

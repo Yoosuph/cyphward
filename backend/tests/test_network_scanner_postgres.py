@@ -575,3 +575,113 @@ def test_pause_revoke_isolation_and_owner_org_delete(env, more):
         "/api/v1/network-scanner/sensor/claim",
         headers={"Authorization": f"Bearer {api_key2}"},
     ).status_code == 401
+
+
+def test_live_run_progress_streaming_and_cancel_signaling(env):
+    client, hdrs = env["client"], env["hdrs"]
+    sid, api_key = _create_and_enroll(client, hdrs, "Live Progress Sensor")
+    s_hdrs = {"Authorization": f"Bearer {api_key}"}
+
+    # Queue and claim a dashboard run.
+    q = client.post(f"/api/v1/network-scanner/sensors/{sid}/runs", headers=hdrs, json={"requested_cidrs": ["192.168.10.0/24"]})
+    assert q.status_code == 202, q.text
+    rid = q.json()["run"]["id"]
+    claimed = client.post("/api/v1/network-scanner/sensor/claim", headers=s_hdrs)
+    assert claimed.status_code == 200 and claimed.json()["job"]["run_id"] == rid
+
+    # Stream live mid-scan progress snapshot -> persisted and visible in both /overview and /runs/{id}.
+    p1 = client.post(
+        f"/api/v1/network-scanner/sensor/runs/{rid}/progress",
+        headers=s_hdrs,
+        json={
+            "phase": "probing_ports",
+            "percent": 62,
+            "probes_completed": 175,
+            "probes_total": 280,
+            "hosts_targeted": 254,
+            "live_hosts": 3,
+            "open_ports": 7,
+            "findings_so_far": 1,
+            "current_target": "192.168.10.5",
+            "recent_events": ["[+] 192.168.10.5:445/tcp (smb) open"],
+            "hosts": [
+                {
+                    "ip": "192.168.10.5",
+                    "open_ports": [{"port": 445, "protocol": "tcp", "service": "smb"}],
+                }
+            ],
+        },
+    )
+    assert p1.status_code == 200 and p1.json() == {"ok": True, "status": "running"}
+
+    detail = client.get(f"/api/v1/network-scanner/runs/{rid}", headers=hdrs)
+    assert detail.status_code == 200
+    run_doc = detail.json()["run"]
+    assert run_doc["hosts_targeted"] == 254
+    assert run_doc["hosts_discovered"] == 3
+    assert run_doc["open_ports_count"] == 7
+    assert run_doc["progress"]["phase"] == "probing_ports"
+    assert run_doc["progress"]["percent"] == 62
+    assert run_doc["progress"]["recent_events"] == ["[+] 192.168.10.5:445/tcp (smb) open"]
+    assert len(run_doc["hosts"]) == 1 and run_doc["hosts"][0]["ip"] == "192.168.10.5"
+
+    # Admin cancels run -> next progress report immediately tells daemon status="cancelled".
+    cancelled = client.post(f"/api/v1/network-scanner/runs/{rid}/cancel", headers=hdrs)
+    assert cancelled.status_code == 200 and cancelled.json()["run"]["status"] == "cancelled"
+    p2 = client.post(
+        f"/api/v1/network-scanner/sensor/runs/{rid}/progress",
+        headers=s_hdrs,
+        json={"phase": "running_checks", "percent": 90},
+    )
+    assert p2.status_code == 200 and p2.json() == {"ok": False, "status": "cancelled"}
+
+
+def test_two_stage_run_only_auto_resolves_fully_probed_hosts(env):
+    client, hdrs = env["client"], env["hdrs"]
+    _sid, api_key = _create_and_enroll(client, hdrs, "Two-stage Sensor")
+    s_hdrs = {"Authorization": f"Bearer {api_key}"}
+    fp_probed = "d" * 32
+    fp_skipped = "e" * 32
+    cidrs = ["192.168.30.0/24"]
+
+    seed = _sample_report(
+        effective_cidrs=cidrs,
+        effective_ports=[445],
+        findings=[
+            _finding("INT-AD-001", "192.168.30.5", 445, severity="critical", title="SMBv1 Enabled", fp=fp_probed),
+            _finding("INT-AD-001", "192.168.30.9", 445, severity="critical", title="SMBv1 Enabled", fp=fp_skipped),
+        ],
+    )
+    assert client.post("/api/v1/network-scanner/sensor/runs/ingest", headers=s_hdrs, json=seed).status_code == 200
+
+    def statuses() -> dict:
+        rows = client.get("/api/v1/network-scanner/findings?status=all", headers=hdrs).json()["findings"]
+        return {f["fingerprint"]: f["status"] for f in rows}
+
+    # A two-stage run that probed no host on the full port set must not resolve anything.
+    none_probed = _sample_report(effective_cidrs=cidrs, effective_ports=[445], findings=[])
+    none_probed.update({"discovery_mode": "two_stage", "probed_hosts": []})
+    assert client.post("/api/v1/network-scanner/sensor/runs/ingest", headers=s_hdrs, json=none_probed).status_code == 200
+    assert statuses()[fp_probed] == "open" and statuses()[fp_skipped] == "open"
+
+    # Only the host that was fully probed (and no longer shows the finding) is resolved; the host the
+    # two-stage discovery skipped keeps its finding open.
+    one_probed = _sample_report(effective_cidrs=cidrs, effective_ports=[445], findings=[])
+    one_probed.update({"discovery_mode": "two_stage", "probed_hosts": ["192.168.30.5"]})
+    assert client.post("/api/v1/network-scanner/sensor/runs/ingest", headers=s_hdrs, json=one_probed).status_code == 200
+    current = statuses()
+    assert current[fp_probed] == "resolved"
+    assert current[fp_skipped] == "open"
+
+    # A full sweep (field absent, as every pre-v0.3.0 sensor sends) still resolves as before.
+    full = _sample_report(effective_cidrs=cidrs, effective_ports=[445], findings=[])
+    assert client.post("/api/v1/network-scanner/sensor/runs/ingest", headers=s_hdrs, json=full).status_code == 200
+    assert statuses()[fp_skipped] == "resolved"
+
+    # Malformed discovery fields are rejected before anything is written.
+    bad_ip = _sample_report(effective_cidrs=cidrs, effective_ports=[445], findings=[])
+    bad_ip.update({"discovery_mode": "two_stage", "probed_hosts": ["not-an-ip"]})
+    assert client.post("/api/v1/network-scanner/sensor/runs/ingest", headers=s_hdrs, json=bad_ip).status_code == 422
+    bad_mode = _sample_report(effective_cidrs=cidrs, effective_ports=[445], findings=[])
+    bad_mode.update({"discovery_mode": "partial"})
+    assert client.post("/api/v1/network-scanner/sensor/runs/ingest", headers=s_hdrs, json=bad_mode).status_code == 422

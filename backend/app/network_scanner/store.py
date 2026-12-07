@@ -15,10 +15,11 @@ Security & concurrency invariants enforced here:
 - Finding auto-resolution never fires on truncated runs and requires explicit `hosts_targeted > 0`,
   `effective_cidrs`, and `effective_ports` coverage before resolving any open finding.
 """
+import ipaddress
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from uuid import UUID
 
 import psycopg.errors
@@ -46,7 +47,7 @@ RUN_SUMMARY_COLUMNS = (
     "id, org_id, sensor_id, client_run_id, trigger_mode, status, "
     "requested_cidrs, requested_ports, effective_ports, effective_cidrs, excluded_cidrs, sensor_version, "
     "hosts_targeted, hosts_discovered, open_ports_count, truncated, total_findings_before_truncation, "
-    "findings_summary, error_message, requested_by, requested_at, claimed_at, started_at, completed_at"
+    "findings_summary, progress, error_message, requested_by, requested_at, claimed_at, started_at, completed_at"
 )
 
 RUN_SUMMARY_COLUMNS_R = ", ".join(f"r.{col.strip()}" for col in RUN_SUMMARY_COLUMNS.split(","))
@@ -124,6 +125,7 @@ def _serialize_run(row: Dict[str, Any], *, include_hosts: bool = False) -> Dict[
         "truncated": bool(row.get("truncated", False)),
         "total_findings_before_truncation": row.get("total_findings_before_truncation", 0),
         "findings_summary": row.get("findings_summary") or {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0, "total": 0},
+        "progress": row.get("progress") or {},
         "error_message": row.get("error_message"),
         "requested_by": str(row["requested_by"]) if row.get("requested_by") else None,
         "requested_at": row.get("requested_at"),
@@ -1246,11 +1248,20 @@ def _apply_findings_lifecycle(
         (org_id, sensor_id),
     )
     probed_ports = set(report.effective_ports)
+    # A two-stage scan only probed live hosts on the full port set; a host it skipped may still have
+    # open ports, so its findings must stay open.
+    probed_hosts = (
+        {ipaddress.ip_address(ip) for ip in report.probed_hosts}
+        if report.discovery_mode == "two_stage"
+        else None
+    )
     to_resolve: List[str] = []
     for row in cur.fetchall():
         if row["fingerprint"] in seen_fps:
             continue
         if row["port"] not in probed_ports:
+            continue
+        if probed_hosts is not None and _parse_ip_or_none(row["host_ip"]) not in probed_hosts:
             continue
         if not contracts.ip_in_cidrs(row["host_ip"], report.effective_cidrs):
             continue
@@ -1269,6 +1280,13 @@ def _apply_findings_lifecycle(
             """,
             (org_id, to_resolve),
         )
+
+
+def _parse_ip_or_none(value: Any) -> Optional[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:
+    try:
+        return ipaddress.ip_address(str(value).strip())
+    except ValueError:
+        return None
 
 
 def ingest_cli_run(sensor: Dict[str, Any], report: contracts.ScanReportPayload) -> Tuple[str, bool]:
@@ -1385,6 +1403,105 @@ def ingest_cli_run(sensor: Dict[str, Any], report: contracts.ScanReportPayload) 
     raise HTTPException(409, "Duplicate client_run_id conflict.")
 
 
+def update_run_progress(
+    sensor: Dict[str, Any],
+    run_id: str,
+    payload: contracts.RunProgressPayload,
+) -> Dict[str, Any]:
+    """Record live mid-scan progress for a running daemon scan and signal pause/cancellation immediately."""
+    org_id = sensor["org_id"]
+    sid = sensor["id"]
+    rid = _parse_uuid(run_id, label="run_id")
+    lease_secs = float(config.NETWORK_SCANNER_RUN_LEASE_SECONDS)
+    hosts_snapshot = contracts.cap_hosts_snapshot(payload.hosts)
+    progress_doc = {
+        "phase": payload.phase,
+        "percent": payload.percent,
+        "probes_completed": payload.probes_completed,
+        "probes_total": payload.probes_total,
+        "live_hosts": payload.live_hosts,
+        "open_ports": payload.open_ports,
+        "findings_so_far": payload.findings_so_far,
+        "current_target": payload.current_target,
+        "recent_events": payload.recent_events[-20:],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    with get_db() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                _timeouts(cur)
+                # Global lock order: network_sensors (FOR UPDATE) -> network_scan_runs (FOR UPDATE).
+                cur.execute(
+                    "SELECT id, status FROM network_sensors WHERE id = %s AND org_id = %s FOR UPDATE",
+                    (sid, org_id),
+                )
+                srow = cur.fetchone()
+                if not srow or srow["status"] == "revoked":
+                    raise HTTPException(401, "Sensor credentials rejected or revoked.")
+                susp_status, entitled, _ = _org_entitlement_state(cur, org_id)
+                if susp_status == "deleted":
+                    raise HTTPException(403, "Organization is no longer active.")
+
+                cur.execute(
+                    "UPDATE network_sensors SET last_seen_at = clock_timestamp(), updated_at = clock_timestamp() "
+                    "WHERE id = %s AND org_id = %s",
+                    (sid, org_id),
+                )
+
+                if srow["status"] == "paused" or susp_status == "suspended" or not entitled:
+                    return {"ok": False, "status": "paused"}
+
+                _reap_expired_runs(cur, org_id, sid)
+
+                cur.execute(
+                    """
+                    SELECT id, status
+                    FROM network_scan_runs
+                    WHERE id = %s AND org_id = %s AND sensor_id = %s
+                    FOR UPDATE
+                    """,
+                    (rid, org_id, sid),
+                )
+                rrow = cur.fetchone()
+                if not rrow:
+                    raise HTTPException(404, "Network scan run not found.")
+                if rrow["status"] != "running":
+                    return {"ok": False, "status": rrow["status"]}
+
+                cur.execute(
+                    """
+                    UPDATE network_scan_runs
+                    SET progress = %s::jsonb,
+                        hosts_targeted = GREATEST(hosts_targeted, %s),
+                        hosts_discovered = GREATEST(hosts_discovered, %s),
+                        open_ports_count = GREATEST(open_ports_count, %s),
+                        hosts_snapshot = CASE WHEN %s::boolean THEN %s::jsonb ELSE hosts_snapshot END,
+                        lease_expires_at = CASE
+                          WHEN lease_expires_at >= clock_timestamp()
+                           AND claimed_at > clock_timestamp() - make_interval(hours => %s)
+                          THEN clock_timestamp() + make_interval(secs => %s)
+                          ELSE lease_expires_at
+                        END
+                    WHERE id = %s AND org_id = %s AND sensor_id = %s AND status = 'running'
+                    """,
+                    (
+                        json.dumps(progress_doc),
+                        payload.hosts_targeted,
+                        payload.live_hosts,
+                        payload.open_ports,
+                        len(hosts_snapshot) > 0,
+                        json.dumps(hosts_snapshot),
+                        MAX_RUN_ABSOLUTE_DURATION_HOURS,
+                        lease_secs,
+                        rid,
+                        org_id,
+                        sid,
+                    ),
+                )
+    return {"ok": True, "status": "running"}
+
+
 def complete_claimed_run(sensor: Dict[str, Any], run_id: str, report: contracts.ScanReportPayload) -> Dict[str, Any]:
     org_id = sensor["org_id"]
     sid = sensor["id"]
@@ -1448,6 +1565,7 @@ def complete_claimed_run(sensor: Dict[str, Any], run_id: str, report: contracts.
                             truncated = %s,
                             total_findings_before_truncation = %s,
                             findings_summary = %s::jsonb,
+                            progress = %s::jsonb,
                             hosts_snapshot = %s::jsonb,
                             error_message = NULL,
                             lease_expires_at = NULL,
@@ -1467,6 +1585,16 @@ def complete_claimed_run(sensor: Dict[str, Any], run_id: str, report: contracts.
                             truncated,
                             total_before,
                             json.dumps(summary),
+                            json.dumps(
+                                {
+                                    "phase": "completed",
+                                    "percent": 100,
+                                    "live_hosts": report.hosts_discovered,
+                                    "open_ports": report.open_ports_count,
+                                    "findings_so_far": summary["total"],
+                                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                                }
+                            ),
                             json.dumps(hosts_snapshot),
                             report.started_at,
                             report.completed_at,

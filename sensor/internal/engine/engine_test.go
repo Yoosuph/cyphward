@@ -55,9 +55,10 @@ func TestEngineEndToEndLoopbackDiscoveryUUIDAndWindowGuard(t *testing.T) {
 		t.Fatalf("expected Run to refuse outside scan_windows")
 	}
 
-	// Inside scan window -> succeeds with valid RFC 4122 UUIDv4 ClientRunID and verbose live progress output
+	// Inside scan window -> succeeds with valid RFC 4122 UUIDv4 ClientRunID, verbose live progress, and monotonic snapshots
 	tueNight := func() time.Time { return time.Date(2026, 12, 8, 22, 0, 0, 0, time.UTC) }
 	var progressLines []string
+	var snapshots []model.ProgressSnapshot
 	report, err := Run(context.Background(), RunOptions{
 		TriggerMode:      "cli_oneshot",
 		RequestedCIDRs:   []string{"127.0.0.1/32"},
@@ -69,6 +70,9 @@ func TestEngineEndToEndLoopbackDiscoveryUUIDAndWindowGuard(t *testing.T) {
 		ProgressInterval: 20 * time.Millisecond,
 		ProgressFn: func(msg string) {
 			progressLines = append(progressLines, msg)
+		},
+		SnapshotFn: func(snap model.ProgressSnapshot) {
+			snapshots = append(snapshots, snap)
 		},
 	})
 	if err != nil {
@@ -83,6 +87,19 @@ func TestEngineEndToEndLoopbackDiscoveryUUIDAndWindowGuard(t *testing.T) {
 	joinedProgress := strings.Join(progressLines, "\n")
 	if !strings.Contains(joinedProgress, "[+] 127.0.0.1:") {
 		t.Fatalf("expected live open-port discovery line in progress output, got:\n%s", joinedProgress)
+	}
+	if len(snapshots) < 2 {
+		t.Fatalf("expected >=2 progress snapshots, got %d", len(snapshots))
+	}
+	prevPct := -1
+	for _, s := range snapshots {
+		if s.Percent < prevPct || s.Percent > 99 {
+			t.Fatalf("non-monotonic or out-of-range snapshot percent: %d after %d", s.Percent, prevPct)
+		}
+		prevPct = s.Percent
+	}
+	if snapshots[len(snapshots)-1].Phase != "uploading" {
+		t.Fatalf("expected final snapshot phase uploading, got %q", snapshots[len(snapshots)-1].Phase)
 	}
 
 	// Cancelled context must return ctx.Err(), never (partialReport, nil)

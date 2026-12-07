@@ -49,6 +49,7 @@ _ENROLL_IP_LIMIT_PER_HOUR = 20
 _ENROLL_FAIL_GLOBAL_LIMIT_PER_HOUR = 600
 _HEARTBEAT_LIMIT_PER_MINUTE = 30
 _CLAIM_LIMIT_PER_MINUTE = 60
+_PROGRESS_LIMIT_PER_MINUTE = 60
 _UPLOAD_LIMIT_PER_HOUR = 60
 
 TModel = TypeVar("TModel", bound=BaseModel)
@@ -129,7 +130,7 @@ def _require_enabled_and_plan(org: Dict[str, Any]) -> int:
 
 
 _SENSOR_VERSION_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?\Z")
-_DEFAULT_INSTALLER_VERSION = "v0.2.0"
+_DEFAULT_INSTALLER_VERSION = "v0.3.0"
 
 
 def _downloads_info() -> Dict[str, Any]:
@@ -499,6 +500,14 @@ async def sensor_ingest_run(request: Request, sensor: SensorIdentity) -> Dict[st
     payload = await _read_limited_json(request, contracts.ScanReportPayload, contracts.MAX_REPORT_BODY_BYTES)
     run_id, deduplicated = await run_in_threadpool(store.ingest_cli_run, sensor, payload)
     return {"run_id": run_id, "deduplicated": deduplicated}
+
+
+@router.post("/sensor/runs/{run_id}/progress")
+async def sensor_run_progress(run_id: str, request: Request, sensor: SensorIdentity) -> Dict[str, Any]:
+    """Stream live mid-scan progress for a running daemon scan and return desired run status."""
+    await run_in_threadpool(check_rate_limit, f"netscan-progress:{sensor['id']}", _PROGRESS_LIMIT_PER_MINUTE, 60)
+    payload = await _read_limited_json(request, contracts.RunProgressPayload, contracts.MAX_CONTROL_BODY_BYTES)
+    return await run_in_threadpool(store.update_run_progress, sensor, run_id, payload)
 
 
 @router.post("/sensor/runs/{run_id}/complete")

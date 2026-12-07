@@ -125,6 +125,14 @@ const RUN_CHIP: Record<NetworkRunStatus, { level: ChipLevel; label: string }> = 
   cancelled: { level: 'idle', label: 'Cancelled' },
 };
 
+const PROGRESS_PHASE_LABELS: Record<string, string> = {
+  discovering_hosts: 'Discovering live hosts',
+  probing_ports: 'Probing open ports',
+  running_checks: 'Running security checks',
+  uploading: 'Uploading results',
+  completed: 'Completed',
+};
+
 const SEV_CHIP: Record<NetworkFindingSeverity, ChipLevel> = {
   critical: 'bad',
   high: 'warn',
@@ -433,6 +441,7 @@ export default function NetworkScanner() {
   const overviewInFlightRef = useRef(false);
   const findingsSeqRef = useRef(0);
   const runSeqRef = useRef(0);
+  const runInFlightRef = useRef(false);
   const runDetailStatusRef = useRef<NetworkRunStatus | null>(null);
   const initializedDownloadsRef = useRef(false);
   const overviewLoadedRef = useRef(false);
@@ -558,7 +567,9 @@ export default function NetworkScanner() {
   }, [fStatus, fSeverity, fCategory, fSensorId, fQuery, fOffset, toast]);
 
   const fetchRunDetail = useCallback(async (runId: string, silent = false) => {
+    if (silent && runInFlightRef.current) return;
     const seq = ++runSeqRef.current;
+    runInFlightRef.current = true;
     if (!silent) {
       setRunDetail(null);
       setRunDetailLoading(true);
@@ -574,8 +585,9 @@ export default function NetworkScanner() {
         setRunDrawerId(null);
       }
     } finally {
-      if (seq === runSeqRef.current && !silent) {
-        setRunDetailLoading(false);
+      if (seq === runSeqRef.current) {
+        runInFlightRef.current = false;
+        if (!silent) setRunDetailLoading(false);
       }
     }
   }, [toast]);
@@ -604,23 +616,27 @@ export default function NetworkScanner() {
     };
   }, []);
 
-  // Gentle auto-polling: 5s while enrollment wizard waits for a new sensor, 10s while runs are active,
-  // or 30s on the Sensors tab so Online/Offline flips automatically without spinning the Refresh button.
+  // Live auto-polling: 3s while a scan is running (real-time progress bar & event log), 10s while
+  // scans are only queued (a queued run for an offline sensor can wait a long time), 5s while the
+  // enrollment wizard waits for a new sensor, or 30s on the Sensors tab.
   const waitingForEnrollment = addOpen && createdEnrollment !== null;
-  const hasActiveRun = useMemo(() => {
-    if (!overview) return false;
-    const activeRun = overview.recent_runs.some(r => r.status === 'queued' || r.status === 'running');
-    const activeOpenRun = runDetail !== null && (runDetail.run.status === 'queued' || runDetail.run.status === 'running');
-    return activeRun || activeOpenRun;
+  const runStatuses = useMemo(() => {
+    const statuses = overview ? overview.recent_runs.map(r => r.status) : [];
+    if (runDetail !== null) statuses.push(runDetail.run.status);
+    return statuses;
   }, [overview, runDetail]);
+  const hasRunningRun = runStatuses.includes('running');
+  const hasQueuedRun = runStatuses.includes('queued');
 
-  const pollIntervalMs = waitingForEnrollment
-    ? 5000
-    : hasActiveRun
+  const pollIntervalMs = hasRunningRun
+    ? 3000
+    : hasQueuedRun
       ? 10000
-      : tab === 'sensors' && (overview?.sensors.length ?? 0) > 0
-        ? 30000
-        : 0;
+        : waitingForEnrollment
+          ? 5000
+          : tab === 'sensors' && (overview?.sensors.length ?? 0) > 0
+            ? 30000
+            : 0;
 
   useEffect(() => {
     if (pollIntervalMs <= 0) return;
@@ -771,13 +787,16 @@ export default function NetworkScanner() {
     setQueueing(true);
     setQueueErr(null);
     try {
-      await queueNetworkScanRun(queueTarget.id, {
+      const queued = await queueNetworkScanRun(queueTarget.id, {
         ...(cidrs.length > 0 ? { requested_cidrs: cidrs } : {}),
         ...(ports.length > 0 ? { ports } : {}),
       });
-      toast(`Queued scan for "${queueTarget.name}".`);
+      toast(`Queued scan for "${queueTarget.name}". Watching live progress…`);
       setQueueTarget(null);
-      await loadOverview(true, true);
+      void loadOverview(true, false, true);
+      if (queued?.run?.id) {
+        openRunDetail(queued.run.id);
+      }
     } catch (err) {
       setQueueErr(humanError(err, 'Could not queue scan run.'));
     } finally {
@@ -1581,7 +1600,30 @@ export default function NetworkScanner() {
                               </div>
                             </td>
                             <td data-label="Status" className="py-3 px-4">
-                              <StatusChip level={chip.level}>{chip.label}</StatusChip>
+                              <div className="space-y-1">
+                                <StatusChip level={chip.level}>{chip.label}</StatusChip>
+                                {run.status === 'running' && (
+                                  <div className="space-y-1 max-w-[160px]">
+                                    <div
+                                      className="h-1.5 w-full rounded-full bg-inset overflow-hidden border border-line/60"
+                                      role="progressbar"
+                                      aria-label={`Scan progress for ${run.sensor_name || 'sensor'}`}
+                                      aria-valuemin={0}
+                                      aria-valuemax={100}
+                                      aria-valuenow={Math.min(100, Math.max(0, run.progress?.percent ?? 0))}
+                                    >
+                                      <div
+                                        className="h-full bg-accent transition-all duration-300"
+                                        style={{ width: `${Math.min(100, Math.max(4, run.progress?.percent ?? 4))}%` }}
+                                      />
+                                    </div>
+                                    <div className="text-[10px] text-soft truncate">
+                                      {PROGRESS_PHASE_LABELS[run.progress?.phase || ''] || 'Starting'}
+                                      {typeof run.progress?.percent === 'number' ? ` · ${run.progress.percent}%` : ''}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
                             </td>
                             <td data-label="Target Scope" className="py-3 px-4">
                               <div className="flex flex-wrap gap-1 max-w-[200px]">
@@ -1596,15 +1638,25 @@ export default function NetworkScanner() {
                               {run.hosts_discovered}/{run.hosts_targeted} hosts · {run.open_ports_count} ports
                             </td>
                             <td data-label="Findings" className="py-3 px-4">
-                              <span className="text-bad font-medium">{run.findings_summary.critical}C</span>
-                              {' · '}
-                              <span className="text-warn font-medium">{run.findings_summary.high}H</span>
-                              {' · '}
-                              <span className="text-soft">{run.findings_summary.medium}M</span>
-                              {run.truncated && (
-                                <span className="ml-1.5 tag text-[9px] text-warn" title="Payload truncated at 1.8 MB / 1000 findings">
-                                  TRUNCATED
+                              {run.status === 'running' ? (
+                                <span className="text-soft">
+                                  {(run.progress?.findings_so_far ?? 0) > 0
+                                    ? `${run.progress?.findings_so_far} detected so far`
+                                    : 'Scanning…'}
                                 </span>
+                              ) : (
+                                <>
+                                  <span className="text-bad font-medium">{run.findings_summary.critical}C</span>
+                                  {' · '}
+                                  <span className="text-warn font-medium">{run.findings_summary.high}H</span>
+                                  {' · '}
+                                  <span className="text-soft">{run.findings_summary.medium}M</span>
+                                  {run.truncated && (
+                                    <span className="ml-1.5 tag text-[9px] text-warn" title="Payload truncated at 1.8 MB / 1000 findings">
+                                      TRUNCATED
+                                    </span>
+                                  )}
+                                </>
                               )}
                             </td>
                             <td data-label="Timestamp" className="py-3 px-4 text-soft">
@@ -2367,9 +2419,93 @@ export default function NetworkScanner() {
               </div>
               <div className="p-3 rounded-md border border-line bg-inset/40">
                 <p className="text-soft text-[10px]">FINDINGS</p>
-                <p className="mt-1 text-ink font-medium">{runDetail.run.findings_summary.total}</p>
+                <p className="mt-1 text-ink font-medium">
+                  {runDetail.run.status === 'running'
+                    ? (runDetail.run.progress?.findings_so_far ?? runDetail.run.findings_summary.total)
+                    : runDetail.run.findings_summary.total}
+                </p>
               </div>
             </div>
+
+            {(runDetail.run.status === 'queued' || runDetail.run.status === 'running') && (() => {
+              const prog = runDetail.run.progress || {};
+              const pct = Math.min(100, Math.max(0, prog.percent ?? 0));
+              const phaseLabel =
+                runDetail.run.status === 'queued'
+                  ? 'Queued — waiting for sensor to claim (polls every ~20s)'
+                  : PROGRESS_PHASE_LABELS[prog.phase || ''] || 'Initializing scan…';
+              const canCancelHere = isAdmin && !suspended;
+              return (
+                <div className="rounded-md border border-accent/40 bg-accent/5 p-4 space-y-3" aria-live="polite">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <p className="eyebrow text-accent flex items-center gap-1.5">
+                        <RefreshCw size={11} className="animate-spin" aria-hidden="true" />
+                        LIVE SCAN PROGRESS
+                      </p>
+                      <p className="text-xs font-medium text-ink">
+                        {phaseLabel}
+                        {runDetail.run.status === 'running' && ` (${pct}%)`}
+                      </p>
+                    </div>
+                    {canCancelHere && (
+                      <button
+                        type="button"
+                        disabled={busyRunId === runDetail.run.id}
+                        onClick={() => handleCancelRun(runDetail.run)}
+                        className="btn-mini text-bad border-bad/30 hover:bg-bad/10 inline-flex items-center gap-1"
+                      >
+                        <XCircle size={11} aria-hidden="true" />
+                        <span>CANCEL SCAN</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {runDetail.run.status === 'running' && (
+                    <>
+                      <div
+                        className="h-2 w-full rounded-full bg-inset overflow-hidden border border-line"
+                        role="progressbar"
+                        aria-label="Live scan progress"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={pct}
+                      >
+                        <div
+                          className="h-full bg-accent transition-all duration-300"
+                          style={{ width: `${Math.max(3, pct)}%` }}
+                        />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] mono text-soft">
+                        {(prog.probes_total ?? 0) > 0 && (
+                          <span>
+                            Probes: <strong className="text-ink">{prog.probes_completed ?? 0}</strong> / {prog.probes_total}
+                          </span>
+                        )}
+                        {prog.current_target && (
+                          <span>
+                            Current target: <strong className="text-ink">{prog.current_target}</strong>
+                          </span>
+                        )}
+                        {prog.updated_at && (
+                          <span>Updated {fmtTimeZone(prog.updated_at, zone)}</span>
+                        )}
+                      </div>
+
+                      {prog.recent_events && prog.recent_events.length > 0 && (
+                        <div className="space-y-1">
+                          <p className="text-[10px] mono uppercase tracking-wider text-soft">Live Activity</p>
+                          <pre className="p-2.5 rounded-md border border-line bg-inset text-[11px] mono max-h-40 overflow-y-auto whitespace-pre-wrap break-all leading-relaxed text-ink">
+                            {prog.recent_events.join('\n')}
+                          </pre>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             {runDetail.run.error_message && (
               <div className="p-3 rounded-md border border-bad/40 bg-bad/10 text-xs text-bad">

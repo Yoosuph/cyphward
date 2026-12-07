@@ -212,7 +212,7 @@ def test_dashboard_routes_enforce_plan_gating_rbac_no_store_and_kill_switch(clie
     body = ok.json()
     assert body["max_sensors"] == 2
     assert len(body["checks_catalog"]) == 12
-    assert body["downloads"]["tag"] == "sensor-v0.2.0"
+    assert body["downloads"]["tag"] == "sensor-v0.3.0"
     assert len(body["downloads"]["binaries"]) == 5
     assert body["downloads"]["installers"]["unix_cmd"] == "curl -fsSL https://cyphward.com/install-sensor.sh | sh"
     assert body["downloads"]["installers"]["windows_cmd"] == "irm https://cyphward.com/install-sensor.ps1 | iex"
@@ -224,20 +224,40 @@ def test_dashboard_routes_enforce_plan_gating_rbac_no_store_and_kill_switch(clie
     assert overridden["tag"] == "sensor-v0.3.1"
     assert "CYPHWARD_SENSOR_VERSION='v0.3.1'" in overridden["installers"]["unix_cmd"]
     assert "CYPHWARD_SENSOR_VERSION='v0.3.1'" in overridden["installers"]["windows_cmd"]
-    monkeypatch.setattr(config, "NETWORK_SENSOR_RELEASE_VERSION", "v0.2.0")
+    monkeypatch.setattr(config, "NETWORK_SENSOR_RELEASE_VERSION", "v0.3.0")
 
-    # CLI one-shot heartbeat mode validates cleanly.
+    # CLI one-shot heartbeat mode and live progress payload validate cleanly.
     hb_cli = contracts.HeartbeatPayload.model_validate(
         {
             "hostname": "archlinux",
             "os": "linux",
             "arch": "amd64",
-            "sensor_version": "0.2.0",
+            "sensor_version": "0.3.0",
             "allowed_cidrs": ["192.168.1.0/24"],
             "mode": "cli_oneshot",
         }
     )
     assert hb_cli.mode == "cli_oneshot"
+
+    prog = contracts.RunProgressPayload.model_validate(
+        {
+            "phase": "probing_ports",
+            "percent": 55,
+            "probes_completed": 140,
+            "probes_total": 280,
+            "hosts_targeted": 254,
+            "live_hosts": 4,
+            "open_ports": 9,
+            "findings_so_far": 1,
+            "current_target": "192.168.1.10\n",
+            "recent_events": ["[+] 192.168.1.10:445/tcp (smb) open\r\n"],
+            "hosts": [{"ip": "192.168.1.10", "open_ports": [{"port": 445, "protocol": "tcp", "service": "smb"}]}],
+        }
+    )
+    assert prog.current_target == "192.168.1.10"
+    assert prog.recent_events == ["[+] 192.168.1.10:445/tcp (smb) open"]
+    with pytest.raises(ValidationError):
+        contracts.RunProgressPayload.model_validate({"phase": "probing_ports", "percent": True})
 
     monkeypatch.setattr(
         ns_store,
