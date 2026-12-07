@@ -45,6 +45,9 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 
 	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "unknown"
+	}
 	hbInterval := time.Duration(r.Config.HeartbeatSeconds) * time.Second
 	pollInterval := time.Duration(r.Config.PollSeconds) * time.Second
 	if hbInterval <= 0 {
@@ -80,6 +83,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			Version:      version.Version,
 			AllowedCIDRs: r.Config.AllowedCIDRs,
 			ActiveRunID:  &curRunID,
+			Mode:         "daemon",
 		})
 		if err != nil {
 			if errors.Is(err, client.ErrRevoked) {

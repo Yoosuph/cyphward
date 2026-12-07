@@ -22,6 +22,7 @@ Two trust surfaces on one cohesive prefix (`/api/v1/network-scanner`):
    - POST   /sensor/runs/{run_id}/fail      record terminal failure on a daemon-claimed run
 """
 import hashlib
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -127,20 +128,43 @@ def _require_enabled_and_plan(org: Dict[str, Any]) -> int:
     return limit
 
 
+_SENSOR_VERSION_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?\Z")
+_DEFAULT_INSTALLER_VERSION = "v0.2.0"
+
+
 def _downloads_info() -> Dict[str, Any]:
-    raw_ver = (config.NETWORK_SENSOR_RELEASE_VERSION or "v0.1.0").strip()
+    raw_ver = (config.NETWORK_SENSOR_RELEASE_VERSION or _DEFAULT_INSTALLER_VERSION).strip()
     version = raw_ver[len("sensor-"):] if raw_ver.startswith("sensor-") else raw_ver
     if not version.startswith("v"):
         version = f"v{version}"
+    if not _SENSOR_VERSION_RE.match(version):
+        version = _DEFAULT_INSTALLER_VERSION
     tag = f"sensor-{version}"
     repo = (config.NETWORK_SENSOR_RELEASE_REPO or "Yoosuph/cyphward").strip().strip("/")
     base = f"https://github.com/{repo}/releases/download/{tag}"
+    if version == _DEFAULT_INSTALLER_VERSION:
+        unix_cmd = "curl -fsSL https://cyphward.com/install-sensor.sh | sh"
+        unix_service_cmd = "curl -fsSL https://cyphward.com/install-sensor.sh | sudo sh"
+        windows_cmd = "irm https://cyphward.com/install-sensor.ps1 | iex"
+    else:
+        unix_cmd = f"curl -fsSL https://cyphward.com/install-sensor.sh | CYPHWARD_SENSOR_VERSION='{version}' sh"
+        unix_service_cmd = f"curl -fsSL https://cyphward.com/install-sensor.sh | sudo env CYPHWARD_SENSOR_VERSION='{version}' sh"
+        windows_cmd = f"$env:CYPHWARD_SENSOR_VERSION='{version}'; irm https://cyphward.com/install-sensor.ps1 | iex"
     return {
         "version": version,
         "tag": tag,
         "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
         "checksums_url": f"{base}/SHA256SUMS.txt",
         "api_url": config.NETWORK_SCANNER_API_PUBLIC_URL,
+        "installers": {
+            "unix_url": "https://cyphward.com/install-sensor.sh",
+            "unix_cmd": unix_cmd,
+            "unix_service_cmd": unix_service_cmd,
+            "windows_url": "https://cyphward.com/install-sensor.ps1",
+            "windows_cmd": windows_cmd,
+            "homebrew_tap": "Yoosuph/tap",
+            "homebrew_cmd": "brew install Yoosuph/tap/cyphward-sensor",
+        },
         "binaries": [
             {
                 "id": "linux_amd64",
@@ -159,6 +183,24 @@ def _downloads_info() -> Dict[str, Any]:
                 "filename": "cyphward-sensor-linux-arm64",
                 "url": f"{base}/cyphward-sensor-linux-arm64",
                 "sha256": config.NETWORK_SENSOR_SHA256_LINUX_ARM64 or None,
+            },
+            {
+                "id": "darwin_arm64",
+                "label": "macOS (Apple Silicon / arm64)",
+                "os": "darwin",
+                "arch": "arm64",
+                "filename": "cyphward-sensor-darwin-arm64",
+                "url": f"{base}/cyphward-sensor-darwin-arm64",
+                "sha256": config.NETWORK_SENSOR_SHA256_DARWIN_ARM64 or None,
+            },
+            {
+                "id": "darwin_amd64",
+                "label": "macOS (Intel / amd64)",
+                "os": "darwin",
+                "arch": "amd64",
+                "filename": "cyphward-sensor-darwin-amd64",
+                "url": f"{base}/cyphward-sensor-darwin-amd64",
+                "sha256": config.NETWORK_SENSOR_SHA256_DARWIN_AMD64 or None,
             },
             {
                 "id": "windows_amd64",

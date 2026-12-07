@@ -345,6 +345,19 @@
       ]
     },
     {
+      "source": "/(install-sensor\\.sh|install-sensor\\.ps1)",
+      "headers": [
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=300, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/(index.html|app.html|privacy/index.html|terms/index.html|pricing/index.html|about/index.html|scanner/index.html|teams/index.html|contact/index.html)",
       "headers": [
         {

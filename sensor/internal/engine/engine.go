@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Yoosuph/cyphward/sensor/internal/checks"
@@ -37,6 +39,13 @@ type RunOptions struct {
 	NowFunc func() time.Time
 	// ProgressFn optionally receives human-readable progress messages.
 	ProgressFn func(msg string)
+	// VerboseProgress enables live per-port discoveries, periodic probe ticks, and per-check/finding output.
+	VerboseProgress bool
+	// ProgressInterval overrides the periodic discovery status interval (defaults to 3s when <= 0).
+	ProgressInterval time.Duration
+	// OnStart is invoked strictly after config, scan_windows, target CIDRs, and ports are validated,
+	// right before any network probes are sent. Returning an error aborts the scan cleanly.
+	OnStart func(ctx context.Context) error
 }
 
 // Run executes a bounded, rate-limited internal network scan honoring all local safety guardrails.
@@ -103,13 +112,45 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 		report.RequestedCIDRs = append([]string{}, effectiveCIDRs...)
 	}
 
+	var emitMu sync.Mutex
+	var emit func(string)
 	if opts.ProgressFn != nil {
-		opts.ProgressFn(fmt.Sprintf("Scanning %d host(s) across %d port(s) (concurrency=%d, rate=%d/s)...",
-			len(targets), len(ports), cfg.MaxConcurrency, cfg.RateLimitPerSec))
+		emit = func(msg string) {
+			emitMu.Lock()
+			defer emitMu.Unlock()
+			opts.ProgressFn(msg)
+		}
+	}
+
+	progressInterval := opts.ProgressInterval
+	if progressInterval <= 0 {
+		progressInterval = 3 * time.Second
+	}
+
+	if opts.OnStart != nil {
+		if err := opts.OnStart(ctx); err != nil {
+			return model.ScanReport{}, err
+		}
+	}
+
+	if emit != nil {
+		totalProbes := len(targets) * len(ports)
+		minDur := time.Duration((float64(totalProbes) / float64(cfg.RateLimitPerSec)) * float64(time.Second))
+		timeoutDur := time.Duration((float64(totalProbes) * float64(cfg.ConnectTimeoutMs) / float64(cfg.MaxConcurrency)) * float64(time.Millisecond))
+		estLabel := ">=" + formatDurationShort(minDur)
+		if timeoutDur > minDur+5*time.Second {
+			estLabel = fmt.Sprintf("~%s-%s", formatDurationShort(minDur), formatDurationShort(timeoutDur))
+		}
+		emit(fmt.Sprintf("Scanning %s — %d host(s) x %d port(s) (%d probes; concurrency=%d, rate=%d/s, est %s)...",
+			strings.Join(effectiveCIDRs, ", "), len(targets), len(ports), totalProbes,
+			cfg.MaxConcurrency, cfg.RateLimitPerSec, estLabel))
+		if opts.VerboseProgress && totalProbes >= 500 && cfg.RateLimitPerSec < 50 {
+			emit("Tip: pass --rate 80 --concurrency 32 on fast LANs, or --cidr <ip> / --ports 22,80,443,445 for faster targeted scans.")
+		}
 	}
 
 	// Phase 1: Safe TCP connect discovery
-	discovered := discoverOpenPorts(ctx, targets, ports, cfg.MaxConcurrency, probeCfg)
+	discovered := discoverOpenPorts(ctx, targets, ports, cfg.MaxConcurrency, probeCfg, emit, opts.VerboseProgress, progressInterval)
 	if err := ctx.Err(); err != nil {
 		return model.ScanReport{}, err
 	}
@@ -142,13 +183,18 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 	report.HostsDiscovered = len(hosts)
 	report.OpenPortsCount = totalOpenPorts
 
-	if opts.ProgressFn != nil {
-		opts.ProgressFn(fmt.Sprintf("Discovered %d live host(s) and %d open port(s); running security checks...",
-			report.HostsDiscovered, report.OpenPortsCount))
+	if emit != nil {
+		if report.OpenPortsCount > 0 {
+			emit(fmt.Sprintf("Discovery complete in %s: %d live host(s), %d open port(s). Running security checks...",
+				formatDurationShort(time.Since(started)), report.HostsDiscovered, report.OpenPortsCount))
+		} else {
+			emit(fmt.Sprintf("Discovery complete in %s: 0 open ports found across %d host(s).",
+				formatDurationShort(time.Since(started)), report.HostsTargeted))
+		}
 	}
 
 	// Phase 2: Targeted non-destructive protocol checks on discovered open ports
-	findings := runProtocolChecks(ctx, hosts, cfg.MaxConcurrency, probeCfg)
+	findings := runProtocolChecks(ctx, hosts, cfg.MaxConcurrency, probeCfg, emit, opts.VerboseProgress)
 	if err := ctx.Err(); err != nil {
 		return model.ScanReport{}, err
 	}
@@ -163,8 +209,9 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 }
 
 type probeTask struct {
-	ip   netip.Addr
-	port int
+	hostIdx int
+	ip      netip.Addr
+	port    int
 }
 
 func discoverOpenPorts(
@@ -173,10 +220,48 @@ func discoverOpenPorts(
 	ports []int,
 	concurrency int,
 	probeCfg checks.ProbeConfig,
+	emit func(string),
+	verbose bool,
+	progressInterval time.Duration,
 ) map[netip.Addr][]model.PortResult {
 	tasks := make(chan probeTask, concurrency*2)
 	var mu sync.Mutex
 	discovered := make(map[netip.Addr][]model.PortResult)
+
+	totalProbes := int64(len(targets)) * int64(len(ports))
+	var completed atomic.Int64
+	var liveHosts atomic.Int64
+	var openPorts atomic.Int64
+	var lastHostIdx atomic.Int64
+
+	var tickerWg sync.WaitGroup
+	stopTicker := make(chan struct{})
+	if verbose && emit != nil && totalProbes > 0 {
+		tickerWg.Add(1)
+		go func() {
+			defer tickerWg.Done()
+			ticker := time.NewTicker(progressInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-stopTicker:
+					return
+				case <-ticker.C:
+					done := completed.Load()
+					idx := int(lastHostIdx.Load())
+					curHost := ""
+					if idx >= 0 && idx < len(targets) {
+						curHost = targets[idx].String()
+					}
+					pct := float64(done) * 100.0 / float64(totalProbes)
+					emit(fmt.Sprintf("  [discover] %d/%d probes (%.1f%%) · probing %s · %d live host(s), %d open port(s)",
+						done, totalProbes, pct, curHost, liveHosts.Load(), openPorts.Load()))
+				}
+			}
+		}()
+	}
 
 	var wg sync.WaitGroup
 	for i := 0; i < concurrency; i++ {
@@ -187,29 +272,44 @@ func discoverOpenPorts(
 				if ctx.Err() != nil {
 					return
 				}
+				lastHostIdx.Store(int64(task.hostIdx))
 				if res, open := checks.ProbeTCPPort(ctx, task.ip.String(), task.port, probeCfg); open {
 					mu.Lock()
+					if len(discovered[task.ip]) == 0 {
+						liveHosts.Add(1)
+					}
 					discovered[task.ip] = append(discovered[task.ip], res)
+					openPorts.Add(1)
 					mu.Unlock()
+					if verbose && emit != nil {
+						if res.Banner != "" {
+							emit(fmt.Sprintf("  [+] %s:%d/%s (%s) open — %s", task.ip, res.Port, res.Protocol, res.Service, res.Banner))
+						} else {
+							emit(fmt.Sprintf("  [+] %s:%d/%s (%s) open", task.ip, res.Port, res.Protocol, res.Service))
+						}
+					}
 				}
+				completed.Add(1)
 			}
 		}()
 	}
 
 	go func() {
 		defer close(tasks)
-		for _, ip := range targets {
+		for idx, ip := range targets {
 			for _, port := range ports {
 				select {
 				case <-ctx.Done():
 					return
-				case tasks <- probeTask{ip: ip, port: port}:
+				case tasks <- probeTask{hostIdx: idx, ip: ip, port: port}:
 				}
 			}
 		}
 	}()
 
 	wg.Wait()
+	close(stopTicker)
+	tickerWg.Wait()
 	return discovered
 }
 
@@ -219,11 +319,52 @@ type checkTask struct {
 	port     model.PortResult
 }
 
+func checkLabelForPort(port int) string {
+	switch port {
+	case 445:
+		return "SMBv1 / SMB signing"
+	case 389, 3268:
+		return "anonymous / cleartext LDAP"
+	case 636, 3269:
+		return "LDAPS / internal TLS"
+	case 23:
+		return "cleartext Telnet"
+	case 5985:
+		return "unencrypted WinRM HTTP"
+	case 5900:
+		return "VNC authentication"
+	case 3389:
+		return "RDP NLA enforcement"
+	case 6379:
+		return "unauthenticated Redis"
+	case 2375:
+		return "unauthenticated Docker API"
+	case 27017:
+		return "unauthenticated MongoDB"
+	case 9200:
+		return "unauthenticated Elasticsearch"
+	case 11211:
+		return "unauthenticated Memcached"
+	case 21:
+		return "cleartext / anonymous FTP"
+	case 80, 8080, 9000:
+		return "internal admin panels"
+	case 443, 8443:
+		return "internal admin panels / TLS"
+	case 5986, 2376:
+		return "internal TLS"
+	default:
+		return ""
+	}
+}
+
 func runProtocolChecks(
 	ctx context.Context,
 	hosts []model.HostResult,
 	concurrency int,
 	probeCfg checks.ProbeConfig,
+	emit func(string),
+	verbose bool,
 ) []model.Finding {
 	tasks := make(chan checkTask, concurrency*2)
 	var mu sync.Mutex
@@ -236,6 +377,12 @@ func runProtocolChecks(
 		mu.Lock()
 		all = append(all, items...)
 		mu.Unlock()
+		if verbose && emit != nil {
+			for _, f := range items {
+				emit(fmt.Sprintf("  [!] [%-8s] %-11s %s:%d — %s",
+					strings.ToUpper(f.Severity), f.CheckID, f.HostIP, f.Port, f.Title))
+			}
+		}
 	}
 
 	var wg sync.WaitGroup
@@ -248,6 +395,11 @@ func runProtocolChecks(
 					return
 				}
 				p := task.port.Port
+				if verbose && emit != nil {
+					if label := checkLabelForPort(p); label != "" {
+						emit(fmt.Sprintf("  [check] %s:%d (%s) — %s", task.host, p, task.port.Service, label))
+					}
+				}
 				switch p {
 				case 445:
 					add(checks.CheckSMB(ctx, task.host, task.hostname, p, probeCfg)...)
@@ -321,6 +473,18 @@ func runProtocolChecks(
 
 	wg.Wait()
 	return all
+}
+
+func formatDurationShort(d time.Duration) string {
+	if d < time.Second {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	mins := int(d / time.Minute)
+	secs := int((d % time.Minute) / time.Second)
+	return fmt.Sprintf("%dm%02ds", mins, secs)
 }
 
 func lookupHostnamesConcurrent(ctx context.Context, ips []netip.Addr, concurrency int) map[netip.Addr]string {

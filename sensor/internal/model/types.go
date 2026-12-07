@@ -108,6 +108,7 @@ type HeartbeatRequest struct {
 	Version      string   `json:"sensor_version"`
 	AllowedCIDRs []string `json:"allowed_cidrs"`
 	ActiveRunID  *string  `json:"active_run_id,omitempty"`
+	Mode         string   `json:"mode,omitempty"`
 }
 
 // HeartbeatResponse carries desired status from Cyphward Core.

@@ -981,28 +981,52 @@ def record_heartbeat(sensor: Dict[str, Any], payload: contracts.HeartbeatPayload
                 if susp_status == "deleted":
                     raise HTTPException(403, "Organization is no longer active.")
 
-                cur.execute(
-                    """
-                    UPDATE network_sensors
-                    SET hostname = %s,
-                        os = %s,
-                        arch = %s,
-                        sensor_version = %s,
-                        allowed_cidrs = %s::jsonb,
-                        last_seen_at = clock_timestamp(),
-                        updated_at = clock_timestamp()
-                    WHERE id = %s AND org_id = %s
-                    """,
-                    (
-                        payload.hostname,
-                        payload.os,
-                        payload.arch,
-                        payload.sensor_version,
-                        json.dumps(payload.allowed_cidrs),
-                        sid,
-                        org_id,
-                    ),
-                )
+                is_cli_oneshot = payload.mode == "cli_oneshot"
+                if is_cli_oneshot:
+                    # CLI one-shot heartbeats update liveness metadata only — never overwrite daemon allowed_cidrs or leases.
+                    cur.execute(
+                        """
+                        UPDATE network_sensors
+                        SET hostname = %s,
+                            os = %s,
+                            arch = %s,
+                            sensor_version = %s,
+                            last_seen_at = clock_timestamp(),
+                            updated_at = clock_timestamp()
+                        WHERE id = %s AND org_id = %s
+                        """,
+                        (
+                            payload.hostname,
+                            payload.os,
+                            payload.arch,
+                            payload.sensor_version,
+                            sid,
+                            org_id,
+                        ),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE network_sensors
+                        SET hostname = %s,
+                            os = %s,
+                            arch = %s,
+                            sensor_version = %s,
+                            allowed_cidrs = %s::jsonb,
+                            last_seen_at = clock_timestamp(),
+                            updated_at = clock_timestamp()
+                        WHERE id = %s AND org_id = %s
+                        """,
+                        (
+                            payload.hostname,
+                            payload.os,
+                            payload.arch,
+                            payload.sensor_version,
+                            json.dumps(payload.allowed_cidrs),
+                            sid,
+                            org_id,
+                        ),
+                    )
 
                 _reap_expired_runs(cur, org_id, sid)
 
@@ -1011,7 +1035,9 @@ def record_heartbeat(sensor: Dict[str, Any], payload: contracts.HeartbeatPayload
                     if row["status"] == "active" and susp_status != "suspended" and entitled
                     else "paused"
                 )
-                if payload.active_run_id is not None:
+                if is_cli_oneshot:
+                    pass
+                elif payload.active_run_id is not None:
                     if payload.active_run_id == "":
                         # Daemon explicitly reported idle -> fail any orphaned running run immediately.
                         cur.execute(
