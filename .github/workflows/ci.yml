@@ -57,6 +57,9 @@ jobs:
       - name: Time-zone helper tests
         run: npm run test:datetime
 
+      - name: Internal security summary tests
+        run: npm run test:internal-security-summary
+
   postgres-races:
     name: PostgreSQL admission and execution races
     runs-on: ubuntu-latest
