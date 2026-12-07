@@ -715,3 +715,84 @@ def test_sensor_can_retire_only_itself_when_setup_replaces_it(env):
     assert statuses[new_sid] == "active"
 
     assert client.post("/api/v1/network-scanner/sensor/retire").status_code == 401
+
+
+# ── Inventory: latest finished vs latest completed run per sensor ─────────
+def test_inventory_reports_latest_finished_and_completed_runs_per_sensor(env, more):
+    client, hdrs, urls, world = env["client"], env["hdrs"], env["urls"], env["world"]
+    sid_a, key_a = _create_and_enroll(client, hdrs, "A Sensor")
+    a_hdrs = {"Authorization": f"Bearer {key_a}"}
+    sid_b, _key_b = _create_and_enroll(client, hdrs, "B Revoked Sensor")
+
+    # Clean completed run with fewer stored hosts than discovered -> truncated host list.
+    report = _sample_report(effective_ports=[445], findings=[])
+    report["hosts_discovered"] = 2
+    assert len(report["hosts"]) == 1
+    assert client.post("/api/v1/network-scanner/sensor/runs/ingest", headers=a_hdrs, json=report).status_code == 200
+
+    # Newer dashboard run that fails.
+    queued = client.post(f"/api/v1/network-scanner/sensors/{sid_a}/runs", headers=hdrs, json={})
+    assert queued.status_code == 202, queued.text
+    failed_id = queued.json()["run"]["id"]
+    job = client.post("/api/v1/network-scanner/sensor/claim", headers=a_hdrs).json()["job"]
+    assert job["run_id"] == failed_id
+    assert client.post(
+        f"/api/v1/network-scanner/sensor/runs/{failed_id}/fail",
+        headers=a_hdrs,
+        json={"error_message": "scan aborted"},
+    ).status_code == 200
+
+    # Revoked sensor must not be listed.
+    assert client.delete(f"/api/v1/network-scanner/sensors/{sid_b}", headers=hdrs).status_code == 200
+
+    # Another org with its own sensor and run must never leak.
+    other_org, other_user = str(uuid4()), str(uuid4())
+    with _admin(urls) as conn:
+        other_profile = conn.execute(
+            "INSERT INTO profiles (id, email, full_name, email_verified_at) VALUES (%s, %s, 'Other Inv', now()) RETURNING *",
+            (other_user, f"other-inv-{uuid4().hex[:8]}@example.test"),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO organizations (id, name, slug, plan) VALUES (%s, 'Other Inv Org', %s, 'scale')",
+            (other_org, f"other-inv-{uuid4().hex[:8]}"),
+        )
+        conn.execute(
+            "INSERT INTO organization_members (org_id, user_id, role) VALUES (%s, %s, 'owner')",
+            (other_org, other_user),
+        )
+        conn.commit()
+    try:
+        other_tok = sessions.issue_session(other_profile)["access_token"]
+        other_hdrs = {"Authorization": f"Bearer {other_tok}", "X-Organization-Id": other_org}
+        other_sid, other_key = _create_and_enroll(client, other_hdrs, "Other Org Sensor")
+        assert client.post(
+            "/api/v1/network-scanner/sensor/runs/ingest",
+            headers={"Authorization": f"Bearer {other_key}"},
+            json=_sample_report(),
+        ).status_code == 200
+
+        resp = client.get("/api/v1/network-scanner/inventory", headers=hdrs)
+        assert resp.status_code == 200, resp.text
+        sensors = resp.json()["sensors"]
+        assert [s["sensor_id"] for s in sensors] == [sid_a]
+        assert other_sid not in resp.text
+        entry = sensors[0]
+        assert entry["sensor_name"] == "A Sensor"
+        assert entry["latest_finished_run"]["id"] == failed_id
+        assert entry["latest_finished_run"]["status"] == "failed"
+        assert entry["latest_finished_run"]["error_message"] == "scan aborted"
+        done = entry["latest_completed_run"]
+        assert done["status"] == "completed" and done["id"] != failed_id
+        assert len(done["hosts"]) == 1 and done["hosts"][0]["ip"] == "192.168.10.5"
+        assert done["hosts_discovered"] == 2 and done["hosts_truncated"] is True
+
+        other_inv = client.get("/api/v1/network-scanner/inventory", headers=other_hdrs).json()["sensors"]
+        assert [s["sensor_id"] for s in other_inv] == [other_sid]
+        assert other_inv[0]["latest_finished_run"]["status"] == "completed"
+    finally:
+        with _admin(urls) as conn:
+            conn.execute("DELETE FROM network_sensors WHERE org_id = %s", (other_org,))
+            conn.execute("DELETE FROM auth_sessions WHERE user_id = %s", (other_user,))
+            conn.execute("DELETE FROM organizations WHERE id = %s", (other_org,))
+            conn.execute("DELETE FROM profiles WHERE id = %s", (other_user,))
+            conn.commit()

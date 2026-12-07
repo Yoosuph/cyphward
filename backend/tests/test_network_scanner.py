@@ -186,6 +186,9 @@ def test_dashboard_routes_enforce_plan_gating_rbac_no_store_and_kill_switch(clie
     resp = client.get("/api/v1/network-scanner/overview", headers=hdrs)
     assert resp.status_code == 403
     assert "Scale and Enterprise" in resp.json()["detail"]
+    inv_gated = client.get("/api/v1/network-scanner/inventory", headers=hdrs)
+    assert inv_gated.status_code == 403
+    assert "Scale and Enterprise" in inv_gated.json()["detail"]
 
     monkeypatch.setattr(ns_store, "list_sensors_for_admin", lambda org_id, include_revoked=False: [{"id": "s1", "status": "active"}])
     inv = client.get("/api/v1/network-scanner/sensors", headers=hdrs)
@@ -207,6 +210,14 @@ def test_dashboard_routes_enforce_plan_gating_rbac_no_store_and_kill_switch(clie
             "checks_catalog": list(contracts.CHECK_CATALOG.values()),
         },
     )
+    monkeypatch.setattr(
+        ns_store,
+        "get_inventory",
+        lambda org_id: {"sensors": [{"sensor_id": "s1", "sensor_name": "HQ", "latest_finished_run": None, "latest_completed_run": None}]},
+    )
+    inv_ok = client.get("/api/v1/network-scanner/inventory", headers=hdrs)
+    assert inv_ok.status_code == 200, inv_ok.text
+    assert inv_ok.json()["sensors"][0]["sensor_id"] == "s1"
     ok = client.get("/api/v1/network-scanner/overview", headers=hdrs)
     assert ok.status_code == 200, ok.text
     body = ok.json()
@@ -296,6 +307,7 @@ def test_dashboard_routes_enforce_plan_gating_rbac_no_store_and_kill_switch(clie
     # Feature kill-switch returns 404 on dashboard routes and 503 on sensor routes.
     monkeypatch.setattr(config, "NETWORK_SCANNER_ENABLED", False)
     assert client.get("/api/v1/network-scanner/overview", headers=hdrs).status_code == 404
+    assert client.get("/api/v1/network-scanner/inventory", headers=hdrs).status_code == 404
     assert client.post("/api/v1/network-scanner/sensor/claim").status_code == 503
 
 
