@@ -335,7 +335,7 @@ def update_sensor(
     return sensor
 
 
-def revoke_sensor(org_id: str, sensor_id: str, user_id: Optional[str]) -> Dict[str, Any]:
+def revoke_sensor(org_id: str, sensor_id: str, user_id: Optional[str], *, reason: str = "dashboard") -> Dict[str, Any]:
     sid = _parse_uuid(sensor_id, label="sensor_id")
     cancelled_runs: List[str] = []
     with get_db() as conn:
@@ -386,7 +386,7 @@ def revoke_sensor(org_id: str, sensor_id: str, user_id: Optional[str]) -> Dict[s
         "network_scanner.sensor_revoked",
         resource_type="network_sensor",
         resource_id=sid,
-        metadata={"runs_cancelled": len(cancelled_runs)},
+        metadata={"runs_cancelled": len(cancelled_runs), "reason": reason},
     )
     return {"sensor": _serialize_sensor(revoked), "runs_cancelled": len(cancelled_runs)}
 

@@ -175,14 +175,17 @@ func readEnrollToken(flagToken, tokenFile string, tokenStdin bool) (string, erro
 }
 
 type enrollOptions struct {
-	APIURL       string
-	Token        string
-	Name         string
-	ConfigPath   string
-	Force        bool
-	AutoCIDR     bool
-	AllowedCIDRs []string
-	ExcludeCIDRs []string
+	APIURL     string
+	Token      string
+	Name       string
+	ConfigPath string
+	Force      bool
+	// BackupExisting renames existing config/credentials to *.bak-<timestamp> (after a successful
+	// enrollment, just before the new files are written) instead of overwriting them.
+	BackupExisting bool
+	AutoCIDR       bool
+	AllowedCIDRs   []string
+	ExcludeCIDRs   []string
 }
 
 type enrollResult struct {
@@ -190,6 +193,95 @@ type enrollResult struct {
 	ConfigPath string
 	CredsPath  string
 	Config     config.Config
+}
+
+// step prints one progress line for setup/enroll so users can follow what the sensor is doing.
+func step(format string, args ...any) {
+	fmt.Printf("[cyphward] "+format+"\n", args...)
+}
+
+// existingEnrollment describes a sensor already set up on this machine, if any.
+type existingEnrollment struct {
+	ConfigPath  string
+	CredsPath   string
+	Name        string
+	Credentials config.Credentials
+}
+
+func findExistingEnrollment(cfgPath string) (*existingEnrollment, error) {
+	if strings.TrimSpace(cfgPath) == "" {
+		var err error
+		if cfgPath, err = defaultConfigPath(); err != nil {
+			return nil, err
+		}
+	}
+	cfgPath, err := filepath.Abs(cfgPath)
+	if err != nil {
+		return nil, err
+	}
+	credsPath := filepath.Join(filepath.Dir(cfgPath), config.DefaultCredsFileName)
+	_, cfgErr := os.Stat(cfgPath)
+	_, credsErr := os.Stat(credsPath)
+	if cfgErr != nil && credsErr != nil {
+		return nil, nil
+	}
+	found := &existingEnrollment{ConfigPath: cfgPath, CredsPath: credsPath}
+	if cfg, err := config.Load(cfgPath); err == nil {
+		found.Name = cfg.SensorName
+	}
+	if creds, err := config.LoadCredentials(credsPath); err == nil {
+		found.Credentials = creds
+	}
+	return found, nil
+}
+
+func (e *existingEnrollment) label() string {
+	name := e.Name
+	if name == "" {
+		name = "unnamed sensor"
+	}
+	if e.Credentials.SensorID != "" {
+		return fmt.Sprintf("%q (id %s)", name, e.Credentials.SensorID)
+	}
+	return fmt.Sprintf("%q", name)
+}
+
+// newEnrollClient is overridable in tests.
+var newEnrollClient = func(api string) (*client.Client, error) {
+	return client.New(client.Options{BaseURL: api})
+}
+
+// newRetireClient is overridable in tests.
+var newRetireClient = func(api, apiKey string) (*client.Client, error) {
+	return client.New(client.Options{BaseURL: api, APIKey: apiKey})
+}
+
+// retireReplacedSensor revokes the previous enrollment's key on the server so the replaced sensor
+// does not linger in the dashboard. Failures are reported, never fatal: the new sensor is set up.
+func retireReplacedSensor(prev *existingEnrollment, newSensorID, fallbackAPI string) {
+	if prev == nil || prev.Credentials.APIKey == "" || prev.Credentials.SensorID == "" || prev.Credentials.SensorID == newSensorID {
+		return
+	}
+	api := strings.TrimSpace(prev.Credentials.APIURL)
+	if api == "" {
+		api = fallbackAPI
+	}
+	step("Retiring the previous sensor %s...", prev.label())
+	c, err := newRetireClient(api, prev.Credentials.APIKey)
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		_, err = c.RetireSensor(ctx)
+	}
+	switch {
+	case err == nil:
+		step("Previous sensor retired; it no longer appears as active in your dashboard.")
+	case errors.Is(err, client.ErrRevoked):
+		step("Previous sensor was already revoked; nothing to retire.")
+	default:
+		step("Could not retire the previous sensor automatically (%v).", err)
+		step("Revoke %s yourself in the dashboard: Network Scanner > Sensors.", prev.label())
+	}
 }
 
 func performEnroll(opts enrollOptions) (enrollResult, error) {
@@ -224,7 +316,7 @@ func performEnroll(opts enrollOptions) (enrollResult, error) {
 			return enrollResult{}, fmt.Errorf("auto-detect local private subnet (token not consumed): %w", err)
 		}
 		allowCIDRs = detected
-		fmt.Printf("Auto-detected local private subnet(s): %s\n", strings.Join(allowCIDRs, ", "))
+		step("Detected local network: %s", strings.Join(allowCIDRs, ", "))
 	}
 
 	// Validate config inputs & local private target policy BEFORE consuming the single-use enrollment token.
@@ -248,7 +340,8 @@ func performEnroll(opts enrollOptions) (enrollResult, error) {
 	}
 
 	hostname := safeHostname()
-	apiClient, err := client.New(client.Options{BaseURL: cfg.APIURL})
+	step("Enrolling %q (%s/%s, sensor %s) with %s...", hostname, runtime.GOOS, runtime.GOARCH, version.Version, cfg.APIURL)
+	apiClient, err := newEnrollClient(cfg.APIURL)
 	if err != nil {
 		return enrollResult{}, err
 	}
@@ -268,7 +361,21 @@ func performEnroll(opts enrollOptions) (enrollResult, error) {
 	if err != nil {
 		return enrollResult{}, fmt.Errorf("enrollment failed: %w", err)
 	}
+	step("Enrolled as sensor %q (id %s)", resp.Name, resp.SensorID)
 
+	if opts.BackupExisting {
+		suffix := ".bak-" + time.Now().UTC().Format("20060102-150405")
+		for _, p := range []string{cfgPath, credsPath} {
+			if _, err := os.Lstat(p); err == nil {
+				if err := os.Rename(p, p+suffix); err != nil {
+					return enrollResult{}, fmt.Errorf("back up %s: %w", p, err)
+				}
+				step("Backed up previous %s to %s", filepath.Base(p), p+suffix)
+			}
+		}
+	}
+
+	step("Saving configuration to %s", filepath.Dir(cfgPath))
 	if err := config.SaveCredentials(credsPath, config.Credentials{
 		SensorID: resp.SensorID,
 		OrgID:    resp.OrgID,
@@ -301,6 +408,7 @@ func cmdSetup(args []string) error {
 	cfgPathFlag := fs.String("config", "", "Optional path to write sensor-config.yaml")
 	svcUser := fs.String("user", "", "Unprivileged Linux service user (default: cyphward-sensor)")
 	force := fs.Bool("force", false, "Overwrite existing sensor-config.yaml / service")
+	replace := fs.Bool("replace", false, "Replace an existing sensor on this machine: back up its files, enroll with the new token, and retire the old sensor")
 	noService := fs.Bool("no-service", false, "Enroll and auto-detect LAN CIDR without installing an OS service")
 	var allowCIDRs, excludeCIDRs multiFlag
 	fs.Var(&allowCIDRs, "allow-cidr", "Optional explicit private CIDR or IP (omit to auto-detect local LAN subnet)")
@@ -314,53 +422,89 @@ func cmdSetup(args []string) error {
 		return err
 	}
 
+	step("Cyphward sensor %s setup (%s/%s)", version.Version, runtime.GOOS, runtime.GOARCH)
 	installService := !*noService && service.CanInstallSystemService()
 	cfgPath := strings.TrimSpace(*cfgPathFlag)
+	if installService && cfgPath == "" {
+		cfgPath = service.DefaultSystemConfigPath()
+	}
+
+	step("Checking for an existing sensor on this machine...")
+	prev, err := findExistingEnrollment(cfgPath)
+	if err != nil {
+		return fmt.Errorf("check existing setup (token not consumed): %w", err)
+	}
+	overwrite := *force || *replace
+	switch {
+	case prev == nil:
+		step("None found; setting up a new sensor.")
+	case overwrite:
+		step("Found sensor %s at %s; it will be replaced.", prev.label(), prev.ConfigPath)
+	default:
+		restart := "cyphward-sensor daemon"
+		if runtime.GOOS == "linux" {
+			restart = "sudo systemctl restart cyphward-sensor"
+		} else if runtime.GOOS == "windows" {
+			restart = "Restart-Service CyphwardNetworkSensor"
+		}
+		return fmt.Errorf("this machine is already set up as sensor %s (%s).\n"+
+			"  - To keep that sensor and run this version: %s\n"+
+			"  - To replace it with this new enrollment token: re-run the setup command with --replace\n"+
+			"The enrollment token was not used", prev.label(), prev.ConfigPath, restart)
+	}
+
 	var serviceExe string
 	if installService {
+		step("Checking the background service can be installed...")
 		exe, err := os.Executable()
 		if err != nil {
 			return fmt.Errorf("locate sensor executable before enrollment (token not consumed): %w", err)
 		}
-		if err := service.PreflightInstall(exe, strings.TrimSpace(*svcUser), *force); err != nil {
+		if err := service.PreflightInstall(exe, strings.TrimSpace(*svcUser), overwrite); err != nil {
 			return fmt.Errorf("service preflight failed (token not consumed): %w", err)
 		}
 		serviceExe = exe
-		if cfgPath == "" {
-			cfgPath = service.DefaultSystemConfigPath()
-		}
+	}
+	if len(allowCIDRs) == 0 {
+		step("Detecting your local network...")
 	}
 
 	res, err := performEnroll(enrollOptions{
-		APIURL:       *apiURL,
-		Token:        token,
-		Name:         *name,
-		ConfigPath:   cfgPath,
-		Force:        *force,
-		AutoCIDR:     len(allowCIDRs) == 0,
-		AllowedCIDRs: allowCIDRs,
-		ExcludeCIDRs: excludeCIDRs,
+		APIURL:         *apiURL,
+		Token:          token,
+		Name:           *name,
+		ConfigPath:     cfgPath,
+		Force:          overwrite,
+		BackupExisting: prev != nil,
+		AutoCIDR:       len(allowCIDRs) == 0,
+		AllowedCIDRs:   allowCIDRs,
+		ExcludeCIDRs:   excludeCIDRs,
 	})
 	if err != nil {
 		return err
 	}
 
-	fmt.Printf("Enrolled sensor %q (id=%s)\n", res.Response.Name, res.Response.SensorID)
+	fmt.Printf("\nEnrolled sensor %q (id=%s)\n", res.Response.Name, res.Response.SensorID)
 	fmt.Printf("  Config:      %s\n", res.ConfigPath)
 	fmt.Printf("  Credentials: %s (owner-only)\n", res.CredsPath)
-	fmt.Printf("  Allowed:     %s\n", strings.Join(res.Config.AllowedCIDRs, ", "))
+	fmt.Printf("  Allowed:     %s\n\n", strings.Join(res.Config.AllowedCIDRs, ", "))
 
 	if installService {
-		if *force && runtime.GOOS == "windows" {
+		if overwrite && runtime.GOOS == "windows" {
+			step("Removing the previous Windows service...")
 			_ = service.Uninstall()
 		}
+		step("Installing and starting the background service...")
 		if err := service.Install(serviceExe, res.ConfigPath, res.CredsPath, strings.TrimSpace(*svcUser)); err != nil {
 			return fmt.Errorf("sensor enrolled, but background service install failed: %w", err)
 		}
+		step("Background service is running.")
+		retireReplacedSensor(prev, res.Response.SensorID, res.Config.APIURL)
 		fmt.Println("\nAll set! Your sensor is running as a background service and Online in your Cyphward dashboard.")
 		fmt.Println("You can now click 'Run Scan' directly from https://app.cyphward.com/network-scanner")
 		return nil
 	}
+	retireReplacedSensor(prev, res.Response.SensorID, res.Config.APIURL)
 
 	fmt.Println("\nSensor enrolled and configured!")
 	if !*noService {

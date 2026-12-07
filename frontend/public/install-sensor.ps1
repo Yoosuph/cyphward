@@ -4,7 +4,7 @@
 #   irm https://cyphward.com/install-sensor.ps1 | iex
 #
 # Optional environment overrides:
-#   $env:CYPHWARD_SENSOR_VERSION = 'v0.3.0'
+#   $env:CYPHWARD_SENSOR_VERSION = 'v0.3.1'
 #   $env:CYPHWARD_INSTALL_DIR    = 'C:\Program Files\Cyphward\Sensor'
 
 & {
@@ -138,7 +138,7 @@ public static extern System.IntPtr SendMessageTimeout(
     }
 
     $Repo = 'Yoosuph/cyphward'
-    $Version = if ($env:CYPHWARD_SENSOR_VERSION) { $env:CYPHWARD_SENSOR_VERSION.Trim() } else { 'v0.3.0' }
+    $Version = if ($env:CYPHWARD_SENSOR_VERSION) { $env:CYPHWARD_SENSOR_VERSION.Trim() } else { 'v0.3.1' }
     if ($Version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') {
         throw "Invalid CYPHWARD_SENSOR_VERSION '$Version' (expected e.g. v0.2.0)."
     }
@@ -177,7 +177,18 @@ public static extern System.IntPtr SendMessageTimeout(
         $ChecksumsPath = Join-Path $TmpDir 'SHA256SUMS.txt'
         $TmpBin = Join-Path $TmpDir $Asset
 
-        Write-Host "[cyphward] Downloading $Asset ($ReleaseTag) and SHA256SUMS.txt..."
+        Write-Host "[cyphward] Platform: windows/amd64; install directory: $InstallDir"
+        $ExistingExe = Join-Path $InstallDir 'cyphward-sensor.exe'
+        $ExistingVersion = $null
+        if (Test-Path -LiteralPath $ExistingExe -PathType Leaf) {
+            try { $ExistingVersion = ((& $ExistingExe version | Select-Object -First 1) -split ' ')[1] } catch { }
+        }
+        if ($ExistingVersion) {
+            Write-Host "[cyphward] Found cyphward-sensor $ExistingVersion; upgrading to $($Version.TrimStart('v'))"
+        } else {
+            Write-Host "[cyphward] No existing cyphward-sensor found; installing $($Version.TrimStart('v'))"
+        }
+        Write-Host "[cyphward] Downloading $Asset ($ReleaseTag) and SHA256SUMS.txt from github.com/$Repo..."
         Invoke-HttpsDownload -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $ChecksumsPath
         Invoke-HttpsDownload -Uri "$BaseUrl/$Asset" -OutFile $TmpBin
 
@@ -223,13 +234,32 @@ public static extern System.IntPtr SendMessageTimeout(
             }
         }
 
+        # A running sensor service locks the .exe; stop it for the swap and start it again afterwards
+        # so the upgrade takes effect with the existing enrollment.
+        $RestartService = $false
+        $SensorService = Get-Service -Name 'CyphwardNetworkSensor' -ErrorAction SilentlyContinue
+        if ($SensorService -and $SensorService.Status -eq 'Running') {
+            if (-not $IsAdmin) {
+                throw "The CyphwardNetworkSensor service is running. Re-run this installer from an elevated (Administrator) PowerShell to upgrade it."
+            }
+            Write-Host '[cyphward] Stopping the running CyphwardNetworkSensor service for the upgrade...'
+            Stop-Service -Name 'CyphwardNetworkSensor' -ErrorAction Stop
+            $RestartService = $true
+        }
+
         $StageExe = Join-Path $InstallDir (".cyphward-sensor-" + [Guid]::NewGuid().ToString('N') + '.tmp')
         Copy-Item -LiteralPath $TmpBin -Destination $StageExe -Force
         try {
             Move-Item -LiteralPath $StageExe -Destination $TargetExe -Force
             $StageExe = $null
         } catch {
+            if ($RestartService) { Start-Service -Name 'CyphwardNetworkSensor' -ErrorAction SilentlyContinue }
             throw "Could not replace $TargetExe (if CyphwardNetworkSensor service is running, stop it first with 'Stop-Service CyphwardNetworkSensor' and re-run): $($_.Exception.Message)"
+        }
+        if ($RestartService) {
+            Write-Host '[cyphward] Starting the CyphwardNetworkSensor service on the new version...'
+            Start-Service -Name 'CyphwardNetworkSensor' -ErrorAction Stop
+            Write-Host '[cyphward] Service running with its existing enrollment.'
         }
 
         Add-ToPersistentPath -Dir $InstallDir -MachineScope $IsAdmin

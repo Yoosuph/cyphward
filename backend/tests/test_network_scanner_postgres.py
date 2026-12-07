@@ -685,3 +685,33 @@ def test_two_stage_run_only_auto_resolves_fully_probed_hosts(env):
     bad_mode = _sample_report(effective_cidrs=cidrs, effective_ports=[445], findings=[])
     bad_mode.update({"discovery_mode": "partial"})
     assert client.post("/api/v1/network-scanner/sensor/runs/ingest", headers=s_hdrs, json=bad_mode).status_code == 422
+
+
+def test_sensor_can_retire_only_itself_when_setup_replaces_it(env):
+    client, hdrs = env["client"], env["hdrs"]
+    old_sid, old_key = _create_and_enroll(client, hdrs, "Old Enrollment")
+    new_sid, new_key = _create_and_enroll(client, hdrs, "New Enrollment")
+    old_hdrs = {"Authorization": f"Bearer {old_key}"}
+    new_hdrs = {"Authorization": f"Bearer {new_key}"}
+
+    q = client.post(f"/api/v1/network-scanner/sensors/{old_sid}/runs", headers=hdrs, json={})
+    assert q.status_code == 202
+    rid = q.json()["run"]["id"]
+
+    retired = client.post("/api/v1/network-scanner/sensor/retire", headers=old_hdrs)
+    assert retired.status_code == 200, retired.text
+    assert retired.json() == {"retired": True, "sensor_id": old_sid, "runs_cancelled": 1}
+    assert client.get(f"/api/v1/network-scanner/runs/{rid}", headers=hdrs).json()["run"]["status"] == "cancelled"
+
+    # The retired key is dead; the replacement sensor is untouched.
+    assert client.post("/api/v1/network-scanner/sensor/claim", headers=old_hdrs).status_code == 401
+    assert client.post("/api/v1/network-scanner/sensor/retire", headers=old_hdrs).status_code == 401
+    assert client.post("/api/v1/network-scanner/sensor/claim", headers=new_hdrs).status_code == 200
+    statuses = {
+        s["id"]: s["status"]
+        for s in client.get("/api/v1/network-scanner/overview?include_revoked=true", headers=hdrs).json()["sensors"]
+    }
+    assert statuses[old_sid] == "revoked"
+    assert statuses[new_sid] == "active"
+
+    assert client.post("/api/v1/network-scanner/sensor/retire").status_code == 401

@@ -153,6 +153,13 @@ type ProgressSnapshot struct {
 	Hosts           []HostResult `json:"hosts,omitempty"`
 }
 
+// RetireResponse is returned by POST /api/v1/network-scanner/sensor/retire.
+type RetireResponse struct {
+	Retired       bool   `json:"retired"`
+	SensorID      string `json:"sensor_id"`
+	RunsCancelled int    `json:"runs_cancelled"`
+}
+
 // ProgressResponse is returned by POST /api/v1/network-scanner/sensor/runs/{run_id}/progress.
 type ProgressResponse struct {
 	OK     bool   `json:"ok"`

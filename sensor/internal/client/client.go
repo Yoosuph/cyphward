@@ -155,6 +155,13 @@ func (c *Client) FailRun(ctx context.Context, runID string, errMsg string) error
 	return c.postJSON(ctx, path, model.RunFailureRequest{ErrorMessage: truncateSnippet(errMsg, 1000)}, nil, true)
 }
 
+// RetireSensor revokes this sensor's own key; used when `setup --replace` re-enrolls the machine.
+func (c *Client) RetireSensor(ctx context.Context) (model.RetireResponse, error) {
+	var out model.RetireResponse
+	err := c.postJSON(ctx, "/api/v1/network-scanner/sensor/retire", struct{}{}, &out, true)
+	return out, err
+}
+
 func (c *Client) postJSON(ctx context.Context, path string, body any, out any, withAuth bool) error {
 	return c.postJSONWithAttempts(ctx, path, body, out, withAuth, 3)
 }

@@ -51,6 +51,7 @@ _HEARTBEAT_LIMIT_PER_MINUTE = 30
 _CLAIM_LIMIT_PER_MINUTE = 60
 _PROGRESS_LIMIT_PER_MINUTE = 60
 _UPLOAD_LIMIT_PER_HOUR = 60
+_RETIRE_LIMIT_PER_HOUR = 10
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -130,7 +131,7 @@ def _require_enabled_and_plan(org: Dict[str, Any]) -> int:
 
 
 _SENSOR_VERSION_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?\Z")
-_DEFAULT_INSTALLER_VERSION = "v0.3.0"
+_DEFAULT_INSTALLER_VERSION = "v0.3.1"
 
 
 def _downloads_info() -> Dict[str, Any]:
@@ -483,6 +484,18 @@ async def sensor_heartbeat(request: Request, sensor: SensorIdentity) -> Dict[str
     await run_in_threadpool(check_rate_limit, f"netscan-hb:{sensor['id']}", _HEARTBEAT_LIMIT_PER_MINUTE, 60)
     payload = await _read_limited_json(request, contracts.HeartbeatPayload, contracts.MAX_CONTROL_BODY_BYTES)
     return await run_in_threadpool(store.record_heartbeat, sensor, payload)
+
+
+@router.post("/sensor/retire")
+def sensor_retire(sensor: SensorIdentity) -> Dict[str, Any]:
+    """Let a sensor revoke its own key when `setup --replace` re-enrolls the machine.
+
+    The bearer key can only retire the sensor it belongs to; queued or running runs are cancelled
+    exactly as for a dashboard revoke.
+    """
+    check_rate_limit(f"netscan-retire:{sensor['id']}", _RETIRE_LIMIT_PER_HOUR, 3600)
+    result = store.revoke_sensor(str(sensor["org_id"]), str(sensor["id"]), None, reason="replaced_by_setup")
+    return {"retired": True, "sensor_id": result["sensor"]["id"], "runs_cancelled": result["runs_cancelled"]}
 
 
 @router.post("/sensor/claim")

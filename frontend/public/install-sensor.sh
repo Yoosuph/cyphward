@@ -8,13 +8,13 @@
 #   curl -fsSL https://cyphward.com/install-sensor.sh | sudo sh
 #
 # Optional environment overrides:
-#   CYPHWARD_SENSOR_VERSION=v0.3.0     Pin a specific release tag (default: v0.3.0)
+#   CYPHWARD_SENSOR_VERSION=v0.3.1     Pin a specific release tag (default: v0.3.1)
 #   CYPHWARD_INSTALL_DIR=/path/to/bin  Custom destination directory
 
 set -eu
 
 REPO="Yoosuph/cyphward"
-DEFAULT_VERSION="v0.3.0"
+DEFAULT_VERSION="v0.3.1"
 VERSION="${CYPHWARD_SENSOR_VERSION:-$DEFAULT_VERSION}"
 BIN_NAME="cyphward-sensor"
 NL='
@@ -145,7 +145,17 @@ trap 'exit 143' TERM
 CHECKSUMS_FILE="${TMP_DIR}/SHA256SUMS.txt"
 BIN_TMP="${TMP_DIR}/${ASSET}"
 
-info "Downloading ${ASSET} (${RELEASE_TAG}) and SHA256SUMS.txt..."
+info "Platform: ${OS}/${ARCH}; install directory: ${INSTALL_DIR}"
+EXISTING_VERSION=""
+if [ -x "${INSTALL_DIR}/${BIN_NAME}" ]; then
+  EXISTING_VERSION="$("${INSTALL_DIR}/${BIN_NAME}" version 2>/dev/null | head -n 1 | awk '{print $2}' || true)"
+fi
+if [ -n "$EXISTING_VERSION" ]; then
+  info "Found ${BIN_NAME} ${EXISTING_VERSION}; upgrading to ${VERSION#v}"
+else
+  info "No existing ${BIN_NAME} found; installing ${VERSION#v}"
+fi
+info "Downloading ${ASSET} (${RELEASE_TAG}) and SHA256SUMS.txt from github.com/${REPO}..."
 download_file "${BASE_URL}/SHA256SUMS.txt" "$CHECKSUMS_FILE"
 download_file "${BASE_URL}/${ASSET}" "$BIN_TMP"
 
@@ -181,6 +191,24 @@ STAGE_PATH=""
 
 info "Installed ${BIN_NAME} to ${TARGET_BIN}"
 "$TARGET_BIN" version | head -n 1 || true
+
+# An already-running sensor service keeps executing the old binary until it restarts. Restart it
+# so an upgrade takes effect immediately; the sensor keeps its existing enrollment.
+SERVICE_CONFIG="/etc/cyphward-sensor/sensor-config.yaml"
+if [ "$OS" = "linux" ] && [ "$(id -u)" -eq 0 ] && [ "$TARGET_BIN" = "/usr/local/bin/${BIN_NAME}" ] \
+  && command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] \
+  && systemctl is-active --quiet cyphward-sensor.service 2>/dev/null; then
+  info "Restarting the running cyphward-sensor service so it uses the new version..."
+  if systemctl restart cyphward-sensor.service && systemctl is-active --quiet cyphward-sensor.service; then
+    info "Service restarted and running ${VERSION#v} with its existing enrollment."
+  else
+    info "WARNING: the service did not come back up. Check: sudo systemctl status cyphward-sensor --no-pager"
+  fi
+fi
+if [ -f "$SERVICE_CONFIG" ]; then
+  info "This machine already has a sensor set up (${SERVICE_CONFIG})."
+  info "The dashboard setup command replaces it (old files are backed up and the old sensor is retired)."
+fi
 
 case ":${PATH:-}:" in
   *":${INSTALL_DIR}:"*)

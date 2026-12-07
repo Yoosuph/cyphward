@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -101,5 +104,145 @@ func TestStartScanHeartbeatSendsCliOneshotModeAndTriggersRevocationCallback(t *t
 	}
 	if got := seenMode.Load(); got != "cli_oneshot" {
 		t.Fatalf("expected heartbeat mode cli_oneshot, got %v", got)
+	}
+}
+
+func writeTestEnrollment(t *testing.T, dir, name, sensorID, apiKey string) string {
+	t.Helper()
+	cfgPath := filepath.Join(dir, "sensor-config.yaml")
+	cfg := config.DefaultConfig()
+	cfg.SensorName = name
+	cfg.AllowedCIDRs = []string{"192.168.0.0/24"}
+	cfg.CredentialsFile = filepath.Join(dir, config.DefaultCredsFileName)
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+	if err := config.SaveCredentials(cfg.CredentialsFile, config.Credentials{
+		SensorID: sensorID, OrgID: "00000000-0000-4000-8000-000000000001", APIURL: "https://api.example.test", APIKey: apiKey,
+	}); err != nil {
+		t.Fatalf("save credentials: %v", err)
+	}
+	return cfgPath
+}
+
+func TestFindExistingEnrollment(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := findExistingEnrollment(filepath.Join(dir, "sensor-config.yaml")); err != nil || got != nil {
+		t.Fatalf("empty dir: got %+v, %v", got, err)
+	}
+	cfgPath := writeTestEnrollment(t, dir, "ARCH_LINUX", "11111111-1111-4111-8111-111111111111", "cws_old_key")
+	got, err := findExistingEnrollment(cfgPath)
+	if err != nil || got == nil {
+		t.Fatalf("expected an existing enrollment, got %+v, %v", got, err)
+	}
+	if got.Name != "ARCH_LINUX" || got.Credentials.SensorID != "11111111-1111-4111-8111-111111111111" || got.Credentials.APIKey != "cws_old_key" {
+		t.Fatalf("unexpected enrollment details: %+v", got)
+	}
+}
+
+func TestSetupRefusesExistingEnrollmentWithoutReplaceAndKeepsToken(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := writeTestEnrollment(t, dir, "ARCH_LINUX", "11111111-1111-4111-8111-111111111111", "cws_old_key")
+	t.Setenv("CYPHWARD_ENROLL_TOKEN", "cws_enroll_unused")
+	err := cmdSetup([]string{"--no-service", "--config", cfgPath, "--api", "https://127.0.0.1:1"})
+	if err == nil {
+		t.Fatalf("setup must refuse to overwrite an existing enrollment without --replace")
+	}
+	for _, want := range []string{"already set up as sensor", "ARCH_LINUX", "--replace", "token was not used"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q should mention %q", err.Error(), want)
+		}
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, config.DefaultCredsFileName)); !strings.Contains(string(raw), "cws_old_key") {
+		t.Fatalf("existing credentials must be left untouched")
+	}
+}
+
+func TestRetireReplacedSensorUsesOldKey(t *testing.T) {
+	var gotAuth atomic.Value
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/network-scanner/sensor/retire" || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		calls.Add(1)
+		gotAuth.Store(r.Header.Get("Authorization"))
+		_ = json.NewEncoder(w).Encode(model.RetireResponse{Retired: true, SensorID: "old"})
+	}))
+	defer srv.Close()
+	orig := newRetireClient
+	defer func() { newRetireClient = orig }()
+	newRetireClient = func(api, apiKey string) (*client.Client, error) {
+		return client.New(client.Options{BaseURL: srv.URL, APIKey: apiKey, HTTPClient: srv.Client()})
+	}
+
+	prev := &existingEnrollment{Name: "ARCH_LINUX", Credentials: config.Credentials{SensorID: "old-id", APIKey: "cws_old_key", APIURL: srv.URL}}
+	retireReplacedSensor(prev, "new-id", srv.URL)
+	if calls.Load() != 1 || gotAuth.Load() != "Bearer cws_old_key" {
+		t.Fatalf("expected one retire call with the old key, got calls=%d auth=%v", calls.Load(), gotAuth.Load())
+	}
+
+	// Same sensor id (re-enrolled into the same sensor) or no previous key: nothing to retire.
+	retireReplacedSensor(&existingEnrollment{Credentials: config.Credentials{SensorID: "same", APIKey: "k"}}, "same", srv.URL)
+	retireReplacedSensor(&existingEnrollment{Credentials: config.Credentials{SensorID: "old-id"}}, "new-id", srv.URL)
+	retireReplacedSensor(nil, "new-id", srv.URL)
+	if calls.Load() != 1 {
+		t.Fatalf("retire must only run for a different, keyed previous sensor (calls=%d)", calls.Load())
+	}
+}
+
+func TestSetupReplaceBacksUpReenrollsAndRetiresOldSensor(t *testing.T) {
+	const oldID, newID = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+	var retireAuth atomic.Value
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/network-scanner/sensors/enroll":
+			_ = json.NewEncoder(w).Encode(model.EnrollResponse{
+				SensorID: newID, OrgID: "00000000-0000-4000-8000-000000000001", Name: "ARCH_LINUX v2", APIKey: "cws_new_key",
+			})
+		case "/api/v1/network-scanner/sensor/retire":
+			retireAuth.Store(r.Header.Get("Authorization"))
+			_ = json.NewEncoder(w).Encode(model.RetireResponse{Retired: true, SensorID: oldID})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	origEnroll, origRetire := newEnrollClient, newRetireClient
+	defer func() { newEnrollClient, newRetireClient = origEnroll, origRetire }()
+	newEnrollClient = func(string) (*client.Client, error) {
+		return client.New(client.Options{BaseURL: srv.URL, HTTPClient: srv.Client()})
+	}
+	newRetireClient = func(_, apiKey string) (*client.Client, error) {
+		return client.New(client.Options{BaseURL: srv.URL, APIKey: apiKey, HTTPClient: srv.Client()})
+	}
+
+	dir := t.TempDir()
+	cfgPath := writeTestEnrollment(t, dir, "ARCH_LINUX", oldID, "cws_old_key")
+	t.Setenv("CYPHWARD_ENROLL_TOKEN", "cws_enroll_new")
+	if err := cmdSetup([]string{"--replace", "--no-service", "--config", cfgPath, "--api", srv.URL, "--allow-cidr", "192.168.0.0/24"}); err != nil {
+		t.Fatalf("setup --replace: %v", err)
+	}
+
+	creds, err := config.LoadCredentials(filepath.Join(dir, config.DefaultCredsFileName))
+	if err != nil || creds.SensorID != newID || creds.APIKey != "cws_new_key" {
+		t.Fatalf("new credentials not written: %+v, %v", creds, err)
+	}
+	backups, _ := filepath.Glob(filepath.Join(dir, "*.bak-*"))
+	if len(backups) != 2 {
+		t.Fatalf("expected the old config and credentials to be backed up, got %v", backups)
+	}
+	var oldKeyBackedUp bool
+	for _, b := range backups {
+		if raw, _ := os.ReadFile(b); strings.Contains(string(raw), "cws_old_key") {
+			oldKeyBackedUp = true
+		}
+	}
+	if !oldKeyBackedUp {
+		t.Fatalf("backup should hold the previous credentials")
+	}
+	if retireAuth.Load() != "Bearer cws_old_key" {
+		t.Fatalf("old sensor should be retired with its own key, got %v", retireAuth.Load())
 	}
 }
