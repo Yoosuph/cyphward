@@ -760,6 +760,46 @@ class RunFailurePayload(_Strict):
         return _pre_truncate_str(v, max_len=1000)
 
 
+ProgressPhase = Literal["discovering_hosts", "probing_ports", "running_checks", "uploading"]
+
+
+class RunProgressPayload(_Strict):
+    phase: ProgressPhase
+    percent: StrictInt = Field(ge=0, le=100)
+    probes_completed: StrictInt = Field(default=0, ge=0, le=2000000)
+    probes_total: StrictInt = Field(default=0, ge=0, le=2000000)
+    hosts_targeted: StrictInt = Field(default=0, ge=0, le=4096)
+    live_hosts: StrictInt = Field(default=0, ge=0, le=4096)
+    open_ports: StrictInt = Field(default=0, ge=0, le=1048576)
+    findings_so_far: StrictInt = Field(default=0, ge=0, le=10000)
+    current_target: Optional[str] = Field(default=None, max_length=128)
+    recent_events: List[str] = Field(default_factory=list, max_length=25)
+    hosts: List[HostResultPayload] = Field(default_factory=list, max_length=100)
+
+    @field_validator("recent_events", "hosts", mode="before")
+    @classmethod
+    def _none_lists(cls, v: Any) -> Any:
+        return _coerce_list(v)
+
+    @field_validator("current_target", mode="before")
+    @classmethod
+    def _clean_target(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = _pre_truncate_str(v, max_len=128)
+        return cleaned or None
+
+    @field_validator("recent_events")
+    @classmethod
+    def _clean_events(cls, v: List[str]) -> List[str]:
+        out: List[str] = []
+        for item in v[-20:]:
+            cleaned = sanitize_single_line(item, max_len=240)
+            if cleaned:
+                out.append(cleaned)
+        return out
+
+
 def deduplicate_and_cap_findings(
     findings: Sequence[FindingPayload],
     *,

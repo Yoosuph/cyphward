@@ -575,3 +575,62 @@ def test_pause_revoke_isolation_and_owner_org_delete(env, more):
         "/api/v1/network-scanner/sensor/claim",
         headers={"Authorization": f"Bearer {api_key2}"},
     ).status_code == 401
+
+
+def test_live_run_progress_streaming_and_cancel_signaling(env):
+    client, hdrs = env["client"], env["hdrs"]
+    sid, api_key = _create_and_enroll(client, hdrs, "Live Progress Sensor")
+    s_hdrs = {"Authorization": f"Bearer {api_key}"}
+
+    # Queue and claim a dashboard run.
+    q = client.post(f"/api/v1/network-scanner/sensors/{sid}/runs", headers=hdrs, json={"requested_cidrs": ["192.168.10.0/24"]})
+    assert q.status_code == 202, q.text
+    rid = q.json()["run"]["id"]
+    claimed = client.post("/api/v1/network-scanner/sensor/claim", headers=s_hdrs)
+    assert claimed.status_code == 200 and claimed.json()["job"]["run_id"] == rid
+
+    # Stream live mid-scan progress snapshot -> persisted and visible in both /overview and /runs/{id}.
+    p1 = client.post(
+        f"/api/v1/network-scanner/sensor/runs/{rid}/progress",
+        headers=s_hdrs,
+        json={
+            "phase": "probing_ports",
+            "percent": 62,
+            "probes_completed": 175,
+            "probes_total": 280,
+            "hosts_targeted": 254,
+            "live_hosts": 3,
+            "open_ports": 7,
+            "findings_so_far": 1,
+            "current_target": "192.168.10.5",
+            "recent_events": ["[+] 192.168.10.5:445/tcp (smb) open"],
+            "hosts": [
+                {
+                    "ip": "192.168.10.5",
+                    "open_ports": [{"port": 445, "protocol": "tcp", "service": "smb"}],
+                }
+            ],
+        },
+    )
+    assert p1.status_code == 200 and p1.json() == {"ok": True, "status": "running"}
+
+    detail = client.get(f"/api/v1/network-scanner/runs/{rid}", headers=hdrs)
+    assert detail.status_code == 200
+    run_doc = detail.json()["run"]
+    assert run_doc["hosts_targeted"] == 254
+    assert run_doc["hosts_discovered"] == 3
+    assert run_doc["open_ports_count"] == 7
+    assert run_doc["progress"]["phase"] == "probing_ports"
+    assert run_doc["progress"]["percent"] == 62
+    assert run_doc["progress"]["recent_events"] == ["[+] 192.168.10.5:445/tcp (smb) open"]
+    assert len(run_doc["hosts"]) == 1 and run_doc["hosts"][0]["ip"] == "192.168.10.5"
+
+    # Admin cancels run -> next progress report immediately tells daemon status="cancelled".
+    cancelled = client.post(f"/api/v1/network-scanner/runs/{rid}/cancel", headers=hdrs)
+    assert cancelled.status_code == 200 and cancelled.json()["run"]["status"] == "cancelled"
+    p2 = client.post(
+        f"/api/v1/network-scanner/sensor/runs/{rid}/progress",
+        headers=s_hdrs,
+        json={"phase": "running_checks", "percent": 90},
+    )
+    assert p2.status_code == 200 and p2.json() == {"ok": False, "status": "cancelled"}

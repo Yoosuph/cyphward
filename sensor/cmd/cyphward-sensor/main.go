@@ -516,6 +516,7 @@ func cmdScan(args []string) error {
 	outPath := fs.String("out", "", "Optional path to write full JSON scan report locally")
 	localOnly := fs.Bool("local-only", false, "Run locally without uploading results to Cyphward")
 	ignoreWindow := fs.Bool("ignore-window", false, "Override configured scan_windows for this one-shot run")
+	noDiscovery := fs.Bool("no-discovery", false, "Skip fast 2-stage LAN host discovery and probe every target/port directly")
 	quiet := fs.Bool("quiet", false, "Suppress live per-host/port progress lines (print summary only)")
 	rateLimit := fs.Int("rate", 0, "Override max probes per second (1..100)")
 	concurrency := fs.Int("concurrency", 0, "Override max concurrent workers (1..64)")
@@ -558,6 +559,9 @@ func cmdScan(args []string) error {
 	}
 	if *concurrency > 0 {
 		cfg.MaxConcurrency = *concurrency
+	}
+	if *noDiscovery {
+		cfg.SkipHostDiscovery = true
 	}
 	if len(excludes) > 0 {
 		cfg.ExcludedCIDRs = append(cfg.ExcludedCIDRs, excludes...)

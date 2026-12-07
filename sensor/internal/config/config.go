@@ -15,11 +15,11 @@ import (
 
 const (
 	DefaultAPIURL           = "https://api.cyphward.com"
-	DefaultMaxConcurrency   = 16
+	DefaultMaxConcurrency   = 32
 	MaxAllowedConcurrency   = 64
-	DefaultRateLimitPerSec  = 25
+	DefaultRateLimitPerSec  = 50
 	MaxAllowedRateLimit     = 100
-	DefaultConnectTimeoutMs = 2000
+	DefaultConnectTimeoutMs = 1200
 	DefaultReadTimeoutMs    = 3000
 	DefaultHeartbeatSeconds = 60
 	DefaultPollSeconds      = 20
@@ -44,6 +44,7 @@ type Config struct {
 	HeartbeatSeconds   int      `yaml:"heartbeat_seconds,omitempty"`
 	PollSeconds        int      `yaml:"poll_seconds,omitempty"`
 	AllowPublicTargets bool     `yaml:"allow_public_targets,omitempty"`
+	SkipHostDiscovery  bool     `yaml:"skip_host_discovery,omitempty"`
 }
 
 // Credentials holds the revocable sensor API key stored separately from config (owner-only).

@@ -123,6 +123,20 @@ func (c *Client) IngestRun(ctx context.Context, report model.ScanReport) (string
 	return out.RunID, nil
 }
 
+// ReportProgress streams an ephemeral mid-scan progress snapshot for a daemon-claimed run.
+// Uses a single attempt (no retry backoff) so slow networks never stall scanning or cancellation.
+func (c *Client) ReportProgress(ctx context.Context, runID string, snap model.ProgressSnapshot) (model.ProgressResponse, error) {
+	if !validRunIDRe.MatchString(runID) {
+		return model.ProgressResponse{}, fmt.Errorf("invalid run_id %q", runID)
+	}
+	var out model.ProgressResponse
+	path := fmt.Sprintf("/api/v1/network-scanner/sensor/runs/%s/progress", url.PathEscape(runID))
+	if err := c.postJSONWithAttempts(ctx, path, snap, &out, true, 1); err != nil {
+		return model.ProgressResponse{}, err
+	}
+	return out, nil
+}
+
 // CompleteRun uploads the completed report for a daemon-claimed run.
 func (c *Client) CompleteRun(ctx context.Context, runID string, report model.ScanReport) error {
 	if !validRunIDRe.MatchString(runID) {
@@ -142,6 +156,13 @@ func (c *Client) FailRun(ctx context.Context, runID string, errMsg string) error
 }
 
 func (c *Client) postJSON(ctx context.Context, path string, body any, out any, withAuth bool) error {
+	return c.postJSONWithAttempts(ctx, path, body, out, withAuth, 3)
+}
+
+func (c *Client) postJSONWithAttempts(ctx context.Context, path string, body any, out any, withAuth bool, maxAttempts int) error {
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return fmt.Errorf("marshal request: %w", err)
@@ -151,7 +172,7 @@ func (c *Client) postJSON(ctx context.Context, path string, body any, out any, w
 	}
 
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():

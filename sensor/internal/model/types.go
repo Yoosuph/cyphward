@@ -132,3 +132,24 @@ type ClaimResponse struct {
 type RunFailureRequest struct {
 	ErrorMessage string `json:"error_message"`
 }
+
+// ProgressSnapshot captures live mid-scan progress streamed from daemon mode to Cyphward Core.
+type ProgressSnapshot struct {
+	Phase           string       `json:"phase"`
+	Percent         int          `json:"percent"`
+	ProbesCompleted int          `json:"probes_completed"`
+	ProbesTotal     int          `json:"probes_total"`
+	HostsTargeted   int          `json:"hosts_targeted"`
+	LiveHosts       int          `json:"live_hosts"`
+	OpenPorts       int          `json:"open_ports"`
+	FindingsSoFar   int          `json:"findings_so_far"`
+	CurrentTarget   string       `json:"current_target,omitempty"`
+	RecentEvents    []string     `json:"recent_events,omitempty"`
+	Hosts           []HostResult `json:"hosts,omitempty"`
+}
+
+// ProgressResponse is returned by POST /api/v1/network-scanner/sensor/runs/{run_id}/progress.
+type ProgressResponse struct {
+	OK     bool   `json:"ok"`
+	Status string `json:"status"`
+}

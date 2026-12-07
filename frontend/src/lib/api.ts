@@ -1880,6 +1880,19 @@ export interface NetworkRunHost {
   open_ports: NetworkRunPort[];
 }
 
+export interface NetworkRunProgress {
+  phase?: 'discovering_hosts' | 'probing_ports' | 'running_checks' | 'uploading' | 'completed';
+  percent?: number;
+  probes_completed?: number;
+  probes_total?: number;
+  live_hosts?: number;
+  open_ports?: number;
+  findings_so_far?: number;
+  current_target?: string | null;
+  recent_events?: string[];
+  updated_at?: string;
+}
+
 export interface NetworkScanRun {
   id: string;
   org_id: string;
@@ -1900,6 +1913,7 @@ export interface NetworkScanRun {
   truncated: boolean;
   total_findings_before_truncation: number;
   findings_summary: NetworkFindingsSummary;
+  progress?: NetworkRunProgress;
   error_message?: string | null;
   requested_by?: string | null;
   requested_at: string;

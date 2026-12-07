@@ -8,13 +8,13 @@
 #   curl -fsSL https://cyphward.com/install-sensor.sh | sudo sh
 #
 # Optional environment overrides:
-#   CYPHWARD_SENSOR_VERSION=v0.2.0     Pin a specific release tag (default: v0.2.0)
+#   CYPHWARD_SENSOR_VERSION=v0.3.0     Pin a specific release tag (default: v0.3.0)
 #   CYPHWARD_INSTALL_DIR=/path/to/bin  Custom destination directory
 
 set -eu
 
 REPO="Yoosuph/cyphward"
-DEFAULT_VERSION="v0.2.0"
+DEFAULT_VERSION="v0.3.0"
 VERSION="${CYPHWARD_SENSOR_VERSION:-$DEFAULT_VERSION}"
 BIN_NAME="cyphward-sensor"
 NL='
