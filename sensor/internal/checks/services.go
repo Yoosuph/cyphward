@@ -91,6 +91,8 @@ func CheckDockerAPI(ctx context.Context, host, hostname string, port int, cfg Pr
 	if apiVer == "" || ver == "" {
 		return nil
 	}
+	cleanVer := sanitizeBanner(ver)
+	cleanAPIVer := sanitizeBanner(apiVer)
 	return &model.Finding{
 		CheckID:     "INT-SVC-002",
 		Category:    model.CategoryExposedServices,
@@ -100,12 +102,12 @@ func CheckDockerAPI(ctx context.Context, host, hostname string, port int, cfg Pr
 		Hostname:    hostname,
 		Port:        port,
 		Protocol:    "tcp",
-		Description: fmt.Sprintf("The Docker Engine API (v%s, API %s) is exposed on port %d without authentication or TLS. Any user on the network can launch privileged containers and take full root control of the host.", ver, apiVer, port),
+		Description: fmt.Sprintf("The Docker Engine API (v%s, API %s) is exposed on port %d without authentication or TLS. Any user on the network can launch privileged containers and take full root control of the host.", cleanVer, cleanAPIVer, port),
 		Remediation: "Disable TCP listener 2375 immediately (use the local Unix socket only), or require mutual TLS (mTLS) client certificates on port 2376 restricted to management hosts.",
 		Evidence: map[string]any{
 			"service":        "docker-api",
-			"docker_version": sanitizeBanner(ver),
-			"api_version":    sanitizeBanner(apiVer),
+			"docker_version": cleanVer,
+			"api_version":    cleanAPIVer,
 		},
 		Fingerprint: MakeFingerprint("INT-SVC-002", host, port, "docker-unauth"),
 	}

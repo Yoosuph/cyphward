@@ -475,6 +475,27 @@ CANCEL_ACTIVE_POSTURE_RUNS_SQL = """
     RETURNING id
 """
 
+REVOKE_NETWORK_SENSORS_SQL = """
+    UPDATE network_sensors
+    SET status = 'revoked',
+        api_key_hash = NULL,
+        enrollment_token_hash = NULL,
+        enrollment_expires_at = NULL,
+        revoked_at = clock_timestamp(),
+        updated_at = clock_timestamp()
+    WHERE org_id = %s AND status <> 'revoked'
+    RETURNING id
+"""
+
+CANCEL_ACTIVE_NETWORK_RUNS_SQL = """
+    UPDATE network_scan_runs
+    SET status = 'cancelled',
+        lease_expires_at = NULL,
+        completed_at = clock_timestamp()
+    WHERE org_id = %s AND status IN ('queued', 'running')
+    RETURNING id
+"""
+
 
 @router.post("/organizations/{org_id}/delete")
 def delete_organization(org_id: str, body: OrgActionBody, request: Request,
@@ -520,14 +541,29 @@ def delete_organization(org_id: str, body: OrgActionBody, request: Request,
             posture_disconnected = [str(r["id"]) for r in cur.fetchall()]
             cur.execute(CANCEL_ACTIVE_POSTURE_RUNS_SQL, (org_id,))
             posture_runs_cancelled = [str(r["id"]) for r in cur.fetchall()]
+        cur.execute(
+            "SELECT to_regclass('public.network_sensors') IS NOT NULL "
+            "AND to_regclass('public.network_scan_runs') IS NOT NULL AS ok"
+        )
+        sensors_revoked: list[str] = []
+        sensor_runs_cancelled: list[str] = []
+        if (cur.fetchone() or {}).get("ok"):
+            cur.execute(REVOKE_NETWORK_SENSORS_SQL, (org_id,))
+            sensors_revoked = [str(r["id"]) for r in cur.fetchall()]
+            cur.execute(CANCEL_ACTIVE_NETWORK_RUNS_SQL, (org_id,))
+            sensor_runs_cancelled = [str(r["id"]) for r in cur.fetchall()]
         return {"result": {"organization_id": org_id, "deleted": True, "deleted_at": _iso(row["deleted_at"]),
                            "restore_until": _iso(row["restore_until"]), "queued_scans_cancelled": len(cancelled),
                            "posture_connections_disconnected": len(posture_disconnected),
-                           "posture_runs_cancelled": len(posture_runs_cancelled)},
+                           "posture_runs_cancelled": len(posture_runs_cancelled),
+                           "network_sensors_revoked": len(sensors_revoked),
+                           "network_runs_cancelled": len(sensor_runs_cancelled)},
                 "audit": {"from": before, "to": "deleted", "deleted_at": row["deleted_at"],
                           "restore_until": row["restore_until"], "queued_scans_cancelled": cancelled,
                           "posture_connections_disconnected": posture_disconnected,
                           "posture_runs_cancelled": posture_runs_cancelled,
+                          "network_sensors_revoked": sensors_revoked,
+                          "network_runs_cancelled": sensor_runs_cancelled,
                           "subscription_status": (sub or {}).get("status"),
                           "cancel_at_period_end": (sub or {}).get("cancel_at_period_end"),
                           "protected_override": override}}

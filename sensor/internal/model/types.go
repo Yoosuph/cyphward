@@ -68,6 +68,7 @@ type ScanReport struct {
 	RequestedCIDRs  []string        `json:"requested_cidrs"`
 	EffectiveCIDRs  []string        `json:"effective_cidrs"`
 	ExcludedCIDRs   []string        `json:"excluded_cidrs,omitempty"`
+	EffectivePorts  []int           `json:"effective_ports,omitempty"`
 	StartedAt       time.Time       `json:"started_at"`
 	CompletedAt     time.Time       `json:"completed_at"`
 	HostsTargeted   int             `json:"hosts_targeted"`
@@ -106,6 +107,7 @@ type HeartbeatRequest struct {
 	Arch         string   `json:"arch"`
 	Version      string   `json:"sensor_version"`
 	AllowedCIDRs []string `json:"allowed_cidrs"`
+	ActiveRunID  *string  `json:"active_run_id,omitempty"`
 }
 
 // HeartbeatResponse carries desired status from Cyphward Core.

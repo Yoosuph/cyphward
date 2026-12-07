@@ -138,6 +138,18 @@ POSTURE_MAX_CONNECTIONS_PER_ORG = max(1, int(os.getenv("POSTURE_MAX_CONNECTIONS_
 POSTURE_TEST_COOLDOWN_SECONDS = max(0, int(os.getenv("POSTURE_TEST_COOLDOWN_SECONDS", "60")))
 POSTURE_COLLECT_COOLDOWN_SECONDS = max(0, int(os.getenv("POSTURE_COLLECT_COOLDOWN_SECONDS", "900")))
 
+# Cyphward Network Scanner (`cyphward-sensor`) — customer-controlled internal network binary.
+# Enabled by default (entitlement-gated to Scale and Enterprise plans); set to false to kill-switch.
+NETWORK_SCANNER_ENABLED = os.getenv("NETWORK_SCANNER_ENABLED", "true").strip().lower() in ("true", "1", "yes")
+NETWORK_SCANNER_ENROLL_TTL_SECONDS = max(60, min(3600, int(os.getenv("NETWORK_SCANNER_ENROLL_TTL_SECONDS", "900"))))
+NETWORK_SCANNER_RUN_LEASE_SECONDS = max(60, int(os.getenv("NETWORK_SCANNER_RUN_LEASE_SECONDS", "900")))
+NETWORK_SCANNER_API_PUBLIC_URL = os.getenv("NETWORK_SCANNER_API_PUBLIC_URL", "https://api.cyphward.com").strip().rstrip("/")
+NETWORK_SENSOR_RELEASE_REPO = os.getenv("NETWORK_SENSOR_RELEASE_REPO", "Yoosuph/cyphward").strip()
+NETWORK_SENSOR_RELEASE_VERSION = os.getenv("NETWORK_SENSOR_RELEASE_VERSION", "v0.1.0").strip()
+NETWORK_SENSOR_SHA256_LINUX_AMD64 = os.getenv("NETWORK_SENSOR_SHA256_LINUX_AMD64", "").strip()
+NETWORK_SENSOR_SHA256_LINUX_ARM64 = os.getenv("NETWORK_SENSOR_SHA256_LINUX_ARM64", "").strip()
+NETWORK_SENSOR_SHA256_WINDOWS_AMD64 = os.getenv("NETWORK_SENSOR_SHA256_WINDOWS_AMD64", "").strip()
+
 # Brevo (Sendinblue) Transactional Mailing Service
 BREVO_API_KEY = os.getenv("BREVO_API_KEY", "")
 BREVO_SMTP_SERVER = os.getenv("BREVO_SMTP_SERVER", "smtp-relay.brevo.com")

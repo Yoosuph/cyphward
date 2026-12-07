@@ -22,6 +22,7 @@ WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 _ACCOUNT = "personal account and sign-in: acts on the person, not on an organisation"
 _WORKER = "scanner or browser worker protocol: machine credentials and a claimed job, no organisation session"
+_SENSOR = "network sensor protocol: scoped sensor token/key auth, enforces org suspension/deletion internally"
 _OWNER = "owner console: separate owner session; owner actions are never blocked by a suspension"
 _PUBLIC = "public form or newsletter flow: no organisation"
 
@@ -37,6 +38,8 @@ ALLOWED = {
     ("POST", "/api/v1/compliance/reviewer-grants/{grant_id}/revoke"): "revoking outside access only reduces it",
     ("DELETE", "/api/v1/posture/connections/{connection_id}"):
         "disconnecting an internal posture connection only removes access and wipes stored credentials",
+    ("DELETE", "/api/v1/network-scanner/sensors/{sensor_id}"):
+        "revoking a network sensor only removes access, wipes sensor credentials, and cancels queued/running runs",
     ("DELETE", "/api/v1/members/invites/{invite_id}"): "withdrawing a pending invitation only removes access",
     ("PATCH", "/api/v1/members/{user_id}"):
         "the same route lowers and raises roles: the handler allows lowering and refuses a promotion with "
@@ -56,6 +59,9 @@ ALLOWED = {
         "claim", "jobs/{job_id}/heartbeat", "jobs/{job_id}/result", "jobs/{job_id}/fail")},
     **{("POST", f"/api/v1/posture-worker/{p}"): _WORKER for p in (
         "claim", "runs/{run_id}/heartbeat", "runs/{run_id}/complete", "runs/{run_id}/fail")},
+    **{("POST", f"/api/v1/network-scanner/{p}"): _SENSOR for p in (
+        "sensors/enroll", "sensor/heartbeat", "sensor/claim", "sensor/runs/ingest",
+        "sensor/runs/{run_id}/complete", "sensor/runs/{run_id}/fail")},
     **{("POST", f"/api/v1/owner/{p}"): _OWNER for p in (
         "session", "logout", "setup/authenticator", "setup/complete",
         "organizations/{org_id}/plan", "organizations/{org_id}/trial", "organizations/{org_id}/suspend",
@@ -139,6 +145,11 @@ def test_the_named_write_paths_are_gated():
         ("PATCH", "/api/v1/posture/connections/{connection_id}"),
         ("POST", "/api/v1/posture/connections/{connection_id}/test"),
         ("POST", "/api/v1/posture/connections/{connection_id}/collect"),
+        ("POST", "/api/v1/network-scanner/sensors"),
+        ("PATCH", "/api/v1/network-scanner/sensors/{sensor_id}"),
+        ("POST", "/api/v1/network-scanner/sensors/{sensor_id}/runs"),
+        ("POST", "/api/v1/network-scanner/runs/{run_id}/cancel"),
+        ("PATCH", "/api/v1/network-scanner/findings/{finding_id}"),
     ]:
         assert key in gated, key
 
@@ -189,7 +200,7 @@ def test_a_suspended_organisation_is_refused_on_every_gated_route(client, store,
         if not _refused(resp):
             leaks.append((method, path, resp.status_code, resp.text[:120]))
     assert not leaks, leaks
-    assert len(gated_routes()) == 42  # +5: internal posture connection & run writes (disconnect is protective)
+    assert len(gated_routes()) == 47  # +5: network scanner sensor/run/cancel/finding writes (revoke is protective)
 
 
 def test_the_refusal_names_no_internal_detail(client, store, auth_headers):
@@ -289,9 +300,11 @@ def test_the_sweep_and_the_claim_leave_suspended_and_deleted_organisations_out_i
     from backend.app.workflows import inngest_workflow as wf
     from backend.app.core import browser_jobs, scan_recovery
     from backend.app.posture import store as posture_store
+    from backend.app.network_scanner import store as network_scanner_store
     for source in (inspect.getsource(wf._daily_scan_sweep), inspect.getsource(scan_execution.claim_recon),
                    scan_recovery.LOCAL_QUEUE_SQL, inspect.getsource(browser_jobs.claim),
-                   inspect.getsource(posture_store.claim_next_run)):
+                   inspect.getsource(posture_store.claim_next_run),
+                   inspect.getsource(network_scanner_store.claim_next_run)):
         flat = " ".join(source.split())
         assert "NOT EXISTS (SELECT 1 FROM organization_suspensions os" in flat
         assert "status IN ('suspended', 'deleted')" in flat.replace(" = ", "="), source[:80]

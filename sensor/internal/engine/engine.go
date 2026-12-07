@@ -93,6 +93,7 @@ func Run(ctx context.Context, opts RunOptions) (model.ScanReport, error) {
 		RequestedCIDRs: opts.RequestedCIDRs,
 		EffectiveCIDRs: effectiveCIDRs,
 		ExcludedCIDRs:  cfg.ExcludedCIDRs,
+		EffectivePorts: append([]int{}, ports...),
 		StartedAt:      started,
 		HostsTargeted:  len(targets),
 		Hosts:          []model.HostResult{},
@@ -434,13 +435,21 @@ func summarizeFindings(findings []model.Finding) model.FindingsSummary {
 	return s
 }
 
+const maxFindingsPerReport = 1000
+
 func enforcePayloadSizeBound(report *model.ScanReport) {
+	origFindings := len(report.Findings)
+	if len(report.Findings) > maxFindingsPerReport {
+		report.Truncated = true
+		report.TotalFindingsBeforeTruncation = origFindings
+		report.Findings = report.Findings[:maxFindingsPerReport]
+		report.FindingsSummary = summarizeFindings(report.Findings)
+	}
 	b, err := json.Marshal(report)
 	if err != nil || len(b) <= MaxReportPayloadBytes {
 		return
 	}
 	report.Truncated = true
-	origFindings := len(report.Findings)
 
 	// Step 1: Strip port banners while preserving every host and finding.
 	for i := range report.Hosts {

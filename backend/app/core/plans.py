@@ -26,6 +26,8 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "max_members": 1,
         "cloud_security": False,
         "max_cloud_connections": 0,
+        "internal_scanner": False,
+        "max_internal_sensors": 0,
     },
     "growth": {
         "label": "Growth",
@@ -35,6 +37,8 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "max_members": 25,
         "cloud_security": False,
         "max_cloud_connections": 0,
+        "internal_scanner": False,
+        "max_internal_sensors": 0,
     },
     "scale": {
         "label": "Scale",
@@ -44,6 +48,8 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "max_members": 50,
         "cloud_security": True,
         "max_cloud_connections": 5,
+        "internal_scanner": True,
+        "max_internal_sensors": 2,
     },
     "enterprise": {
         "label": "Enterprise",
@@ -53,6 +59,8 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "max_members": None,
         "cloud_security": True,
         "max_cloud_connections": 50,
+        "internal_scanner": True,
+        "max_internal_sensors": 25,
     },
 }
 

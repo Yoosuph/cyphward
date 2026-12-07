@@ -86,6 +86,8 @@ def test_expired_trial_cannot_be_reactivated_by_plan_selection(client, auth_head
     assert response.status_code == 200
     assert response.json()["entitlements"]["monthly_scans"] == 0
     assert response.json()["entitlements"]["cloud_security"] is False
+    assert response.json()["entitlements"]["internal_scanner"] is False
+    assert response.json()["entitlements"]["max_internal_sensors"] == 0
     assert response.json()["billing_mode"] == "manual_confirmation"
 
 
@@ -105,10 +107,13 @@ def test_scale_and_enterprise_entitlements_and_self_serve_guard():
 
     scale = resolve_plan({"id": "x", "plan": "scale"}, None)
     assert scale["cloud_security"] is True and scale["max_cloud_connections"] == 5
+    assert scale["internal_scanner"] is True and scale["max_internal_sensors"] == 2
     ent = resolve_plan({"id": "x", "plan": "enterprise"}, None)
     assert ent["cloud_security"] is True and ent["max_cloud_connections"] == 50 and ent["monthly_scans"] is None
+    assert ent["internal_scanner"] is True and ent["max_internal_sensors"] == 25
     growth = resolve_plan({"id": "x", "plan": "growth"}, None)
     assert growth["cloud_security"] is False and growth["max_cloud_connections"] == 0
+    assert growth["internal_scanner"] is False and growth["max_internal_sensors"] == 0
     lapsed_scale = resolve_plan(
         {"id": "x", "plan": "scale"},
         {"plan": "scale", "status": "past_due",
@@ -116,3 +121,4 @@ def test_scale_and_enterprise_entitlements_and_self_serve_guard():
          "cancel_at_period_end": False},
     )
     assert lapsed_scale["cloud_security"] is False and lapsed_scale["max_cloud_connections"] == 0
+    assert lapsed_scale["internal_scanner"] is False and lapsed_scale["max_internal_sensors"] == 0

@@ -68,6 +68,8 @@ def resolve_plan(org: Dict[str, Any], sub: Optional[Dict[str, Any]]) -> Dict[str
             max_members=0,
             cloud_security=False,
             max_cloud_connections=0,
+            internal_scanner=False,
+            max_internal_sensors=0,
         )
     ent["subscription"] = (
         {"status": status,
