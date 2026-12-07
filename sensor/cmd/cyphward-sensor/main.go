@@ -246,6 +246,12 @@ func (e *existingEnrollment) label() string {
 	return fmt.Sprintf("%q", name)
 }
 
+// renameFn and saveCredentialsFn are overridable in tests.
+var (
+	renameFn          = os.Rename
+	saveCredentialsFn = config.SaveCredentials
+)
+
 // newEnrollClient is overridable in tests.
 var newEnrollClient = func(api string) (*client.Client, error) {
 	return client.New(client.Options{BaseURL: api})
@@ -259,7 +265,12 @@ var newRetireClient = func(api, apiKey string) (*client.Client, error) {
 // retireReplacedSensor revokes the previous enrollment's key on the server so the replaced sensor
 // does not linger in the dashboard. Failures are reported, never fatal: the new sensor is set up.
 func retireReplacedSensor(prev *existingEnrollment, newSensorID, fallbackAPI string) {
-	if prev == nil || prev.Credentials.APIKey == "" || prev.Credentials.SensorID == "" || prev.Credentials.SensorID == newSensorID {
+	if prev == nil || prev.Credentials.SensorID == newSensorID {
+		return
+	}
+	if prev.Credentials.APIKey == "" || prev.Credentials.SensorID == "" {
+		step("The previous sensor's credentials could not be read, so it was not retired automatically.")
+		step("Revoke %s yourself in the dashboard: Network Scanner > Sensors.", prev.label())
 		return
 	}
 	api := strings.TrimSpace(prev.Credentials.APIURL)
@@ -363,31 +374,61 @@ func performEnroll(opts enrollOptions) (enrollResult, error) {
 	}
 	step("Enrolled as sensor %q (id %s)", resp.Name, resp.SensorID)
 
+	// From here on the server has a new sensor, so any local failure restores the previous files
+	// and tells the user which new sensor to revoke.
+	var backups [][2]string // {original, backup}
+	existedBefore := map[string]bool{}
+	for _, p := range []string{cfgPath, credsPath} {
+		if _, err := os.Lstat(p); err == nil {
+			existedBefore[p] = true
+		}
+	}
+	fail := func(err error) (enrollResult, error) {
+		// Only remove files this run created or moved aside; never delete a file we cannot restore.
+		backedUp := map[string]bool{}
+		for _, b := range backups {
+			backedUp[b[0]] = true
+		}
+		for _, p := range []string{cfgPath, credsPath} {
+			if !existedBefore[p] || backedUp[p] {
+				_ = os.Remove(p)
+			}
+		}
+		for i := len(backups) - 1; i >= 0; i-- {
+			if rerr := os.Rename(backups[i][1], backups[i][0]); rerr == nil {
+				step("Restored previous %s", filepath.Base(backups[i][0]))
+			}
+		}
+		return enrollResult{}, fmt.Errorf("%w\nThe new sensor %q (id %s) was enrolled but could not be saved on this machine; "+
+			"revoke it in the dashboard (Network Scanner > Sensors) and run setup again with a new token", err, resp.Name, resp.SensorID)
+	}
+
 	if opts.BackupExisting {
 		suffix := ".bak-" + time.Now().UTC().Format("20060102-150405")
 		for _, p := range []string{cfgPath, credsPath} {
 			if _, err := os.Lstat(p); err == nil {
-				if err := os.Rename(p, p+suffix); err != nil {
-					return enrollResult{}, fmt.Errorf("back up %s: %w", p, err)
+				if err := renameFn(p, p+suffix); err != nil {
+					return fail(fmt.Errorf("back up %s: %w", p, err))
 				}
+				backups = append(backups, [2]string{p, p + suffix})
 				step("Backed up previous %s to %s", filepath.Base(p), p+suffix)
 			}
 		}
 	}
 
 	step("Saving configuration to %s", filepath.Dir(cfgPath))
-	if err := config.SaveCredentials(credsPath, config.Credentials{
+	if err := saveCredentialsFn(credsPath, config.Credentials{
 		SensorID: resp.SensorID,
 		OrgID:    resp.OrgID,
 		APIURL:   cfg.APIURL,
 		APIKey:   resp.APIKey,
 	}); err != nil {
-		return enrollResult{}, err
+		return fail(err)
 	}
 
 	cfg.SensorName = resp.Name
 	if err := config.Save(cfgPath, cfg); err != nil {
-		return enrollResult{}, err
+		return fail(err)
 	}
 
 	return enrollResult{
@@ -407,7 +448,7 @@ func cmdSetup(args []string) error {
 	name := fs.String("name", "", "Optional sensor name override")
 	cfgPathFlag := fs.String("config", "", "Optional path to write sensor-config.yaml")
 	svcUser := fs.String("user", "", "Unprivileged Linux service user (default: cyphward-sensor)")
-	force := fs.Bool("force", false, "Overwrite existing sensor-config.yaml / service")
+	force := fs.Bool("force", false, "Same as --replace (kept for compatibility)")
 	replace := fs.Bool("replace", false, "Replace an existing sensor on this machine: back up its files, enroll with the new token, and retire the old sensor")
 	noService := fs.Bool("no-service", false, "Enroll and auto-detect LAN CIDR without installing an OS service")
 	var allowCIDRs, excludeCIDRs multiFlag
@@ -496,6 +537,10 @@ func cmdSetup(args []string) error {
 		}
 		step("Installing and starting the background service...")
 		if err := service.Install(serviceExe, res.ConfigPath, res.CredsPath, strings.TrimSpace(*svcUser)); err != nil {
+			if prev != nil {
+				return fmt.Errorf("sensor enrolled, but background service install failed: %w\n"+
+					"The previous sensor %s was not retired; its files are backed up next to %s", err, prev.label(), res.ConfigPath)
+			}
 			return fmt.Errorf("sensor enrolled, but background service install failed: %w", err)
 		}
 		step("Background service is running.")

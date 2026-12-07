@@ -246,3 +246,111 @@ func TestSetupReplaceBacksUpReenrollsAndRetiresOldSensor(t *testing.T) {
 		t.Fatalf("old sensor should be retired with its own key, got %v", retireAuth.Load())
 	}
 }
+
+// replaceTestServer serves enroll (status enrollStatus) and counts retire calls.
+func replaceTestServer(t *testing.T, enrollStatus int, retires *atomic.Int32) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/network-scanner/sensors/enroll":
+			if enrollStatus != http.StatusOK {
+				w.WriteHeader(enrollStatus)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(model.EnrollResponse{
+				SensorID: "22222222-2222-4222-8222-222222222222", OrgID: "00000000-0000-4000-8000-000000000001",
+				Name: "ARCH_LINUX v2", APIKey: "cws_new_key",
+			})
+		case "/api/v1/network-scanner/sensor/retire":
+			retires.Add(1)
+			_ = json.NewEncoder(w).Encode(model.RetireResponse{Retired: true})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	origEnroll, origRetire := newEnrollClient, newRetireClient
+	t.Cleanup(func() { newEnrollClient, newRetireClient = origEnroll, origRetire })
+	newEnrollClient = func(string) (*client.Client, error) {
+		return client.New(client.Options{BaseURL: srv.URL, HTTPClient: srv.Client()})
+	}
+	newRetireClient = func(_, apiKey string) (*client.Client, error) {
+		return client.New(client.Options{BaseURL: srv.URL, APIKey: apiKey, HTTPClient: srv.Client()})
+	}
+	return srv
+}
+
+func assertOldEnrollmentIntact(t *testing.T, dir string) {
+	t.Helper()
+	creds, err := config.LoadCredentials(filepath.Join(dir, config.DefaultCredsFileName))
+	if err != nil || creds.APIKey != "cws_old_key" {
+		t.Fatalf("previous credentials should be in place: %+v, %v", creds, err)
+	}
+	if _, err := config.Load(filepath.Join(dir, "sensor-config.yaml")); err != nil {
+		t.Fatalf("previous config should be in place: %v", err)
+	}
+	if backups, _ := filepath.Glob(filepath.Join(dir, "*.bak-*")); len(backups) != 0 {
+		t.Fatalf("no backups should remain after a rollback, got %v", backups)
+	}
+}
+
+func TestSetupReplaceRollsBackWhenSavingFails(t *testing.T) {
+	var retires atomic.Int32
+	srv := replaceTestServer(t, http.StatusOK, &retires)
+	orig := saveCredentialsFn
+	defer func() { saveCredentialsFn = orig }()
+	saveCredentialsFn = func(string, config.Credentials) error { return errors.New("disk full") }
+
+	dir := t.TempDir()
+	cfgPath := writeTestEnrollment(t, dir, "ARCH_LINUX", "11111111-1111-4111-8111-111111111111", "cws_old_key")
+	t.Setenv("CYPHWARD_ENROLL_TOKEN", "cws_enroll_new")
+	err := cmdSetup([]string{"--replace", "--no-service", "--config", cfgPath, "--api", srv.URL, "--allow-cidr", "192.168.0.0/24"})
+	if err == nil || !strings.Contains(err.Error(), "disk full") || !strings.Contains(err.Error(), "22222222-2222-4222-8222-222222222222") {
+		t.Fatalf("expected a save error naming the new sensor to revoke, got %v", err)
+	}
+	assertOldEnrollmentIntact(t, dir)
+	if retires.Load() != 0 {
+		t.Fatalf("the old sensor must not be retired when the new one could not be saved")
+	}
+}
+
+func TestSetupReplaceRollsBackWhenSecondBackupFails(t *testing.T) {
+	var retires atomic.Int32
+	srv := replaceTestServer(t, http.StatusOK, &retires)
+	orig := renameFn
+	defer func() { renameFn = orig }()
+	var calls int
+	renameFn = func(from, to string) error {
+		calls++
+		if calls == 2 {
+			return errors.New("permission denied")
+		}
+		return os.Rename(from, to)
+	}
+
+	dir := t.TempDir()
+	cfgPath := writeTestEnrollment(t, dir, "ARCH_LINUX", "11111111-1111-4111-8111-111111111111", "cws_old_key")
+	t.Setenv("CYPHWARD_ENROLL_TOKEN", "cws_enroll_new")
+	if err := cmdSetup([]string{"--replace", "--no-service", "--config", cfgPath, "--api", srv.URL, "--allow-cidr", "192.168.0.0/24"}); err == nil {
+		t.Fatalf("expected the backup failure to be reported")
+	}
+	assertOldEnrollmentIntact(t, dir)
+	if retires.Load() != 0 {
+		t.Fatalf("the old sensor must not be retired after a failed replace")
+	}
+}
+
+func TestSetupReplaceLeavesFilesUntouchedWhenEnrollFails(t *testing.T) {
+	var retires atomic.Int32
+	srv := replaceTestServer(t, http.StatusBadRequest, &retires)
+	dir := t.TempDir()
+	cfgPath := writeTestEnrollment(t, dir, "ARCH_LINUX", "11111111-1111-4111-8111-111111111111", "cws_old_key")
+	t.Setenv("CYPHWARD_ENROLL_TOKEN", "cws_enroll_expired")
+	if err := cmdSetup([]string{"--replace", "--no-service", "--config", cfgPath, "--api", srv.URL, "--allow-cidr", "192.168.0.0/24"}); err == nil {
+		t.Fatalf("expected the enrollment failure to be reported")
+	}
+	assertOldEnrollmentIntact(t, dir)
+	if retires.Load() != 0 {
+		t.Fatalf("nothing must be retired when enrollment fails")
+	}
+}

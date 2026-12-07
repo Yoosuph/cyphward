@@ -147,8 +147,12 @@ BIN_TMP="${TMP_DIR}/${ASSET}"
 
 info "Platform: ${OS}/${ARCH}; install directory: ${INSTALL_DIR}"
 EXISTING_VERSION=""
-if [ -x "${INSTALL_DIR}/${BIN_NAME}" ]; then
-  EXISTING_VERSION="$("${INSTALL_DIR}/${BIN_NAME}" version 2>/dev/null | head -n 1 | awk '{print $2}' || true)"
+if [ -x "${INSTALL_DIR}/${BIN_NAME}" ] && [ ! -L "${INSTALL_DIR}/${BIN_NAME}" ]; then
+  if command -v timeout >/dev/null 2>&1; then
+    EXISTING_VERSION="$(timeout 5 "${INSTALL_DIR}/${BIN_NAME}" version 2>/dev/null | head -n 1 | awk '{print $2}' || true)"
+  else
+    EXISTING_VERSION="$("${INSTALL_DIR}/${BIN_NAME}" version 2>/dev/null | head -n 1 | awk '{print $2}' || true)"
+  fi
 fi
 if [ -n "$EXISTING_VERSION" ]; then
   info "Found ${BIN_NAME} ${EXISTING_VERSION}; upgrading to ${VERSION#v}"
