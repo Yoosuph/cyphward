@@ -1846,3 +1846,297 @@ export const getPostureRun = (runId: string) =>
     { cache: 'no-store' },
     true,
   ) as Promise<PostureRunDetail>;
+
+// ============================================================================
+// Network Scanner (`cyphward-sensor` — customer-controlled LAN & AD sensor)
+// ============================================================================
+export type NetworkSensorStatus = 'pending_enrollment' | 'active' | 'paused' | 'revoked';
+export type NetworkSensorConnectivity = 'online' | 'offline' | 'pending_enrollment' | 'paused' | 'revoked';
+export type NetworkRunStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type NetworkRunTriggerMode = 'cli_oneshot' | 'dashboard_queued';
+export type NetworkFindingSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+export type NetworkFindingCategory = 'active_directory' | 'exposed_services' | 'remote_access' | 'internal_tls';
+export type NetworkFindingStatus = 'open' | 'resolved' | 'accepted';
+
+export interface NetworkFindingsSummary {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  info: number;
+  total: number;
+}
+
+export interface NetworkRunPort {
+  port: number;
+  protocol: string;
+  service: string;
+  banner?: string;
+}
+
+export interface NetworkRunHost {
+  ip: string;
+  hostname?: string;
+  open_ports: NetworkRunPort[];
+}
+
+export interface NetworkScanRun {
+  id: string;
+  org_id: string;
+  sensor_id: string;
+  sensor_name?: string | null;
+  client_run_id?: string | null;
+  trigger_mode: NetworkRunTriggerMode;
+  status: NetworkRunStatus;
+  requested_cidrs: string[];
+  requested_ports: number[];
+  effective_ports: number[];
+  effective_cidrs: string[];
+  excluded_cidrs: string[];
+  sensor_version?: string | null;
+  hosts_targeted: number;
+  hosts_discovered: number;
+  open_ports_count: number;
+  truncated: boolean;
+  total_findings_before_truncation: number;
+  findings_summary: NetworkFindingsSummary;
+  error_message?: string | null;
+  requested_by?: string | null;
+  requested_at: string;
+  claimed_at?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  hosts?: NetworkRunHost[];
+}
+
+export interface NetworkSensor {
+  id: string;
+  org_id: string;
+  name: string;
+  status: NetworkSensorStatus;
+  connectivity: NetworkSensorConnectivity;
+  api_key_prefix?: string | null;
+  hostname?: string | null;
+  os?: string | null;
+  arch?: string | null;
+  sensor_version?: string | null;
+  allowed_cidrs: string[];
+  last_seen_at?: string | null;
+  enrolled_at?: string | null;
+  enrollment_expires_at?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  updated_at: string;
+  revoked_at?: string | null;
+  latest_run?: NetworkScanRun | null;
+}
+
+export interface NetworkFinding {
+  id: string;
+  org_id: string;
+  sensor_id: string;
+  sensor_name?: string | null;
+  last_run_id: string;
+  fingerprint: string;
+  check_id: string;
+  category: NetworkFindingCategory;
+  title: string;
+  severity: NetworkFindingSeverity;
+  status: NetworkFindingStatus;
+  host_ip: string;
+  hostname?: string | null;
+  port: number;
+  protocol: string;
+  description: string;
+  remediation: string;
+  evidence: Record<string, unknown>;
+  accepted_note?: string | null;
+  accepted_by?: string | null;
+  accepted_at?: string | null;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NetworkCheckMeta {
+  id: string;
+  category: NetworkFindingCategory;
+  name: string;
+  severity: NetworkFindingSeverity;
+}
+
+export interface NetworkSensorBinaryDownload {
+  id: string;
+  label: string;
+  os: string;
+  arch: string;
+  filename: string;
+  url: string;
+  sha256: string | null;
+}
+
+export interface NetworkScannerDownloads {
+  version: string;
+  tag: string;
+  release_url: string;
+  checksums_url: string;
+  api_url: string;
+  binaries: NetworkSensorBinaryDownload[];
+}
+
+export interface NetworkScannerOverview {
+  entitled: boolean;
+  max_sensors: number;
+  active_sensor_count: number;
+  summary: {
+    sensors_total: number;
+    sensors_online: number;
+    sensors_pending: number;
+    sensors_paused: number;
+    open_findings: number;
+    critical_findings: number;
+    high_findings: number;
+    medium_findings: number;
+    low_findings: number;
+    info_findings: number;
+    accepted_findings: number;
+    resolved_findings: number;
+    total_runs: number;
+  };
+  sensors: NetworkSensor[];
+  recent_runs: NetworkScanRun[];
+  checks_catalog: NetworkCheckMeta[];
+  downloads: NetworkScannerDownloads;
+}
+
+export interface CreateNetworkSensorResponse {
+  sensor: NetworkSensor;
+  enrollment_token: string;
+  enrollment_expires_at: string;
+  api_url: string;
+}
+
+export interface NetworkRunDetail {
+  run: NetworkScanRun;
+  findings: NetworkFinding[];
+}
+
+export interface NetworkFindingsResponse {
+  findings: NetworkFinding[];
+  total: number;
+  counts: {
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+    info: number;
+    open: number;
+    accepted: number;
+    resolved: number;
+  };
+}
+
+export interface AdminNetworkSensorsResponse {
+  entitled: boolean;
+  max_sensors: number;
+  sensors: NetworkSensor[];
+}
+
+export const getNetworkScannerOverview = (includeRevoked = false) =>
+  apiFetch<NetworkScannerOverview>(
+    `/network-scanner/overview${includeRevoked ? '?include_revoked=true' : ''}`,
+    { cache: 'no-store' },
+    true,
+  ) as Promise<NetworkScannerOverview>;
+
+export const listAdminNetworkSensors = (includeRevoked = false) =>
+  apiFetch<AdminNetworkSensorsResponse>(
+    `/network-scanner/sensors${includeRevoked ? '?include_revoked=true' : ''}`,
+    { cache: 'no-store' },
+    true,
+  ) as Promise<AdminNetworkSensorsResponse>;
+
+export const createNetworkSensor = (name: string) =>
+  apiFetch<CreateNetworkSensorResponse>(
+    '/network-scanner/sensors',
+    { method: 'POST', body: JSON.stringify({ name }) },
+    true,
+  ) as Promise<CreateNetworkSensorResponse>;
+
+export const updateNetworkSensor = (
+  sensorId: string,
+  body: { name?: string; status?: 'active' | 'paused' },
+) =>
+  apiFetch<{ sensor: NetworkSensor }>(
+    `/network-scanner/sensors/${encodeURIComponent(sensorId)}`,
+    { method: 'PATCH', body: JSON.stringify(body) },
+    true,
+  ) as Promise<{ sensor: NetworkSensor }>;
+
+export const revokeNetworkSensor = (sensorId: string) =>
+  apiFetch<{ sensor: NetworkSensor; runs_cancelled: number }>(
+    `/network-scanner/sensors/${encodeURIComponent(sensorId)}`,
+    { method: 'DELETE' },
+    true,
+  ) as Promise<{ sensor: NetworkSensor; runs_cancelled: number }>;
+
+export const queueNetworkScanRun = (
+  sensorId: string,
+  body?: { requested_cidrs?: string[]; ports?: number[] },
+) =>
+  apiFetch<{ run: NetworkScanRun }>(
+    `/network-scanner/sensors/${encodeURIComponent(sensorId)}/runs`,
+    { method: 'POST', body: JSON.stringify(body ?? {}) },
+    true,
+  ) as Promise<{ run: NetworkScanRun }>;
+
+export const cancelNetworkScanRun = (runId: string) =>
+  apiFetch<{ run: NetworkScanRun }>(
+    `/network-scanner/runs/${encodeURIComponent(runId)}/cancel`,
+    { method: 'POST' },
+    true,
+  ) as Promise<{ run: NetworkScanRun }>;
+
+export const getNetworkScanRun = (runId: string) =>
+  apiFetch<NetworkRunDetail>(
+    `/network-scanner/runs/${encodeURIComponent(runId)}`,
+    { cache: 'no-store' },
+    true,
+  ) as Promise<NetworkRunDetail>;
+
+export function listNetworkFindings(filters?: {
+  sensor_id?: string;
+  severity?: NetworkFindingSeverity;
+  category?: NetworkFindingCategory;
+  status?: NetworkFindingStatus | 'all';
+  q?: string;
+  limit?: number;
+  offset?: number;
+}): Promise<NetworkFindingsResponse> {
+  const qs = new URLSearchParams();
+  if (filters?.sensor_id) qs.set('sensor_id', filters.sensor_id);
+  if (filters?.severity) qs.set('severity', filters.severity);
+  if (filters?.category) qs.set('category', filters.category);
+  if (filters?.status) qs.set('status', filters.status);
+  if (filters?.q) qs.set('q', filters.q);
+  if (filters?.limit) qs.set('limit', String(filters.limit));
+  if (filters?.offset) qs.set('offset', String(filters.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return apiFetch<NetworkFindingsResponse>(
+    `/network-scanner/findings${suffix}`,
+    { cache: 'no-store' },
+    true,
+  ) as Promise<NetworkFindingsResponse>;
+}
+
+export const updateNetworkFinding = (
+  findingId: string,
+  body: { status: NetworkFindingStatus; accepted_note?: string | null },
+) =>
+  apiFetch<{ finding: NetworkFinding }>(
+    `/network-scanner/findings/${encodeURIComponent(findingId)}`,
+    { method: 'PATCH', body: JSON.stringify(body) },
+    true,
+  ) as Promise<{ finding: NetworkFinding }>;

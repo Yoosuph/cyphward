@@ -16,6 +16,7 @@ export const appPageLoaders = {
   '/comply': () => import('../pages/Compliance'),
   '/cloud-security': () => import('../pages/Posture'),
   '/posture': () => import('../pages/Posture'),
+  '/network-scanner': () => import('../pages/NetworkScanner'),
 } as const;
 
 type AppPath = keyof typeof appPageLoaders;
