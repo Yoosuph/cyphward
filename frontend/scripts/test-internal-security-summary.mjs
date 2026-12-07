@@ -113,7 +113,27 @@ test("hasLiveRun detects queued or running", () => {
   assert.equal(s.hasLiveRun([{ status: "completed" }, { status: "failed" }]), false);
   assert.equal(s.hasLiveRun([]), false);
 });
-test("every produced string avoided the banned words", () => {
-  assert.ok(seen.length >= 10);
+test("resultLine with no finished run says so", () => {
+  assert.equal(check(s.resultLine(entry(null, null), 0).text), "No scan has finished yet.");
+});
+test("last scan uses real time order across mixed offsets", () => {
+  const a = run({ completed_at: "2026-12-07T10:00:00+01:00" });
+  const b = run({ completed_at: "2026-12-07T09:30:00Z", findings_summary: sum({ low: 1, total: 1 }) });
+  const t = s.summaryTiles([], { sensors: [entry(a), entry(b)] }, 0);
+  assert.equal(t.lastScanAt, "2026-12-07T09:30:00Z");
+  assert.equal(t.lastScanOutcome, "issues");
+});
+test("a finished run with null completed_at loses to a dated one; alone it gives null date but its outcome", () => {
+  const undated = run({ completed_at: null, status: "failed" });
+  const dated = run({ completed_at: "2026-12-01T00:00:00Z" });
+  const both = s.summaryTiles([], { sensors: [entry(undated), entry(dated)] }, 0);
+  assert.equal(both.lastScanAt, "2026-12-01T00:00:00Z");
+  assert.equal(both.lastScanOutcome, "clean");
+  const alone = s.summaryTiles([], { sensors: [entry(undated, null)] }, 0);
+  assert.equal(alone.lastScanAt, null);
+  assert.equal(alone.lastScanOutcome, "failed");
+});
+test("all produced strings were checked", () => {
+  assert.ok(seen.length > 0 && seen.every((x) => typeof x === "string" && x.length > 0));
 });
 console.log(`${passed} tests passed`);

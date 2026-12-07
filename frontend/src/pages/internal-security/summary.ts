@@ -41,11 +41,17 @@ function outcomeOf(run: SummaryRun): LastScanOutcome {
   return run.findings_summary.total > 0 ? "issues" : "clean";
 }
 
+function finishedMs(run: SummaryRun): number {
+  const ms = run.completed_at ? Date.parse(run.completed_at) : NaN;
+  return Number.isFinite(ms) ? ms : -Infinity;
+}
+
 export function summaryTiles(sensors: SummarySensor[], inventory: Inventory, openFindings: number): SummaryTiles {
   const active = sensors.filter((s) => s.status !== "revoked");
   let newest: SummaryRun | null = null;
   let devices = 0;
   let services = 0;
+  // The inventory endpoint only returns non-revoked sensors (backend contract, Postgres-tested), so no filtering here.
   for (const entry of inventory.sensors) {
     const done = entry.latest_completed_run;
     if (done) {
@@ -53,12 +59,14 @@ export function summaryTiles(sensors: SummarySensor[], inventory: Inventory, ope
       services += done.open_ports_count;
     }
     const fin = entry.latest_finished_run;
-    if (fin && (!newest || (fin.completed_at ?? "") > (newest.completed_at ?? ""))) newest = fin;
+    if (fin && (!newest || finishedMs(fin) > finishedMs(newest))) newest = fin;
   }
   return {
     sensorsOnline: active.filter((s) => s.connectivity === "online").length,
     sensorsTotal: active.length,
-    lastScanAt: newest?.completed_at ?? null,
+    // A run with a missing/unparseable completed_at ranks oldest; if it is the only finished run, lastScanAt is
+    // null while the outcome still reflects that run.
+    lastScanAt: newest && Number.isFinite(finishedMs(newest)) ? newest.completed_at ?? null : null,
     lastScanOutcome: newest ? outcomeOf(newest) : "none",
     devices,
     services,
