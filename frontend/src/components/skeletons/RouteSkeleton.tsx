@@ -364,6 +364,25 @@ function PostureSkeleton() {
   );
 }
 
+function NetworkScannerSkeleton() {
+  return (
+    <SkeletonRegion label="Network Scanner" className="space-y-6 max-w-7xl mx-auto pb-12">
+      <PageHead
+        title="Network Scanner"
+        note="Customer-controlled internal network and Active Directory sensor with zero inbound firewall ports."
+        actions={<SkActions widths={[96, 140]} />}
+      />
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {[0, 1, 2, 3, 4].map(i => <SkBlock key={i} height={78} rounded="lg" />)}
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {[0, 1, 2].map(i => <SkCard key={i} lines={2} />)}
+      </div>
+      <AppTableSkeleton columns={['Sensor', 'Status', 'Scope', 'Last Seen', 'Action']} rows={4} twoLine tableClass="sm:min-w-[680px]" />
+    </SkeletonRegion>
+  );
+}
+
 /* ── The route fallback ─────────────────────────────────────────────────── */
 export function RouteSkeleton({ pathname, search }: { pathname: string; search: string }) {
   const params = new URLSearchParams(search);
@@ -383,6 +402,7 @@ export function RouteSkeleton({ pathname, search }: { pathname: string; search: 
     case '/comply': return <ComplianceSkeleton section={params.get('section') || 'readiness'} />;
     case '/cloud-security':
     case '/posture': return <PostureSkeleton />;
+    case '/network-scanner': return <NetworkScannerSkeleton />;
     case '/platform': return <PlatformSkeleton />;
     default:
       return (
@@ -395,4 +415,4 @@ export function RouteSkeleton({ pathname, search }: { pathname: string; search: 
   }
 }
 
-export { SettingsSkeleton, FindingsSkeleton, AssetsSkeleton, DomainsSkeleton, RemediationSkeleton, ReportsSkeleton, ScansSkeleton, PostureSkeleton };
+export { SettingsSkeleton, FindingsSkeleton, AssetsSkeleton, DomainsSkeleton, RemediationSkeleton, ReportsSkeleton, ScansSkeleton, PostureSkeleton, NetworkScannerSkeleton };

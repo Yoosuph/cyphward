@@ -31,6 +31,7 @@ const TITLES: Record<string, string> = {
   '/comply': 'Compliance — Cyphward',
   '/cloud-security': 'Cloud Security — Cyphward',
   '/posture': 'Cloud Security — Cyphward',
+  '/network-scanner': 'Network Scanner — Cyphward',
   '/reviews': 'Client Reviews — Cyphward',
   '/reviews/accept': 'Reviewer Invitation — Cyphward',
   '/academy': 'Academy — Cyphward',
