@@ -94,13 +94,44 @@ func arpCommandPath() string {
 // probeLivenessFn is overridable in tests.
 var probeLivenessFn = checks.ProbeTCPHostLiveness
 
+// maxLivenessSweep bounds the estimated stage-1 duration. Neighbour entries for silent hosts can be
+// garbage-collected after ~60s (Linux gc_stale_time), so a slower sweep could lose them before the
+// post-sweep ARP read.
+const maxLivenessSweep = 45 * time.Second
+
 // useTwoStageDiscovery decides whether ARP-assisted two-stage discovery is safe for this scan; every
 // other case uses the full sweep, which probes every target on every port.
-func useTwoStageDiscovery(skipHostDiscovery bool, targetCount, portCount int, effectiveCIDRs []string, ifPrefixes []netip.Prefix) bool {
-	return !skipHostDiscovery &&
-		targetCount >= twoStageMinHosts && targetCount <= twoStageMaxHosts &&
-		portCount >= twoStageMinPorts &&
-		allCIDRsOnLink(effectiveCIDRs, ifPrefixes)
+func useTwoStageDiscovery(skipHostDiscovery bool, targetCount, portCount, ratePerSec int, effectiveCIDRs []string, ifPrefixes []netip.Prefix) bool {
+	if skipHostDiscovery || targetCount < twoStageMinHosts || targetCount > twoStageMaxHosts ||
+		portCount < twoStageMinPorts || ratePerSec <= 0 {
+		return false
+	}
+	livenessProbes := targetCount * min(portCount, maxLivenessPortsPerHost)
+	if time.Duration(livenessProbes)*time.Second/time.Duration(ratePerSec) > maxLivenessSweep {
+		return false
+	}
+	return allCIDRsIPv4(effectiveCIDRs) && allCIDRsOnLink(effectiveCIDRs, ifPrefixes)
+}
+
+// allCIDRsIPv4 reports whether every CIDR is IPv4: the neighbour tables we read (/proc/net/arp,
+// arp -an) only list IPv4 entries, so IPv6 ranges always use the full sweep.
+func allCIDRsIPv4(cidrs []string) bool {
+	for _, raw := range cidrs {
+		p, err := netip.ParsePrefix(strings.TrimSpace(raw))
+		if err != nil || !p.Addr().Unmap().Is4() {
+			return false
+		}
+	}
+	return true
+}
+
+// arpCommandArgs returns the arp arguments for goos: -n avoids reverse DNS (which could exceed the
+// read timeout on macOS/BSD); Windows arp never resolves names and has no -n flag.
+func arpCommandArgs(goos string) []string {
+	if goos == "windows" {
+		return []string{"-a"}
+	}
+	return []string{"-an"}
 }
 
 // readARPCacheFn is overridable in tests.
@@ -123,11 +154,7 @@ func readARPCache(ctx context.Context) (map[netip.Addr]struct{}, bool) {
 	}
 	arpCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
-	args := []string{"-an"} // -n: no reverse DNS, which could blow the timeout on macOS/BSD
-	if runtime.GOOS == "windows" {
-		args = []string{"-a"} // Windows arp never resolves names and has no -n flag
-	}
-	out, err := exec.CommandContext(arpCtx, bin, args...).Output()
+	out, err := exec.CommandContext(arpCtx, bin, arpCommandArgs(runtime.GOOS)...).Output()
 	if err != nil {
 		return map[netip.Addr]struct{}{}, false
 	}
@@ -144,20 +171,43 @@ var interfacePrefixesFn = localInterfacePrefixes
 // Tunnels and point-to-point links (WireGuard, OpenVPN tun, PPP) have no neighbour table, so a
 // subnet reached through them must never count as on-link.
 func localInterfacePrefixes() []netip.Prefix {
-	ifaces, err := net.Interfaces()
+	ifaces, err := listInterfacesFn()
 	if err != nil {
 		return nil
 	}
+	return arpCapablePrefixes(ifaces)
+}
+
+// netInterface is the slice of net.Interface that prefix selection needs; overridable in tests.
+type netInterface struct {
+	Flags        net.Flags
+	HardwareAddr net.HardwareAddr
+	Addrs        []net.Addr
+}
+
+var listInterfacesFn = func() ([]netInterface, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netInterface, 0, len(ifaces))
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		out = append(out, netInterface{Flags: iface.Flags, HardwareAddr: iface.HardwareAddr, Addrs: addrs})
+	}
+	return out, nil
+}
+
+func arpCapablePrefixes(ifaces []netInterface) []netip.Prefix {
 	var out []netip.Prefix
 	for _, iface := range ifaces {
 		if !arpCapableInterface(iface.Flags, iface.HardwareAddr) {
 			continue
 		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
+		for _, a := range iface.Addrs {
 			ipn, ok := a.(*net.IPNet)
 			if !ok {
 				continue

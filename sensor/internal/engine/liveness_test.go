@@ -172,26 +172,36 @@ func TestTwoStageRunReportsProbedHosts(t *testing.T) {
 func TestUseTwoStageDiscoveryGate(t *testing.T) {
 	lan := []netip.Prefix{netip.MustParsePrefix("192.168.1.42/24")}
 	onLink := []string{"192.168.1.0/24"}
-	if !useTwoStageDiscovery(false, 254, 30, onLink, lan) {
+	if !useTwoStageDiscovery(false, 254, 30, 50, onLink, lan) {
 		t.Fatalf("an on-link /24 with enough ports should use two-stage discovery")
 	}
+	if !useTwoStageDiscovery(false, 254, 30, 25, onLink, lan) {
+		t.Fatalf("a /24 at the old default rate (25/s, ~41s liveness sweep) should use two-stage discovery")
+	}
+	if twoStageMaxHosts > 256 {
+		t.Fatalf("twoStageMaxHosts=%d; larger sweeps risk neighbour-table eviction", twoStageMaxHosts)
+	}
+	v6 := []netip.Prefix{netip.MustParsePrefix("fd00:10::5/64")}
 	cases := []struct {
 		name   string
 		skip   bool
 		hosts  int
 		ports  int
+		rate   int
 		cidrs  []string
 		ifaces []netip.Prefix
 	}{
-		{"skip flag", true, 254, 30, onLink, lan},
-		{"routed subnet", false, 254, 30, []string{"10.20.0.0/24"}, lan},
-		{"no ARP-capable interface (tunnel only)", false, 254, 30, onLink, nil},
-		{"too few hosts", false, twoStageMinHosts - 1, 30, onLink, lan},
-		{"too many hosts", false, twoStageMaxHosts + 1, 30, onLink, lan},
-		{"too few ports", false, 254, twoStageMinPorts - 1, onLink, lan},
+		{"skip flag", true, 254, 30, 50, onLink, lan},
+		{"routed subnet", false, 254, 30, 50, []string{"10.20.0.0/24"}, lan},
+		{"no ARP-capable interface (tunnel only)", false, 254, 30, 50, onLink, nil},
+		{"on-link IPv6 (no IPv6 neighbour table is read)", false, 255, 30, 50, []string{"fd00:10::/120"}, v6},
+		{"too few hosts", false, twoStageMinHosts - 1, 30, 50, onLink, lan},
+		{"too many hosts", false, twoStageMaxHosts + 1, 30, 50, onLink, lan},
+		{"too few ports", false, 254, twoStageMinPorts - 1, 50, onLink, lan},
+		{"slow rate: liveness sweep longer than neighbour GC window", false, 254, 30, 5, onLink, lan},
 	}
 	for _, tc := range cases {
-		if useTwoStageDiscovery(tc.skip, tc.hosts, tc.ports, tc.cidrs, tc.ifaces) {
+		if useTwoStageDiscovery(tc.skip, tc.hosts, tc.ports, tc.rate, tc.cidrs, tc.ifaces) {
 			t.Errorf("%s: expected the full sweep", tc.name)
 		}
 	}
@@ -209,6 +219,7 @@ func TestArpCapableInterfaceExcludesTunnels(t *testing.T) {
 		{"wireguard (point-to-point, no MAC)", net.FlagUp | net.FlagPointToPoint, nil, false},
 		{"openvpn tun in subnet mode (no MAC)", net.FlagUp | net.FlagBroadcast, nil, false},
 		{"point-to-point with a MAC", net.FlagUp | net.FlagBroadcast | net.FlagPointToPoint, eth, false},
+		{"non-broadcast link with a MAC", net.FlagUp | net.FlagMulticast, eth, false},
 		{"loopback", net.FlagUp | net.FlagLoopback, nil, false},
 		{"down", net.FlagBroadcast, eth, false},
 	}
@@ -216,6 +227,40 @@ func TestArpCapableInterfaceExcludesTunnels(t *testing.T) {
 		if got := arpCapableInterface(tc.flags, tc.hw); got != tc.want {
 			t.Errorf("%s: arpCapableInterface = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestLocalInterfacePrefixesSkipsTunnels(t *testing.T) {
+	orig := listInterfacesFn
+	defer func() { listInterfacesFn = orig }()
+	ipnet := func(cidr string) *net.IPNet {
+		ip, n, _ := net.ParseCIDR(cidr)
+		n.IP = ip
+		return n
+	}
+	listInterfacesFn = func() ([]netInterface, error) {
+		return []netInterface{
+			{Flags: net.FlagUp | net.FlagBroadcast, HardwareAddr: net.HardwareAddr{2, 0, 0, 0, 0, 1}, Addrs: []net.Addr{ipnet("192.168.1.42/24")}},
+			{Flags: net.FlagUp | net.FlagPointToPoint, Addrs: []net.Addr{ipnet("10.8.0.2/24")}}, // wg0
+		}, nil
+	}
+	got := localInterfacePrefixes()
+	if len(got) != 1 || got[0] != netip.MustParsePrefix("192.168.1.0/24") {
+		t.Fatalf("expected only the Ethernet prefix, got %v", got)
+	}
+	if useTwoStageDiscovery(false, 254, 30, 50, []string{"10.8.0.0/24"}, got) {
+		t.Fatalf("a subnet behind a WireGuard interface must use the full sweep")
+	}
+}
+
+func TestArpCommandArgs(t *testing.T) {
+	for _, goos := range []string{"darwin", "freebsd", "linux"} {
+		if got := strings.Join(arpCommandArgs(goos), " "); got != "-an" {
+			t.Errorf("%s: arp args %q, want -an (no reverse DNS)", goos, got)
+		}
+	}
+	if got := strings.Join(arpCommandArgs("windows"), " "); got != "-a" {
+		t.Errorf("windows: arp args %q, want -a", got)
 	}
 }
 
@@ -245,6 +290,16 @@ type livenessFake func(host string, port int) (open, alive bool)
 // runLoopbackTwoStage scans 127.0.0.0/27 with faked liveness answers and a faked ARP table; stage 2
 // still dials the real loopback ports, so whatever it probes is observable in the report.
 func runLoopbackTwoStage(t *testing.T, ports []int, live livenessFake, arp map[netip.Addr]struct{}, arpOK bool) model.ScanReport {
+	return runLoopbackTwoStageARPSeq(t, ports, live, []arpRead{{arp, arpOK}})
+}
+
+type arpRead struct {
+	entries map[netip.Addr]struct{}
+	ok      bool
+}
+
+// runLoopbackTwoStageARPSeq returns reads[i] for the i-th ARP read (repeating the last one).
+func runLoopbackTwoStageARPSeq(t *testing.T, ports []int, live livenessFake, reads []arpRead) model.ScanReport {
 	t.Helper()
 	origLive, origARP := probeLivenessFn, readARPCacheFn
 	t.Cleanup(func() { probeLivenessFn, readARPCacheFn = origLive, origARP })
@@ -252,7 +307,12 @@ func runLoopbackTwoStage(t *testing.T, ports []int, live livenessFake, arp map[n
 		open, alive := live(host, port)
 		return model.PortResult{Port: port, Protocol: "tcp"}, open, alive
 	}
-	readARPCacheFn = func(context.Context) (map[netip.Addr]struct{}, bool) { return arp, arpOK }
+	var calls int
+	readARPCacheFn = func(context.Context) (map[netip.Addr]struct{}, bool) {
+		r := reads[min(calls, len(reads)-1)]
+		calls++
+		return r.entries, r.ok
+	}
 
 	cfg := config.DefaultConfig()
 	cfg.AllowedCIDRs = []string{"127.0.0.0/27"}
@@ -346,15 +406,23 @@ func TestTwoStageRetriesTimedOutLivenessPortWithFullTimeout(t *testing.T) {
 func TestTwoStageUnreadableARPProbesAndListsEveryTarget(t *testing.T) {
 	const silent = "127.0.0.5"
 	hidden := loopbackListener(t, silent, 0)
-	report := runLoopbackTwoStage(t, twoStagePorts(hidden),
-		func(host string, _ int) (bool, bool) { return false, host != silent },
-		map[netip.Addr]struct{}{}, false)
-
-	if len(report.ProbedHosts) != report.HostsTargeted {
-		t.Fatalf("with an unreadable ARP table every target must be probed (probed=%d targeted=%d)",
-			len(report.ProbedHosts), report.HostsTargeted)
-	}
-	if !reportHasOpenPort(report, silent, hidden) {
-		t.Fatalf("silent host %s must still get the full port set when ARP is unreadable", silent)
+	readable := arpRead{map[netip.Addr]struct{}{netip.MustParseAddr("192.0.2.1"): {}}, true}
+	unreadable := arpRead{map[netip.Addr]struct{}{}, false}
+	for name, reads := range map[string][]arpRead{
+		"unreadable throughout":        {unreadable},
+		"readable before, fails after": {readable, unreadable},
+		"fails before, readable after": {unreadable, readable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			report := runLoopbackTwoStageARPSeq(t, twoStagePorts(hidden),
+				func(host string, _ int) (bool, bool) { return false, host != silent }, reads)
+			if len(report.ProbedHosts) != report.HostsTargeted {
+				t.Fatalf("with an unreadable ARP table every target must be probed (probed=%d targeted=%d)",
+					len(report.ProbedHosts), report.HostsTargeted)
+			}
+			if !reportHasOpenPort(report, silent, hidden) {
+				t.Fatalf("silent host %s must still get the full port set when ARP is unreadable", silent)
+			}
+		})
 	}
 }
