@@ -1977,12 +1977,23 @@ export interface NetworkSensorBinaryDownload {
   sha256: string | null;
 }
 
+export interface NetworkScannerInstallers {
+  unix_url: string;
+  unix_cmd: string;
+  unix_service_cmd: string;
+  windows_url: string;
+  windows_cmd: string;
+  homebrew_tap: string;
+  homebrew_cmd: string;
+}
+
 export interface NetworkScannerDownloads {
   version: string;
   tag: string;
   release_url: string;
   checksums_url: string;
   api_url: string;
+  installers?: NetworkScannerInstallers;
   binaries: NetworkSensorBinaryDownload[];
 }
 

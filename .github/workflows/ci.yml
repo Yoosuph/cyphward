@@ -209,12 +209,17 @@ jobs:
           go vet ./...
           go test -race ./...
 
-      - name: Cross-compile static Linux and Windows binaries
+      - name: Cross-compile static Linux, macOS, and Windows binaries & validate installer
         run: |
           set -euo pipefail
           OUTDIR="$(mktemp -d)"
           trap 'rm -rf "$OUTDIR"' EXIT
           CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUTDIR/cyphward-sensor-linux-amd64" ./cmd/cyphward-sensor
           CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUTDIR/cyphward-sensor-linux-arm64" ./cmd/cyphward-sensor
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUTDIR/cyphward-sensor-darwin-arm64" ./cmd/cyphward-sensor
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUTDIR/cyphward-sensor-darwin-amd64" ./cmd/cyphward-sensor
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$OUTDIR/cyphward-sensor-windows-amd64.exe" ./cmd/cyphward-sensor
           "$OUTDIR/cyphward-sensor-linux-amd64" version --json | python3 -c "import json,sys; d=json.load(sys.stdin); assert len(d['checks']) == 12, d; print('SENSOR_CI_OK', len(d['checks']))"
+          sh -n ../frontend/public/install-sensor.sh
+          shellcheck -s sh ../frontend/public/install-sensor.sh
+          pwsh -NoProfile -Command '$e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile("../frontend/public/install-sensor.ps1", [ref]$null, [ref]$e); if ($e.Count) { $e | ForEach-Object { Write-Error $_ }; exit 1 }; Write-Host "PS1_SYNTAX_OK"'

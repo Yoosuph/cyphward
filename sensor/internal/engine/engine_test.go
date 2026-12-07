@@ -55,15 +55,21 @@ func TestEngineEndToEndLoopbackDiscoveryUUIDAndWindowGuard(t *testing.T) {
 		t.Fatalf("expected Run to refuse outside scan_windows")
 	}
 
-	// Inside scan window -> succeeds with valid RFC 4122 UUIDv4 ClientRunID
+	// Inside scan window -> succeeds with valid RFC 4122 UUIDv4 ClientRunID and verbose live progress output
 	tueNight := func() time.Time { return time.Date(2026, 12, 8, 22, 0, 0, 0, time.UTC) }
+	var progressLines []string
 	report, err := Run(context.Background(), RunOptions{
-		TriggerMode:    "cli_oneshot",
-		RequestedCIDRs: []string{"127.0.0.1/32"},
-		Ports:          []int{openPort},
-		Config:         cfg,
-		AllowLoopback:  true,
-		NowFunc:        tueNight,
+		TriggerMode:      "cli_oneshot",
+		RequestedCIDRs:   []string{"127.0.0.1/32"},
+		Ports:            []int{openPort},
+		Config:           cfg,
+		AllowLoopback:    true,
+		NowFunc:          tueNight,
+		VerboseProgress:  true,
+		ProgressInterval: 20 * time.Millisecond,
+		ProgressFn: func(msg string) {
+			progressLines = append(progressLines, msg)
+		},
 	})
 	if err != nil {
 		t.Fatalf("engine.Run failed: %v", err)
@@ -73,6 +79,10 @@ func TestEngineEndToEndLoopbackDiscoveryUUIDAndWindowGuard(t *testing.T) {
 	}
 	if !uuidV4Re.MatchString(report.ClientRunID) {
 		t.Fatalf("ClientRunID %q is not a valid RFC 4122 UUIDv4", report.ClientRunID)
+	}
+	joinedProgress := strings.Join(progressLines, "\n")
+	if !strings.Contains(joinedProgress, "[+] 127.0.0.1:") {
+		t.Fatalf("expected live open-port discovery line in progress output, got:\n%s", joinedProgress)
 	}
 
 	// Cancelled context must return ctx.Err(), never (partialReport, nil)

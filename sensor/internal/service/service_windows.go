@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -66,6 +67,39 @@ func MaybeRunAsService(runFn func(ctx context.Context) error) (bool, error) {
 		return false, err
 	}
 	return true, svc.Run(windowsServiceName, &winHandler{runFn: runFn})
+}
+
+// CanInstallSystemService reports whether the current process has Administrator privileges.
+func CanInstallSystemService() bool {
+	return windows.GetCurrentProcessToken().IsElevated()
+}
+
+// DefaultSystemConfigPath returns the standard Administrator-managed Windows config path accessible to LocalService.
+func DefaultSystemConfigPath() string {
+	base := strings.TrimSpace(os.Getenv("ProgramData"))
+	if base == "" {
+		base = `C:\ProgramData`
+	}
+	return filepath.Join(base, "Cyphward", "Sensor", "sensor-config.yaml")
+}
+
+// PreflightInstall validates Windows Service prerequisites before consuming a one-time enrollment token.
+func PreflightInstall(binaryPath, _ string, force bool) error {
+	if _, err := validateWindowsServicePath("binary", binaryPath); err != nil {
+		return err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("connect Windows Service Manager (run as Administrator): %w", err)
+	}
+	defer m.Disconnect()
+	if !force {
+		if existing, err := m.OpenService(windowsServiceName); err == nil {
+			_ = existing.Close()
+			return fmt.Errorf("service %s already exists (pass --force to replace or uninstall first)", windowsServiceName)
+		}
+	}
+	return nil
 }
 
 func validateWindowsServicePath(label, raw string) (string, error) {

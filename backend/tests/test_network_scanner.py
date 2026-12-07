@@ -212,8 +212,32 @@ def test_dashboard_routes_enforce_plan_gating_rbac_no_store_and_kill_switch(clie
     body = ok.json()
     assert body["max_sensors"] == 2
     assert len(body["checks_catalog"]) == 12
-    assert body["downloads"]["tag"] == "sensor-v0.1.0"
-    assert len(body["downloads"]["binaries"]) == 3
+    assert body["downloads"]["tag"] == "sensor-v0.2.0"
+    assert len(body["downloads"]["binaries"]) == 5
+    assert body["downloads"]["installers"]["unix_cmd"] == "curl -fsSL https://cyphward.com/install-sensor.sh | sh"
+    assert body["downloads"]["installers"]["windows_cmd"] == "irm https://cyphward.com/install-sensor.ps1 | iex"
+    assert "brew install" in body["downloads"]["installers"]["homebrew_cmd"]
+
+    # Overriding NETWORK_SENSOR_RELEASE_VERSION propagates explicit version pinning to installer commands.
+    monkeypatch.setattr(config, "NETWORK_SENSOR_RELEASE_VERSION", "v0.3.1")
+    overridden = ns_api._downloads_info()
+    assert overridden["tag"] == "sensor-v0.3.1"
+    assert "CYPHWARD_SENSOR_VERSION='v0.3.1'" in overridden["installers"]["unix_cmd"]
+    assert "CYPHWARD_SENSOR_VERSION='v0.3.1'" in overridden["installers"]["windows_cmd"]
+    monkeypatch.setattr(config, "NETWORK_SENSOR_RELEASE_VERSION", "v0.2.0")
+
+    # CLI one-shot heartbeat mode validates cleanly.
+    hb_cli = contracts.HeartbeatPayload.model_validate(
+        {
+            "hostname": "archlinux",
+            "os": "linux",
+            "arch": "amd64",
+            "sensor_version": "0.2.0",
+            "allowed_cidrs": ["192.168.1.0/24"],
+            "mode": "cli_oneshot",
+        }
+    )
+    assert hb_cli.mode == "cli_oneshot"
 
     monkeypatch.setattr(
         ns_store,

@@ -488,6 +488,8 @@ class HeartbeatPayload(_Strict):
     allowed_cidrs: List[str] = Field(default_factory=list, max_length=MAX_CIDRS)
     # None: older sensor omitted field; "": daemon explicitly idle; UUID: actively running job ID.
     active_run_id: Optional[str] = Field(default=None, max_length=64)
+    # Optional runtime mode: "daemon" (default/legacy) or "cli_oneshot" (updates liveness only, never alters leases/CIDRs).
+    mode: Optional[Literal["daemon", "cli_oneshot"]] = None
 
     @field_validator("allowed_cidrs", mode="before")
     @classmethod

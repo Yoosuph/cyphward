@@ -12,8 +12,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/Yoosuph/cyphward/sensor/internal/checks"
 	"github.com/Yoosuph/cyphward/sensor/internal/client"
@@ -21,6 +24,7 @@ import (
 	"github.com/Yoosuph/cyphward/sensor/internal/daemon"
 	"github.com/Yoosuph/cyphward/sensor/internal/engine"
 	"github.com/Yoosuph/cyphward/sensor/internal/model"
+	"github.com/Yoosuph/cyphward/sensor/internal/scope"
 	"github.com/Yoosuph/cyphward/sensor/internal/service"
 	"github.com/Yoosuph/cyphward/sensor/internal/version"
 )
@@ -38,6 +42,45 @@ func (m *multiFlag) Set(v string) error {
 	return nil
 }
 
+type portListFlag []int
+
+func (p *portListFlag) String() string {
+	parts := make([]string, 0, len(*p))
+	for _, port := range *p {
+		parts = append(parts, strconv.Itoa(port))
+	}
+	return strings.Join(parts, ",")
+}
+
+func (p *portListFlag) Set(v string) error {
+	added := 0
+	for _, raw := range strings.Split(v, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		num, err := strconv.Atoi(raw)
+		if err != nil || num < 1 || num > 65535 {
+			return fmt.Errorf("invalid --ports value %q (expected TCP port 1..65535)", raw)
+		}
+		*p = append(*p, num)
+		added++
+	}
+	if added == 0 {
+		return errors.New("--ports requires at least one valid TCP port (1..65535)")
+	}
+	return nil
+}
+
+func safeHostname() string {
+	h, _ := os.Hostname()
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return "unknown"
+	}
+	return h
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -46,6 +89,8 @@ func main() {
 
 	var err error
 	switch os.Args[1] {
+	case "setup":
+		err = cmdSetup(os.Args[2:])
 	case "enroll":
 		err = cmdEnroll(os.Args[2:])
 	case "scan":
@@ -75,6 +120,7 @@ func printUsage() {
 	fmt.Printf(`cyphward-sensor %s — Cyphward Internal Network & Active Directory Sensor
 
 Usage:
+  cyphward-sensor setup   [flags]   Zero-touch auto-detect LAN, enroll, and start OS service
   cyphward-sensor enroll  [flags]   Enroll this machine with a one-time token from Cyphward
   cyphward-sensor scan    [flags]   Run an on-demand internal network scan (CLI mode)
   cyphward-sensor daemon  [flags]   Run outbound background sensor polling Cyphward
@@ -128,6 +174,208 @@ func readEnrollToken(flagToken, tokenFile string, tokenStdin bool) (string, erro
 	return "", errors.New("enrollment token required via CYPHWARD_ENROLL_TOKEN, --token-stdin, --token-file, or --token")
 }
 
+type enrollOptions struct {
+	APIURL       string
+	Token        string
+	Name         string
+	ConfigPath   string
+	Force        bool
+	AutoCIDR     bool
+	AllowedCIDRs []string
+	ExcludeCIDRs []string
+}
+
+type enrollResult struct {
+	Response   model.EnrollResponse
+	ConfigPath string
+	CredsPath  string
+	Config     config.Config
+}
+
+func performEnroll(opts enrollOptions) (enrollResult, error) {
+	cfgPath := strings.TrimSpace(opts.ConfigPath)
+	if cfgPath == "" {
+		var err error
+		cfgPath, err = defaultConfigPath()
+		if err != nil {
+			return enrollResult{}, err
+		}
+	}
+	cfgPath, err := filepath.Abs(cfgPath)
+	if err != nil {
+		return enrollResult{}, fmt.Errorf("resolve config path: %w", err)
+	}
+	credsPath := filepath.Join(filepath.Dir(cfgPath), config.DefaultCredsFileName)
+
+	// Guard against silently overwriting existing enrollment files without --force.
+	if !opts.Force {
+		if _, err := os.Stat(cfgPath); err == nil {
+			return enrollResult{}, fmt.Errorf("%s already exists (pass --force to overwrite)", cfgPath)
+		}
+		if _, err := os.Stat(credsPath); err == nil {
+			return enrollResult{}, fmt.Errorf("%s already exists (pass --force to overwrite)", credsPath)
+		}
+	}
+
+	allowCIDRs := append([]string{}, opts.AllowedCIDRs...)
+	if opts.AutoCIDR && len(allowCIDRs) == 0 {
+		detected, err := scope.AutoDetectLocalCIDRs()
+		if err != nil {
+			return enrollResult{}, fmt.Errorf("auto-detect local private subnet (token not consumed): %w", err)
+		}
+		allowCIDRs = detected
+		fmt.Printf("Auto-detected local private subnet(s): %s\n", strings.Join(allowCIDRs, ", "))
+	}
+
+	// Validate config inputs & local private target policy BEFORE consuming the single-use enrollment token.
+	cfg := config.DefaultConfig()
+	cfg.APIURL = strings.TrimRight(strings.TrimSpace(opts.APIURL), "/")
+	cfg.SensorName = strings.TrimSpace(opts.Name)
+	cfg.CredentialsFile = credsPath
+	cfg.AllowedCIDRs = allowCIDRs
+	cfg.ExcludedCIDRs = append([]string{}, opts.ExcludeCIDRs...)
+	if err := cfg.Normalize(); err != nil {
+		return enrollResult{}, fmt.Errorf("invalid enrollment options (token not consumed): %w", err)
+	}
+	if len(cfg.AllowedCIDRs) > 0 {
+		if _, _, err := scope.ResolveTargets(nil, scope.Policy{
+			AllowedCIDRs:       cfg.AllowedCIDRs,
+			ExcludedCIDRs:      cfg.ExcludedCIDRs,
+			AllowPublicTargets: cfg.AllowPublicTargets,
+		}); err != nil {
+			return enrollResult{}, fmt.Errorf("invalid target scope (token not consumed): %w", err)
+		}
+	}
+
+	hostname := safeHostname()
+	apiClient, err := client.New(client.Options{BaseURL: cfg.APIURL})
+	if err != nil {
+		return enrollResult{}, err
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	resp, err := apiClient.Enroll(ctx, model.EnrollRequest{
+		Token:        opts.Token,
+		Name:         cfg.SensorName,
+		Hostname:     hostname,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		Version:      version.Version,
+		AllowedCIDRs: allowCIDRs,
+	})
+	if err != nil {
+		return enrollResult{}, fmt.Errorf("enrollment failed: %w", err)
+	}
+
+	if err := config.SaveCredentials(credsPath, config.Credentials{
+		SensorID: resp.SensorID,
+		OrgID:    resp.OrgID,
+		APIURL:   cfg.APIURL,
+		APIKey:   resp.APIKey,
+	}); err != nil {
+		return enrollResult{}, err
+	}
+
+	cfg.SensorName = resp.Name
+	if err := config.Save(cfgPath, cfg); err != nil {
+		return enrollResult{}, err
+	}
+
+	return enrollResult{
+		Response:   resp,
+		ConfigPath: cfgPath,
+		CredsPath:  credsPath,
+		Config:     cfg,
+	}, nil
+}
+
+func cmdSetup(args []string) error {
+	fs := flag.NewFlagSet("setup", flag.ContinueOnError)
+	apiURL := fs.String("api", config.DefaultAPIURL, "Cyphward Core API URL (https://...)")
+	tokenFlag := fs.String("token", "", "One-time enrollment token (prefer CYPHWARD_ENROLL_TOKEN / --token-stdin)")
+	tokenFile := fs.String("token-file", "", "Path to a file containing the one-time enrollment token")
+	tokenStdin := fs.Bool("token-stdin", false, "Read one-time enrollment token from stdin")
+	name := fs.String("name", "", "Optional sensor name override")
+	cfgPathFlag := fs.String("config", "", "Optional path to write sensor-config.yaml")
+	svcUser := fs.String("user", "", "Unprivileged Linux service user (default: cyphward-sensor)")
+	force := fs.Bool("force", false, "Overwrite existing sensor-config.yaml / service")
+	noService := fs.Bool("no-service", false, "Enroll and auto-detect LAN CIDR without installing an OS service")
+	var allowCIDRs, excludeCIDRs multiFlag
+	fs.Var(&allowCIDRs, "allow-cidr", "Optional explicit private CIDR or IP (omit to auto-detect local LAN subnet)")
+	fs.Var(&excludeCIDRs, "exclude", "Excluded IP or CIDR never to scan (repeatable or comma-separated)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	token, err := readEnrollToken(*tokenFlag, *tokenFile, *tokenStdin)
+	if err != nil {
+		return err
+	}
+
+	installService := !*noService && service.CanInstallSystemService()
+	cfgPath := strings.TrimSpace(*cfgPathFlag)
+	var serviceExe string
+	if installService {
+		exe, err := os.Executable()
+		if err != nil {
+			return fmt.Errorf("locate sensor executable before enrollment (token not consumed): %w", err)
+		}
+		if err := service.PreflightInstall(exe, strings.TrimSpace(*svcUser), *force); err != nil {
+			return fmt.Errorf("service preflight failed (token not consumed): %w", err)
+		}
+		serviceExe = exe
+		if cfgPath == "" {
+			cfgPath = service.DefaultSystemConfigPath()
+		}
+	}
+
+	res, err := performEnroll(enrollOptions{
+		APIURL:       *apiURL,
+		Token:        token,
+		Name:         *name,
+		ConfigPath:   cfgPath,
+		Force:        *force,
+		AutoCIDR:     len(allowCIDRs) == 0,
+		AllowedCIDRs: allowCIDRs,
+		ExcludeCIDRs: excludeCIDRs,
+	})
+	if err != nil {
+		return err
+	}
+
+	fmt.Printf("Enrolled sensor %q (id=%s)\n", res.Response.Name, res.Response.SensorID)
+	fmt.Printf("  Config:      %s\n", res.ConfigPath)
+	fmt.Printf("  Credentials: %s (owner-only)\n", res.CredsPath)
+	fmt.Printf("  Allowed:     %s\n", strings.Join(res.Config.AllowedCIDRs, ", "))
+
+	if installService {
+		if *force && runtime.GOOS == "windows" {
+			_ = service.Uninstall()
+		}
+		if err := service.Install(serviceExe, res.ConfigPath, res.CredsPath, strings.TrimSpace(*svcUser)); err != nil {
+			return fmt.Errorf("sensor enrolled, but background service install failed: %w", err)
+		}
+		fmt.Println("\nAll set! Your sensor is running as a background service and Online in your Cyphward dashboard.")
+		fmt.Println("You can now click 'Run Scan' directly from https://app.cyphward.com/network-scanner")
+		return nil
+	}
+
+	fmt.Println("\nSensor enrolled and configured!")
+	if !*noService {
+		fmt.Println("  To keep this sensor Online for dashboard-triggered scans, run:")
+		fmt.Println("    cyphward-sensor daemon")
+		if runtime.GOOS == "linux" {
+			fmt.Println("  (Tip: run with 'sudo' on a systemd Linux host to install as a 24/7 background service.)")
+		} else if runtime.GOOS == "windows" {
+			fmt.Println("  (Tip: run in an elevated Administrator PowerShell to install as a 24/7 Windows Service.)")
+		}
+	}
+	fmt.Println("  Or run an immediate one-shot scan: cyphward-sensor scan")
+	return nil
+}
+
 func cmdEnroll(args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ContinueOnError)
 	apiURL := fs.String("api", config.DefaultAPIURL, "Cyphward Core API URL (https://...)")
@@ -137,6 +385,7 @@ func cmdEnroll(args []string) error {
 	name := fs.String("name", "", "Human-readable sensor name (e.g. 'Lagos HQ LAN')")
 	cfgPathFlag := fs.String("config", "", "Path to write sensor-config.yaml")
 	force := fs.Bool("force", false, "Overwrite existing sensor-config.yaml / sensor-credentials.json")
+	autoCIDR := fs.Bool("auto-cidr", false, "Auto-detect local private RFC1918 LAN subnet when --allow-cidr is omitted")
 	var allowCIDRs, excludeCIDRs multiFlag
 	fs.Var(&allowCIDRs, "allow-cidr", "Allowed private CIDR or IP (repeatable or comma-separated)")
 	fs.Var(&excludeCIDRs, "exclude", "Excluded IP or CIDR never to scan (repeatable or comma-separated)")
@@ -149,85 +398,116 @@ func cmdEnroll(args []string) error {
 		return err
 	}
 
-	cfgPath := strings.TrimSpace(*cfgPathFlag)
-	if cfgPath == "" {
-		cfgPath, err = defaultConfigPath()
-		if err != nil {
-			return err
-		}
-	}
-	cfgPath, err = filepath.Abs(cfgPath)
-	if err != nil {
-		return fmt.Errorf("resolve config path: %w", err)
-	}
-	credsPath := filepath.Join(filepath.Dir(cfgPath), config.DefaultCredsFileName)
-
-	// Guard against silently overwriting existing enrollment files without --force.
-	if !*force {
-		if _, err := os.Stat(cfgPath); err == nil {
-			return fmt.Errorf("%s already exists (pass --force to overwrite)", cfgPath)
-		}
-		if _, err := os.Stat(credsPath); err == nil {
-			return fmt.Errorf("%s already exists (pass --force to overwrite)", credsPath)
-		}
-	}
-
-	// Validate config inputs locally BEFORE consuming the single-use enrollment token on the server.
-	cfg := config.DefaultConfig()
-	cfg.APIURL = strings.TrimRight(strings.TrimSpace(*apiURL), "/")
-	cfg.SensorName = strings.TrimSpace(*name)
-	cfg.CredentialsFile = credsPath
-	cfg.AllowedCIDRs = allowCIDRs
-	cfg.ExcludedCIDRs = excludeCIDRs
-	if err := cfg.Normalize(); err != nil {
-		return fmt.Errorf("invalid enrollment options (token not consumed): %w", err)
-	}
-
-	hostname, _ := os.Hostname()
-	apiClient, err := client.New(client.Options{BaseURL: cfg.APIURL})
+	res, err := performEnroll(enrollOptions{
+		APIURL:       *apiURL,
+		Token:        token,
+		Name:         *name,
+		ConfigPath:   *cfgPathFlag,
+		Force:        *force,
+		AutoCIDR:     *autoCIDR,
+		AllowedCIDRs: allowCIDRs,
+		ExcludeCIDRs: excludeCIDRs,
+	})
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
+	fmt.Printf("Enrolled sensor %q (id=%s)\n", res.Response.Name, res.Response.SensorID)
+	fmt.Printf("  Config:      %s\n", res.ConfigPath)
+	fmt.Printf("  Credentials: %s (owner-only)\n", res.CredsPath)
+	if len(res.Config.AllowedCIDRs) == 0 {
+		fmt.Println("  Next step:   Add allowed_cidrs in sensor-config.yaml before running scans")
+	} else {
+		fmt.Printf("  Allowed:     %s\n", strings.Join(res.Config.AllowedCIDRs, ", "))
+		fmt.Println("  Next steps:")
+		fmt.Println("    - One-shot CLI scan:  cyphward-sensor scan")
+		fmt.Println("    - Stay Online 24/7:   cyphward-sensor daemon   (or install as OS service)")
+	}
+	return nil
+}
 
-	resp, err := apiClient.Enroll(ctx, model.EnrollRequest{
-		Token:        token,
-		Name:         cfg.SensorName,
-		Hostname:     hostname,
+func startScanHeartbeat(
+	ctx context.Context,
+	apiClient *client.Client,
+	cfg config.Config,
+	quiet bool,
+	onRevoked func(error),
+) (func(), error) {
+	hbInterval := time.Duration(cfg.HeartbeatSeconds) * time.Second
+	if hbInterval < 15*time.Second {
+		hbInterval = 60 * time.Second
+	}
+	return startScanHeartbeatWithInterval(ctx, apiClient, cfg, quiet, hbInterval, onRevoked)
+}
+
+func startScanHeartbeatWithInterval(
+	ctx context.Context,
+	apiClient *client.Client,
+	cfg config.Config,
+	quiet bool,
+	hbInterval time.Duration,
+	onRevoked func(error),
+) (func(), error) {
+	hbReq := model.HeartbeatRequest{
+		Hostname:     safeHostname(),
 		OS:           runtime.GOOS,
 		Arch:         runtime.GOARCH,
 		Version:      version.Version,
-		AllowedCIDRs: allowCIDRs,
-	})
-	if err != nil {
-		return fmt.Errorf("enrollment failed: %w", err)
+		AllowedCIDRs: cfg.AllowedCIDRs,
+		Mode:         "cli_oneshot",
+		// ActiveRunID intentionally nil and Mode="cli_oneshot" so a CLI scan never disturbs or renews daemon leases.
+	}
+	hbInitCtx, hbInitCancel := context.WithTimeout(ctx, 10*time.Second)
+	hbResp, hbErr := apiClient.Heartbeat(hbInitCtx, hbReq)
+	hbInitCancel()
+	warnedPaused := false
+	if hbErr != nil {
+		if errors.Is(hbErr, client.ErrRevoked) {
+			return nil, fmt.Errorf("sensor credentials were revoked in Cyphward dashboard (re-enroll or use --local-only): %w", hbErr)
+		}
+		if !quiet {
+			fmt.Fprintf(os.Stderr, "Note: initial heartbeat failed (%v); continuing scan...\n", hbErr)
+		}
+	} else if hbResp.Status == "paused" && !quiet {
+		warnedPaused = true
+		fmt.Fprintln(os.Stderr, "Warning: sensor is paused in Cyphward dashboard — upload will be rejected until resumed (or pass --local-only / --out).")
 	}
 
-	if err := config.SaveCredentials(credsPath, config.Credentials{
-		SensorID: resp.SensorID,
-		OrgID:    resp.OrgID,
-		APIURL:   cfg.APIURL,
-		APIKey:   resp.APIKey,
-	}); err != nil {
-		return err
-	}
-
-	cfg.SensorName = resp.Name
-	if err := config.Save(cfgPath, cfg); err != nil {
-		return err
-	}
-
-	fmt.Printf("Enrolled sensor %q (id=%s)\n", resp.Name, resp.SensorID)
-	fmt.Printf("  Config:      %s\n", cfgPath)
-	fmt.Printf("  Credentials: %s (owner-only)\n", credsPath)
-	if len(cfg.AllowedCIDRs) == 0 {
-		fmt.Println("  Next step:   Add allowed_cidrs in sensor-config.yaml before running scans")
-	} else {
-		fmt.Printf("  Allowed:     %s\n", strings.Join(cfg.AllowedCIDRs, ", "))
-	}
-	return nil
+	hbCtx, hbCancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(hbInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				reqCtx, reqCancel := context.WithTimeout(hbCtx, 10*time.Second)
+				resp, err := apiClient.Heartbeat(reqCtx, hbReq)
+				reqCancel()
+				if errors.Is(err, client.ErrRevoked) {
+					if onRevoked != nil {
+						onRevoked(fmt.Errorf("sensor credentials were revoked in Cyphward dashboard during scan: %w", err))
+					}
+					return
+				}
+				if err == nil && resp.Status == "paused" && !quiet && !warnedPaused {
+					warnedPaused = true
+					fmt.Fprintln(os.Stderr, "Warning: sensor was paused in Cyphward dashboard — upload will be rejected until resumed.")
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			hbCancel()
+			wg.Wait()
+		})
+	}, nil
 }
 
 func cmdScan(args []string) error {
@@ -236,11 +516,14 @@ func cmdScan(args []string) error {
 	outPath := fs.String("out", "", "Optional path to write full JSON scan report locally")
 	localOnly := fs.Bool("local-only", false, "Run locally without uploading results to Cyphward")
 	ignoreWindow := fs.Bool("ignore-window", false, "Override configured scan_windows for this one-shot run")
+	quiet := fs.Bool("quiet", false, "Suppress live per-host/port progress lines (print summary only)")
 	rateLimit := fs.Int("rate", 0, "Override max probes per second (1..100)")
 	concurrency := fs.Int("concurrency", 0, "Override max concurrent workers (1..64)")
 	var cidrs, excludes multiFlag
+	var portFlags portListFlag
 	fs.Var(&cidrs, "cidr", "Target private IP or CIDR (repeatable or comma-separated)")
 	fs.Var(&excludes, "exclude", "Excluded IP or CIDR (repeatable or comma-separated)")
+	fs.Var(&portFlags, "ports", "Target TCP ports (repeatable or comma-separated, e.g. 22,80,443,445)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -283,19 +566,101 @@ func cmdScan(args []string) error {
 	if *localOnly && !loadedFromDisk && len(cfg.AllowedCIDRs) == 0 && len(cidrs) > 0 {
 		cfg.AllowedCIDRs = append([]string{}, cidrs...)
 	}
+	if err := cfg.Normalize(); err != nil {
+		return err
+	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
+	parentCtx, parentCancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer parentCancel()
+	scanCtx, scanCancel := context.WithCancel(parentCtx)
+	defer scanCancel()
 
-	report, err := engine.Run(ctx, engine.RunOptions{
-		TriggerMode:    "cli_oneshot",
-		RequestedCIDRs: cidrs,
-		Config:         cfg,
-		IgnoreWindow:   *ignoreWindow,
-		ProgressFn: func(msg string) {
+	// Prepare credentials upfront, but start heartbeats strictly inside engine.Run's OnStart hook
+	// (after scan_windows, target CIDRs, and ports pass validation) so refused runs never ping the API.
+	var apiClient *client.Client
+	var credsLoadErr error
+	if !*localOnly && len(cfg.AllowedCIDRs) > 0 {
+		credsPath := cfg.CredentialsFile
+		if credsPath == "" && cfgPath != "" {
+			credsPath = filepath.Join(filepath.Dir(cfgPath), config.DefaultCredsFileName)
+		}
+		creds, err := config.LoadCredentials(credsPath)
+		if err != nil {
+			credsLoadErr = err
+			if !*quiet {
+				fmt.Fprintf(os.Stderr, "Note: sensor credentials not loaded (%v); scan will run locally.\n", err)
+			}
+		} else {
+			apiURL := cfg.APIURL
+			if !loadedFromDisk && strings.TrimSpace(creds.APIURL) != "" {
+				apiURL = creds.APIURL
+			}
+			c, err := client.New(client.Options{BaseURL: apiURL, APIKey: creds.APIKey})
+			if err != nil {
+				return err
+			}
+			apiClient = c
+		}
+	}
+
+	var hbMu sync.Mutex
+	stopHeartbeat := func() {}
+	var revokedErr error
+	defer func() {
+		hbMu.Lock()
+		stop := stopHeartbeat
+		hbMu.Unlock()
+		stop()
+	}()
+
+	var progressFn func(string)
+	if !*quiet {
+		progressFn = func(msg string) {
 			fmt.Println(msg)
-		},
+		}
+	}
+
+	var onStart func(context.Context) error
+	if apiClient != nil {
+		onStart = func(runCtx context.Context) error {
+			stop, err := startScanHeartbeat(runCtx, apiClient, cfg, *quiet, func(revErr error) {
+				hbMu.Lock()
+				if revokedErr == nil {
+					revokedErr = revErr
+				}
+				hbMu.Unlock()
+				scanCancel()
+			})
+			if err != nil {
+				return err
+			}
+			hbMu.Lock()
+			stopHeartbeat = stop
+			hbMu.Unlock()
+			return nil
+		}
+	}
+
+	report, err := engine.Run(scanCtx, engine.RunOptions{
+		TriggerMode:     "cli_oneshot",
+		RequestedCIDRs:  cidrs,
+		Ports:           []int(portFlags),
+		Config:          cfg,
+		IgnoreWindow:    *ignoreWindow,
+		VerboseProgress: !*quiet,
+		ProgressFn:      progressFn,
+		OnStart:         onStart,
 	})
+	hbMu.Lock()
+	stop := stopHeartbeat
+	stopHeartbeat = func() {}
+	revErr := revokedErr
+	hbMu.Unlock()
+	stop()
+
+	if revErr != nil {
+		return revErr
+	}
 	if err != nil {
 		return err
 	}
@@ -314,27 +679,17 @@ func cmdScan(args []string) error {
 	}
 
 	if !*localOnly {
-		credsPath := cfg.CredentialsFile
-		if credsPath == "" && cfgPath != "" {
-			credsPath = filepath.Join(filepath.Dir(cfgPath), config.DefaultCredsFileName)
+		if apiClient == nil {
+			return fmt.Errorf("scan finished locally, but upload skipped (run 'cyphward-sensor enroll' first or use --local-only): %w", credsLoadErr)
 		}
-		creds, err := config.LoadCredentials(credsPath)
-		if err != nil {
-			return fmt.Errorf("scan finished locally, but upload skipped (run 'cyphward-sensor enroll' first or use --local-only): %w", err)
-		}
-		apiURL := cfg.APIURL
-		if !loadedFromDisk && strings.TrimSpace(creds.APIURL) != "" {
-			apiURL = creds.APIURL
-		}
-		apiClient, err := client.New(client.Options{BaseURL: apiURL, APIKey: creds.APIKey})
-		if err != nil {
-			return err
-		}
-		runID, err := apiClient.IngestRun(ctx, report)
+		runID, err := apiClient.IngestRun(parentCtx, report)
 		if err != nil {
 			return fmt.Errorf("failed to upload report to Cyphward: %w", err)
 		}
 		fmt.Printf("\nUploaded report to Cyphward dashboard (run_id=%s)\n", runID)
+		if !*quiet {
+			fmt.Println("Tip: One-shot 'scan' disconnects after finishing. Run 'cyphward-sensor daemon' (or 'service install') to keep this sensor Online for dashboard-triggered scans.")
+		}
 	}
 	return nil
 }
@@ -462,6 +817,31 @@ func printScanSummary(report model.ScanReport) {
 	s := report.FindingsSummary
 	fmt.Printf("Findings:         %d total (critical=%d, high=%d, medium=%d, low=%d)\n",
 		s.Total, s.Critical, s.High, s.Medium, s.Low)
+	if len(report.Hosts) > 0 {
+		fmt.Println("\nDiscovered Hosts:")
+		limit := len(report.Hosts)
+		if limit > 50 {
+			limit = 50
+		}
+		for _, h := range report.Hosts[:limit] {
+			portLabels := make([]string, 0, len(h.OpenPorts))
+			for _, p := range h.OpenPorts {
+				if p.Service != "" {
+					portLabels = append(portLabels, fmt.Sprintf("%d/%s", p.Port, p.Service))
+				} else {
+					portLabels = append(portLabels, strconv.Itoa(p.Port))
+				}
+			}
+			hostLabel := h.IP
+			if h.Hostname != "" {
+				hostLabel = fmt.Sprintf("%s (%s)", h.IP, h.Hostname)
+			}
+			fmt.Printf("  %-34s  %s\n", hostLabel, strings.Join(portLabels, ", "))
+		}
+		if len(report.Hosts) > limit {
+			fmt.Printf("  ... and %d more host(s) (see dashboard or --out JSON report)\n", len(report.Hosts)-limit)
+		}
+	}
 	if len(report.Findings) > 0 {
 		fmt.Println("\nFindings:")
 		for _, f := range report.Findings {
