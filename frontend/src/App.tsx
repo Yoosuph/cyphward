@@ -184,7 +184,7 @@ function AppShell() {
     return <LoadingScreen label="Checking your workspace" />;
   }
 
-  if (!tenant) return <Navigate to={{ pathname: "/login", search: location.search, hash }} replace />;
+  if (!tenant) return <Navigate to={{ pathname: "/login", search: location.search }} replace />;
 
   // Real onboarding gate: a signed-in user without a completed setup never
   // reaches the dashboard (and can't be shown mock data instead). Send them
@@ -198,7 +198,7 @@ function AppShell() {
     verify_domain: '/onboarding/verify-domain',
   };
   if (onboardingStep in onboardingRoute) {
-    return <Navigate to={{ pathname: onboardingRoute[onboardingStep], search: location.search, hash }} replace />;
+    return <Navigate to={{ pathname: onboardingRoute[onboardingStep], search: location.search }} replace />;
   }
 
   const section = SECTION_BY_PATH[location.pathname] ?? { idx: '01', label: 'OVERVIEW' };
