@@ -31,16 +31,16 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
-import { PageHead } from '../components/ui';
-import { EmptyPanel, ErrorPanel, humanError } from '../components/ui/StatePanels';
-import { NetworkScannerSkeleton } from '../components/skeletons/RouteSkeleton';
-import Drawer from '../components/Drawer';
-import StatusChip, { type ChipLevel } from '../components/StatusChip';
-import { useConfirm } from '../components/ConfirmDialog';
-import { useToast } from '../components/Toast';
-import { useAuth } from '../lib/auth';
-import { useOrgZone } from '../lib/orgZone';
-import { useOrgSuspended } from '../lib/useOrgSuspended';
+import { PageHead } from '../../components/ui';
+import { EmptyPanel, ErrorPanel, humanError } from '../../components/ui/StatePanels';
+import { InternalSecuritySkeleton } from '../../components/skeletons/RouteSkeleton';
+import Drawer from '../../components/Drawer';
+import StatusChip, { type ChipLevel } from '../../components/StatusChip';
+import { useConfirm } from '../../components/ConfirmDialog';
+import { useToast } from '../../components/Toast';
+import { useAuth } from '../../lib/auth';
+import { useOrgZone } from '../../lib/orgZone';
+import { useOrgSuspended } from '../../lib/useOrgSuspended';
 import {
   cancelNetworkScanRun,
   createNetworkSensor,
@@ -64,7 +64,7 @@ import {
   type NetworkScannerOverview,
   type NetworkSensor,
   type NetworkSensorConnectivity,
-} from '../lib/api';
+} from '../../lib/api';
 import {
   FIELD_BOX,
   FIELD_LABEL,
@@ -72,10 +72,10 @@ import {
   ReadOnlyNote,
   fmtTimeZone,
   isGrowthGate,
-} from './compliance/shared';
+} from '../compliance/shared';
 
 /**
- * Network Scanner (/network-scanner): Customer-controlled internal LAN & Active Directory sensor.
+ * Internal Security (/internal-security): Customer-controlled internal LAN & Active Directory sensor.
  *
  * Security invariants:
  * - One-time enrollment tokens (`cws_enroll_...`) are shown once in the enrollment wizard,
@@ -366,7 +366,7 @@ function CopyButton({
   );
 }
 
-export default function NetworkScanner() {
+export default function InternalSecurity() {
   const { organization } = useAuth();
   const zone = useOrgZone();
   const suspended = useOrgSuspended();
@@ -527,7 +527,7 @@ export default function NetworkScanner() {
         // Only unmount into ErrorPanel on initial load; transient background poll errors never wipe active drawers.
         setLoadErr(err);
       } else if (notifyOnSilentFailure) {
-        toast(humanError(err, 'Could not refresh Network Scanner data.'));
+        toast(humanError(err, 'Could not refresh Internal Security data.'));
       }
     } finally {
       if (seq === overviewSeqRef.current) {
@@ -881,19 +881,19 @@ export default function NetworkScanner() {
   };
 
   // ── Loading, Disabled & Plan Gate States ────────────────────────────────
-  if (loading) return <NetworkScannerSkeleton />;
+  if (loading) return <InternalSecuritySkeleton />;
 
   if (disabledFlag) {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-12">
         <PageHead
-          title="Network Scanner"
+          title="Internal Security"
           note="Customer-controlled internal LAN & Active Directory sensor."
         />
         <div className={`${CARD} p-6 space-y-2`}>
           <p className="eyebrow">NOT ENABLED</p>
           <p className="text-sm text-soft">
-            Network Scanner is currently disabled in this environment. Contact your workspace administrator or Cyphward support if you expect it to be available.
+            Internal Security is currently disabled in this environment. Contact your workspace administrator or Cyphward support if you expect it to be available.
           </p>
         </div>
       </div>
@@ -904,10 +904,10 @@ export default function NetworkScanner() {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-12">
         <PageHead
-          title="Network Scanner"
+          title="Internal Security"
           note="Customer-controlled internal LAN & Active Directory sensor — runs inside your private network with zero inbound firewall ports."
         />
-        <GrowthGate what="Network Scanner (internal network & Active Directory sensor)" plan="Scale" />
+        <GrowthGate what="Internal Security (internal network & Active Directory sensor)" plan="Scale" />
 
         <section className={`${CARD} p-6 space-y-4`}>
           <div>
@@ -971,12 +971,12 @@ export default function NetworkScanner() {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-12">
         <PageHead
-          title="Network Scanner"
+          title="Internal Security"
           note="Customer-controlled internal LAN & Active Directory sensor."
         />
         <ErrorPanel
-          title="We could not load Network Scanner"
-          message={humanError(loadErr, 'The Network Scanner service did not respond.')}
+          title="We could not load Internal Security"
+          message={humanError(loadErr, 'The Internal Security service did not respond.')}
           onRetry={() => loadOverview(false)}
         />
       </div>
@@ -1018,7 +1018,7 @@ export default function NetworkScanner() {
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       <PageHead
-        title="Network Scanner"
+        title="Internal Security"
         note="Customer-controlled internal network & Active Directory sensor — runs inside your private LAN with zero inbound firewall ports and zero account-lockout risk."
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -1039,7 +1039,7 @@ export default function NetworkScanner() {
               }}
               disabled={refreshing}
               className="btn btn-ghost inline-flex items-center gap-1.5"
-              aria-label="Refresh Network Scanner data"
+              aria-label="Refresh Internal Security data"
             >
               <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
               <span>REFRESH</span>
@@ -1303,7 +1303,7 @@ export default function NetworkScanner() {
 
       {/* ── Navigation Tabs (WAI-ARIA compliant) ──────────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-        <div role="tablist" aria-label="Network Scanner views" className="flex flex-wrap items-center gap-1.5">
+        <div role="tablist" aria-label="Internal Security views" className="flex flex-wrap items-center gap-1.5">
           {(
             [
               { id: 'sensors' as const, label: `Sensors & Runs (${overview.sensors.length})`, icon: Cpu },
@@ -1913,7 +1913,7 @@ export default function NetworkScanner() {
           tabIndex={0}
           className="space-y-4 focus:outline-none"
         >
-          <h2 className="sr-only">Built-in Network Scanner Check Catalog</h2>
+          <h2 className="sr-only">Built-in Internal Security Check Catalog</h2>
           <div className={`${CARD} p-4 flex items-start gap-3 text-xs text-soft`}>
             <ShieldCheck size={16} className="text-ok shrink-0 mt-0.5" aria-hidden="true" />
             <p>
@@ -1939,7 +1939,7 @@ export default function NetworkScanner() {
       <Drawer
         open={addOpen}
         onClose={closeAddDrawer}
-        eyebrow="NETWORK SCANNER"
+        eyebrow="INTERNAL SECURITY"
         title={createdEnrollment ? 'Enroll Your Network Sensor' : 'Add Network Sensor'}
         icon={<KeyRound size={16} />}
         size="lg"

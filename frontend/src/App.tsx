@@ -66,12 +66,17 @@ const Reports = lazy(appPageLoaders['/reports']);
 const Platform = lazy(appPageLoaders['/platform']);
 const Compliance = lazy(appPageLoaders['/comply']);
 const Posture = lazy(appPageLoaders['/cloud-security']);
-const NetworkScanner = lazy(appPageLoaders['/network-scanner']);
+const InternalSecurity = lazy(appPageLoaders['/internal-security']);
 const Reviews = lazy(() => import('./pages/Reviews'));
 const ReviewAccept = lazy(() => import('./pages/ReviewAccept'));
 import CyphBotDrawer from './components/CyphBotDrawer';
 import CyphBotFloatingButton from './components/CyphBotFloatingButton';
 import MobileMenuSheet from './components/MobileMenuSheet';
+
+function RedirectKeepingSearch({ to }: { to: string }) {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: to, search }} replace />;
+}
 
 const SECTION_BY_PATH: Record<string, { idx: string; label: string }> = {
   '/': { idx: '01', label: 'OVERVIEW' },
@@ -84,7 +89,7 @@ const SECTION_BY_PATH: Record<string, { idx: string; label: string }> = {
   '/reports': { idx: '07', label: 'REPORTS' },
   '/cloud-security': { idx: '08', label: 'CLOUD SECURITY' },
   '/posture': { idx: '08', label: 'CLOUD SECURITY' },
-  '/network-scanner': { idx: '09', label: 'NETWORK SCANNER' },
+  '/internal-security': { idx: '09', label: 'INTERNAL SECURITY' },
   '/comply': { idx: '10', label: 'COMPLIANCE' },
   '/settings': { idx: '11', label: 'SETTINGS' },
   '/platform': { idx: '12', label: 'PLATFORM' },
@@ -385,7 +390,8 @@ export default function App() {
               <Route path="/comply" element={<Compliance />} />
               <Route path="/cloud-security" element={<Posture />} />
               <Route path="/posture" element={<Navigate to="/cloud-security" replace />} />
-              <Route path="/network-scanner" element={<NetworkScanner />} />
+              <Route path="/internal-security" element={<InternalSecurity />} />
+              <Route path="/network-scanner" element={<RedirectKeepingSearch to="/internal-security" />} />
 
               {/* Legacy alias redirects */}
               <Route path="/analytics" element={<Navigate to="/overview" replace />} />

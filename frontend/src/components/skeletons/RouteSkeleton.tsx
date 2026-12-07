@@ -364,11 +364,11 @@ function PostureSkeleton() {
   );
 }
 
-function NetworkScannerSkeleton() {
+function InternalSecuritySkeleton() {
   return (
-    <SkeletonRegion label="Network Scanner" className="space-y-6 max-w-7xl mx-auto pb-12">
+    <SkeletonRegion label="Internal Security" className="space-y-6 max-w-7xl mx-auto pb-12">
       <PageHead
-        title="Network Scanner"
+        title="Internal Security"
         note="Customer-controlled internal network and Active Directory sensor with zero inbound firewall ports."
         actions={<SkActions widths={[96, 140]} />}
       />
@@ -402,7 +402,8 @@ export function RouteSkeleton({ pathname, search }: { pathname: string; search: 
     case '/comply': return <ComplianceSkeleton section={params.get('section') || 'readiness'} />;
     case '/cloud-security':
     case '/posture': return <PostureSkeleton />;
-    case '/network-scanner': return <NetworkScannerSkeleton />;
+    case '/internal-security':
+    case '/network-scanner': return <InternalSecuritySkeleton />;
     case '/platform': return <PlatformSkeleton />;
     default:
       return (
@@ -415,4 +416,4 @@ export function RouteSkeleton({ pathname, search }: { pathname: string; search: 
   }
 }
 
-export { SettingsSkeleton, FindingsSkeleton, AssetsSkeleton, DomainsSkeleton, RemediationSkeleton, ReportsSkeleton, ScansSkeleton, PostureSkeleton, NetworkScannerSkeleton };
+export { SettingsSkeleton, FindingsSkeleton, AssetsSkeleton, DomainsSkeleton, RemediationSkeleton, ReportsSkeleton, ScansSkeleton, PostureSkeleton, InternalSecuritySkeleton };

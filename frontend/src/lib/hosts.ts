@@ -34,6 +34,7 @@ const APP_PATHS = new Set([
   '/comply',
   '/cloud-security',
   '/posture',
+  '/internal-security',
   '/network-scanner',
   '/reviews',
   '/reviews/accept',

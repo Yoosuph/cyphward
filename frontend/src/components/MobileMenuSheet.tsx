@@ -57,9 +57,9 @@ const EXTENDED_MODULES = [
     badge: 'AWS & M365',
   },
   {
-    to: '/network-scanner',
+    to: '/internal-security',
     idx: '09',
-    label: 'NETWORK SCANNER',
+    label: 'INTERNAL SECURITY',
     icon: Cpu,
     badge: 'LAN & AD SENSOR',
   },
