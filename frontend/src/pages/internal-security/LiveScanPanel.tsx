@@ -10,6 +10,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  * Live scan panel: one row per queued or running run, shown above the tabs while any scan is live.
  * Progress bar, counters and event log reuse the run drawer's live-progress rendering (#85); the page's
  * polling (3s running, 10s queued) keeps it fresh. INSPECT opens the run drawer.
+ * Not a live region: the counters change every few seconds. ScanStatusAnnouncer reports phase changes and completion.
  */
 export default function LiveScanPanel({
   runs,
@@ -35,7 +36,7 @@ export default function LiveScanPanel({
         {live.length === 1 ? 'LIVE SCAN' : `LIVE SCANS (${live.length})`}
       </p>
 
-      <ul className="space-y-4" aria-live="polite">
+      <ul className="space-y-4">
         {live.map(run => {
           const prog = run.progress || {};
           const pct = Math.min(100, Math.max(0, prog.percent ?? 0));

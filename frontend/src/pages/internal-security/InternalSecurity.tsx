@@ -24,6 +24,7 @@ import IssuesTab from './IssuesTab';
 import LatestResultCard from './LatestResultCard';
 import LiveScanPanel from './LiveScanPanel';
 import RunScanButton from './RunScanButton';
+import ScanStatusAnnouncer from './ScanStatusAnnouncer';
 import ScanHistoryTab from './ScanHistoryTab';
 import SummaryStrip from './SummaryStrip';
 import SensorsSetupTab, {
@@ -121,7 +122,13 @@ export default function InternalSecurity() {
   } = data;
 
   const openFindings = overview?.summary.open_findings ?? 0;
-  const firstRun = overview !== null && !overview.sensors.some(s => s.status !== 'revoked');
+  // First run means a fresh org: no non-revoked sensor and nothing recorded yet. Revoking a sensor keeps its findings
+  // and runs, so an org that revoked its only sensor keeps the dashboard (issues, history, the revoked toggle).
+  const firstRun =
+    overview !== null &&
+    !overview.sensors.some(s => s.status !== 'revoked') &&
+    overview.summary.total_runs === 0 &&
+    overview.summary.open_findings === 0;
   const fallbackTab: TabId =
     openFindings > 0
       ? 'issues'
@@ -292,6 +299,8 @@ export default function InternalSecurity() {
       />
 
       {!isAdmin && <ReadOnlyNote />}
+
+      <ScanStatusAnnouncer runs={overview.recent_runs} />
 
       {firstRun ? (
         // ── First run: no sensors yet. Only the setup flow; Checks stays reachable through a link. ──

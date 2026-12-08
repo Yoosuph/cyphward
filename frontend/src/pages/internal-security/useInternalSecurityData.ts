@@ -268,6 +268,10 @@ export function useInternalSecurityData({
 
   const hasOverview = overview !== null;
   const totalRunsCount = overview?.summary.total_runs ?? 0;
+  const openFindingsCount = overview?.summary.open_findings ?? 0;
+  // Bumped whenever a run leaves queued/running (see the inventory effect below). total_runs only changes when a
+  // run is queued, so without this the findings list would not refresh when a scan finishes on the Issues tab.
+  const [runsFinishedTick, setRunsFinishedTick] = useState(0);
 
   useEffect(() => {
     void loadOverview(false);
@@ -277,7 +281,9 @@ export function useInternalSecurityData({
     if (findingsActive && hasOverview) {
       void loadFindings();
     }
-  }, [findingsActive, hasOverview, totalRunsCount, loadFindings]);
+    // open_findings and runsFinishedTick: a finished scan (or a status change elsewhere) refreshes the list. A finding
+    // status change already reloads findings itself, so it may fetch twice; the sequence ref keeps the latest response.
+  }, [findingsActive, hasOverview, totalRunsCount, openFindingsCount, runsFinishedTick, loadFindings]);
 
   // Inventory: load once the overview is available (not when disabled or plan-gated).
   useEffect(() => {
@@ -316,7 +322,10 @@ export function useInternalSecurityData({
     for (const [id, status] of known) {
       if (isActiveRunStatus(status) && !current.has(id)) finished = true;
     }
-    if (finished) void loadInventory();
+    if (finished) {
+      void loadInventory();
+      setRunsFinishedTick(t => t + 1);
+    }
   }, [overview, runDetail, hasOverview, loadInventory]);
 
   // Live auto-polling: 3s while a scan is running (real-time progress bar & event log), 10s while
