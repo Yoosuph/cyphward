@@ -2036,6 +2036,21 @@ export interface NetworkScannerOverview {
   downloads: NetworkScannerDownloads;
 }
 
+export interface NetworkInventoryRun extends NetworkScanRun {
+  hosts_truncated?: boolean;
+}
+
+export interface NetworkInventorySensor {
+  sensor_id: string;
+  sensor_name: string;
+  latest_finished_run: NetworkScanRun | null;
+  latest_completed_run: NetworkInventoryRun | null;
+}
+
+export interface NetworkInventory {
+  sensors: NetworkInventorySensor[];
+}
+
 export interface CreateNetworkSensorResponse {
   sensor: NetworkSensor;
   enrollment_token: string;
@@ -2075,6 +2090,13 @@ export const getNetworkScannerOverview = (includeRevoked = false) =>
     { cache: 'no-store' },
     true,
   ) as Promise<NetworkScannerOverview>;
+
+export const getNetworkInventory = () =>
+  apiFetch<NetworkInventory>(
+    '/network-scanner/inventory',
+    { cache: 'no-store' },
+    true,
+  ) as Promise<NetworkInventory>;
 
 export const listAdminNetworkSensors = (includeRevoked = false) =>
   apiFetch<AdminNetworkSensorsResponse>(

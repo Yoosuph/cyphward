@@ -23,7 +23,7 @@ export default function CommandPalette({ open, onClose }: { open: boolean; onClo
     { label: 'Go to Scans', hint: '04', icon: <Radar size={15} />, run: () => nav('/scans') },
     { label: 'Go to Domains', hint: '05', icon: <Globe size={15} />, run: () => nav('/domains') },
     { label: 'Go to Cloud Security', hint: '08', icon: <Cloud size={15} />, run: () => nav('/cloud-security') },
-    { label: 'Go to Network Scanner', hint: '09', icon: <Cpu size={15} />, run: () => nav('/network-scanner') },
+    { label: 'Go to Internal Security', hint: '09', icon: <Cpu size={15} />, run: () => nav('/internal-security') },
     { label: 'Go to Compliance', hint: '10', icon: <Scale size={15} />, run: () => nav('/comply') },
     { label: 'Go to Settings', hint: '11', icon: <Sliders size={15} />, run: () => nav('/settings') },
     { label: 'Launch security scan', hint: 'quick action', icon: <Play size={15} />, run: () => nav('/scans') },

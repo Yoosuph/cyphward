@@ -242,7 +242,7 @@ def create_sensor(
                 if not entitled or live_max <= 0:
                     raise HTTPException(
                         403,
-                        "Network Scanner (internal network & Active Directory sensor) is included on the Scale and Enterprise plans.",
+                        "Internal Security (internal network & Active Directory sensor) is included on the Scale and Enterprise plans.",
                     )
                 cur.execute(
                     "SELECT count(*) AS n FROM network_sensors WHERE org_id = %s AND status <> 'revoked'",
@@ -619,6 +619,63 @@ def get_overview(
     }
 
 
+def get_inventory(org_id: str) -> Dict[str, Any]:
+    """Per non-revoked sensor: newest finished run summary and newest completed run with its host snapshot."""
+    with get_db() as conn:
+        with conn.transaction():
+            with conn.cursor() as cur:
+                _timeouts(cur)
+                cur.execute(
+                    "SELECT id, name FROM network_sensors "
+                    "WHERE org_id = %s AND status <> 'revoked' ORDER BY name ASC, id ASC",
+                    (org_id,),
+                )
+                sensor_rows = cur.fetchall() or []
+                cur.execute(
+                    f"""
+                    SELECT DISTINCT ON (r.sensor_id) {RUN_SUMMARY_COLUMNS_R}, s.name AS sensor_name
+                    FROM network_scan_runs r
+                    JOIN network_sensors s ON s.id = r.sensor_id AND s.org_id = r.org_id
+                    WHERE r.org_id = %s AND s.status <> 'revoked'
+                      AND r.status IN ('completed', 'failed', 'cancelled')
+                    ORDER BY r.sensor_id, r.completed_at DESC NULLS LAST, r.requested_at DESC, r.id DESC
+                    """,
+                    (org_id,),
+                )
+                finished_rows = cur.fetchall() or []
+                cur.execute(
+                    f"""
+                    SELECT DISTINCT ON (r.sensor_id) {RUN_SUMMARY_COLUMNS_R}, r.hosts_snapshot,
+                           s.name AS sensor_name
+                    FROM network_scan_runs r
+                    JOIN network_sensors s ON s.id = r.sensor_id AND s.org_id = r.org_id
+                    WHERE r.org_id = %s AND s.status <> 'revoked' AND r.status = 'completed'
+                    ORDER BY r.sensor_id, r.completed_at DESC NULLS LAST, r.requested_at DESC, r.id DESC
+                    """,
+                    (org_id,),
+                )
+                completed_rows = cur.fetchall() or []
+
+    finished_by_sensor = {str(r["sensor_id"]): _serialize_run(r) for r in finished_rows}
+    completed_by_sensor: Dict[str, Dict[str, Any]] = {}
+    for r in completed_rows:
+        run = _serialize_run(r, include_hosts=True)
+        run["hosts_truncated"] = len(run["hosts"]) < int(run.get("hosts_discovered") or 0)
+        completed_by_sensor[str(r["sensor_id"])] = run
+
+    return {
+        "sensors": [
+            {
+                "sensor_id": str(row["id"]),
+                "sensor_name": row["name"],
+                "latest_finished_run": finished_by_sensor.get(str(row["id"])),
+                "latest_completed_run": completed_by_sensor.get(str(row["id"])),
+            }
+            for row in sensor_rows
+        ]
+    }
+
+
 def get_run_detail(org_id: str, run_id: str) -> Dict[str, Any]:
     rid = _parse_uuid(run_id, label="run_id")
     row = execute_one(
@@ -856,7 +913,7 @@ def enroll_sensor(payload: contracts.EnrollPayload) -> Dict[str, Any]:
                 if susp_status in ("suspended", "deleted"):
                     raise HTTPException(403, "Organization is not active.")
                 if not entitled or live_max <= 0:
-                    raise HTTPException(403, "Network Scanner is not enabled for this organization's plan.")
+                    raise HTTPException(403, "Internal Security is not enabled for this organization's plan.")
 
                 cur.execute(
                     """
@@ -1322,7 +1379,7 @@ def ingest_cli_run(sensor: Dict[str, Any], report: contracts.ScanReportPayload) 
                     if susp_status == "suspended":
                         raise HTTPException(409, "Organization is suspended; scan ingestion is paused.")
                     if not entitled:
-                        raise HTTPException(409, "Network Scanner is not enabled for this organization's plan.")
+                        raise HTTPException(409, "Internal Security is not enabled for this organization's plan.")
                     if srow["status"] == "paused":
                         raise HTTPException(409, "Sensor is paused in Cyphward dashboard.")
 

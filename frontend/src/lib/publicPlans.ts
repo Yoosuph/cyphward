@@ -57,7 +57,7 @@ export const PUBLIC_PLANS: PublicPlan[] = [
     points: [
       'Everything in Growth',
       'Cloud Security for up to 5 AWS & Microsoft 365 accounts (read-only)',
-      'Network Scanner: up to 2 customer-controlled internal LAN & AD sensors (Linux/Windows)',
+      'Internal Security: up to 2 customer-controlled internal network sensors (Linux/Windows)',
       'Up to 25 domains · 50 members · 1,000 scans per calendar month',
       '1,000 report/evidence units per calendar month',
       'Cloud-observed NDPA controls included in Evidence Packs & Reviewer views',
@@ -76,7 +76,7 @@ export const ENTERPRISE_PLAN = {
   points: [
     'Unlimited domains, scans, reports and workspace members',
     'Multi-account AWS Organizations & Microsoft 365 Cloud Security (up to 50 accounts, expandable)',
-    'Network Scanner: up to 25 customer-controlled internal LAN & Active Directory sensors',
+    'Internal Security: up to 25 customer-controlled internal network & Active Directory sensors',
     'Dedicated isolated Cloud Security worker and custom IP allowlisting',
     'Vendor security review support, architecture packs and custom SLA',
     'Annual purchase order / invoice billing (NGN or USD equivalent)',

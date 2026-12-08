@@ -34,7 +34,7 @@ const NAV = [
   { to: '/remediation', label: 'REMEDIATION', idx: '06', icon: ShieldCheck, end: false },
   { to: '/reports', label: 'REPORTS', idx: '07', icon: Network, end: false },
   { to: '/cloud-security', label: 'CLOUD SECURITY', idx: '08', icon: Cloud, end: false },
-  { to: '/network-scanner', label: 'NETWORK SCANNER', idx: '09', icon: Cpu, end: false },
+  { to: '/internal-security', label: 'INTERNAL SECURITY', idx: '09', icon: Cpu, end: false },
   { to: '/comply', label: 'COMPLIANCE', idx: '10', icon: Scale, end: false },
   { to: '/settings', label: 'SETTINGS', idx: '11', icon: Sliders, end: false },
 ];

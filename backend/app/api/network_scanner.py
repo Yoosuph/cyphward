@@ -3,6 +3,7 @@
 Two trust surfaces on one cohesive prefix (`/api/v1/network-scanner`):
 1. Dashboard routes (customer JWT + RBAC + Scale/Enterprise entitlement):
    - GET    /overview                       sensors, recent runs, finding summary, binary downloads
+   - GET    /inventory                      latest finished/completed run and discovered hosts per sensor
    - GET    /sensors                        admin sensor inventory (remains open on downgraded/lapsed plans for protective revocation)
    - POST   /sensors                        create sensor + return single-use 15-min enrollment token once (`Cache-Control: no-store`)
    - PATCH  /sensors/{sensor_id}            rename, pause, or resume sensor
@@ -41,7 +42,7 @@ from backend.app.network_scanner import contracts, store
 
 router = APIRouter(prefix="/api/v1/network-scanner", tags=["Network Scanner"])
 
-SCALE_DETAIL = "Network Scanner (internal network & Active Directory sensor) is included on the Scale and Enterprise plans."
+SCALE_DETAIL = "Internal Security (internal network & Active Directory sensor) is included on the Scale and Enterprise plans."
 _WRITE_LIMIT_PER_HOUR = 60
 _RUN_LIMIT_PER_HOUR = 60
 _REVOKE_LIMIT_PER_HOUR = 60
@@ -292,6 +293,15 @@ def network_scanner_overview(
     data = store.get_overview(str(org["id"]), max_sensors=max_sensors, include_revoked=include_revoked)
     data["downloads"] = _downloads_info()
     return data
+
+
+@router.get("/inventory")
+def network_scanner_inventory(response: Response, org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, Any]:
+    """Return the latest finished and latest completed run (with hosts) for each active sensor."""
+    _require_enabled_and_plan(org)
+    _set_no_store(response)
+    response.headers["Cache-Control"] = "private, no-store"
+    return store.get_inventory(str(org["id"]))
 
 
 @router.get("/sensors")
