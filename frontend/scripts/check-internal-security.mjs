@@ -67,7 +67,7 @@ const overview = () => ({ entitled: true, max_sensors: 5, active_sensor_count: s
   sensors: state.sensors, recent_runs: state.runs,
   checks_catalog: [{ id: "tls.weak", category: "exposure", name: "Weak remote login service", severity: "high" }],
   downloads: { version: "v1.4.0", tag: "v1.4.0", release_url: "https://example.test/r", checksums_url: "https://example.test/c", api_url: "https://api.example.test", binaries: [] } });
-const inventory = () => ({ sensors: state.sensors.map((s) => ({ sensor_id: s.id, sensor_name: s.name, latest_finished_run: state.finished[s.id] || null, latest_completed_run: state.invRuns[s.id] || null })) });
+const inventory = () => ({ sensors: (state.staleInventory ? state.allSensors : state.sensors).map((s) => ({ sensor_id: s.id, sensor_name: s.name, latest_finished_run: state.finished[s.id] || null, latest_completed_run: state.invRuns[s.id] || null })) });
 
 const server = await createServer({ root: frontend, server: { host: "127.0.0.1", port: 0 }, logLevel: "error" });
 let browser;
@@ -84,7 +84,19 @@ try {
     const path = url.pathname;
     if (path.endsWith("/auth/bootstrap")) return json(request, 200, { user, email_verified: true, memberships: [{ org, role: "owner", domains: [domain] }] });
     if (path.endsWith("/network-scanner/overview")) return json(request, 200, overview());
-    if (path.endsWith("/network-scanner/inventory")) return json(request, 200, inventory());
+    if (path.endsWith("/network-scanner/inventory")) { state.inventoryFetches = (state.inventoryFetches || 0) + 1; return json(request, 200, inventory()); }
+    const sensorMatch = path.match(/\/network-scanner\/sensors\/([^/]+)$/);
+    if (sensorMatch && request.method() === "DELETE") {
+      const gone = state.sensors.find((x) => x.id === sensorMatch[1]);
+      state.sensors = state.sensors.filter((x) => x.id !== sensorMatch[1]);
+      return json(request, 200, { sensor: { ...gone, status: "revoked" }, runs_cancelled: 0 });
+    }
+    if (sensorMatch && request.method() === "PATCH") {
+      const body = JSON.parse(request.postData() || "{}");
+      const target = state.sensors.find((x) => x.id === sensorMatch[1]);
+      if (body.name) target.name = body.name;
+      return json(request, 200, { sensor: target });
+    }
     if (path.endsWith("/network-scanner/findings")) return json(request, 200, { findings: state.findings, total: state.findings.length,
       counts: { critical: 0, high: state.open, medium: 0, low: 0, info: 0, open: state.open, accepted: 0, resolved: 0 } });
     if (path.includes("/notifications")) return json(request, 200, { notifications: [], unread_count: 0 });
@@ -203,26 +215,33 @@ try {
       await p.close();
     });
 
-    await step(`${W}: queued/running scan shows the live panel and hides the latest-result card`, async () => {
-      for (const status of ["running", "queued"]) {
-        reset(); withLive(status);
-        const p = await newPage(width);
-        await open(p, "/internal-security");
-        assert.ok(await exists(p, '[data-testid="is-live-scan"]'), `${status}: live panel visible`);
-        assert.equal(await exists(p, '[data-testid="is-latest-result"]'), false, `${status}: latest-result card hidden`);
-        await noVerdicts(p, `${W} ${status}`);
-        assert.ok((await overflow(p)) <= 0, `${W} ${status}: sideways scroll`);
-        if (status === "running") {
-          await shot(p, `running-light-${width}`);
-          if (SHOTS) {
-            const d = await newPage(width, "dark");
-            await open(d, "/internal-security");
-            await shot(d, `running-dark-${width}`);
-            await d.close();
-          }
-        }
-        await p.close();
+    await step(`${W}: running scan shows the live panel and hides the latest-result card`, async () => {
+      reset(); withLive("running");
+      const p = await newPage(width);
+      await open(p, "/internal-security");
+      assert.ok(await exists(p, '[data-testid="is-live-scan"]'), "running: live panel visible");
+      assert.equal(await exists(p, '[data-testid="is-latest-result"]'), false, "running: latest-result card hidden");
+      await noVerdicts(p, `${W} running`);
+      assert.ok((await overflow(p)) <= 0, `${W} running: sideways scroll`);
+      await shot(p, `running-light-${width}`);
+      if (SHOTS) {
+        const d = await newPage(width, "dark");
+        await open(d, "/internal-security");
+        await shot(d, `running-dark-${width}`);
+        await d.close();
       }
+      await p.close();
+    });
+
+    await step(`${W}: queued-only scan shows both the live panel and the latest-result card`, async () => {
+      reset(); withLive("queued");
+      const p = await newPage(width);
+      await open(p, "/internal-security");
+      assert.ok(await exists(p, '[data-testid="is-live-scan"]'), "queued: live panel visible");
+      assert.ok(await exists(p, '[data-testid="is-latest-result"]'), "queued: latest-result card visible");
+      await noVerdicts(p, `${W} queued`);
+      assert.ok((await overflow(p)) <= 0, `${W} queued: sideways scroll`);
+      await p.close();
     });
 
     await step(`${W}: no sensors shows first-run setup and no summary strip`, async () => {
@@ -271,6 +290,54 @@ try {
       await p.close();
     });
   }
+
+  await step("revoking or renaming a sensor updates the inventory-driven views without a manual refresh", async () => {
+    // Revoke: the server inventory refetch must drop the sensor's tiles and hosts.
+    reset(); withTwoSensors();
+    let p = await newPage(1440);
+    await open(p, "/internal-security?tab=sensors");
+    const before = state.inventoryFetches;
+    await p.click('button[aria-label="Revoke Warehouse sensor"]');
+    await p.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Revoke sensor"), { timeout: 5000 });
+    await p.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Revoke sensor").click());
+    await new Promise((r) => setTimeout(r, 1200));
+    assert.ok(state.inventoryFetches > before, "inventory refetched after revoke");
+    await p.click('[role="tab"][id="ns-tab-devices"]');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(!(await pageText(p)).includes("10.20.0.5"), "revoked sensor's hosts gone after the refetch");
+    await p.close();
+
+    // Stale server inventory: a revoked sensor's entries are filtered out while sensors remain in the response.
+    reset(); withTwoSensors();
+    state.allSensors = [...state.sensors]; state.staleInventory = true;
+    p = await newPage(1440);
+    await open(p, "/internal-security?tab=sensors");
+    await p.click('button[aria-label="Revoke Warehouse sensor"]');
+    await p.waitForFunction(() => [...document.querySelectorAll("button")].some((b) => b.textContent.trim() === "Revoke sensor"), { timeout: 5000 });
+    await p.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Revoke sensor").click());
+    await new Promise((r) => setTimeout(r, 1200));
+    await p.click('[role="tab"][id="ns-tab-devices"]');
+    await new Promise((r) => setTimeout(r, 300));
+    const devText = await pageText(p);
+    assert.ok(!devText.includes("10.20.0.5") && !devText.includes("Warehouse sensor"), "revoked sensor's hosts and name are gone from Devices");
+    assert.ok(devText.includes("192.168.0.1"), "remaining sensor's devices still listed");
+    await p.close();
+
+    // Rename: the latest-result card shows the new name after the inventory refetch.
+    reset();
+    p = await newPage(1440);
+    await open(p, "/internal-security?tab=sensors");
+    assert.ok((await pageText(p)).includes("Completed") , "latest result present");
+    await p.click('button[aria-label="Rename Office sensor"]');
+    await p.waitForFunction(() => [...document.querySelectorAll("label")].some((l) => l.textContent.trim() === "Sensor Name" && l.htmlFor && document.getElementById(l.htmlFor)?.value === "Office sensor"), { timeout: 5000 });
+    await p.evaluate(() => { const l = [...document.querySelectorAll("label")].find((x) => x.textContent.trim() === "Sensor Name"); const i = document.getElementById(l.htmlFor); i.focus(); i.select(); });
+    await p.keyboard.type("HQ sensor");
+    await p.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "SAVE NAME").click());
+    await new Promise((r) => setTimeout(r, 1500));
+    const text = await pageText(p);
+    assert.ok(text.includes("by HQ sensor") && !text.includes("by Office sensor"), `latest result shows the new name: ${text.replace(/\s+/g, " ").slice(0, 900)}`);
+    await p.close();
+  });
 
   await step("tab title, sidebar label and palette label say Internal Security", async () => {
     reset();

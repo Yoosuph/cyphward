@@ -120,7 +120,7 @@ export default function DevicesTab({
                                 type="button"
                                 className="inline-flex items-center gap-1 font-medium text-ink hover:text-accent"
                                 aria-expanded={isOpen}
-                                aria-controls={detailId}
+                                aria-controls={isOpen ? detailId : undefined}
                                 aria-label={`${isOpen ? 'Hide' : 'Show'} service banners for ${row.host.ip}`}
                                 onClick={() => setExpanded(prev => ({ ...prev, [row.key]: !prev[row.key] }))}
                               >

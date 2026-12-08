@@ -242,7 +242,7 @@ def create_sensor(
                 if not entitled or live_max <= 0:
                     raise HTTPException(
                         403,
-                        "Network Scanner (internal network & Active Directory sensor) is included on the Scale and Enterprise plans.",
+                        "Internal Security (internal network & Active Directory sensor) is included on the Scale and Enterprise plans.",
                     )
                 cur.execute(
                     "SELECT count(*) AS n FROM network_sensors WHERE org_id = %s AND status <> 'revoked'",
@@ -913,7 +913,7 @@ def enroll_sensor(payload: contracts.EnrollPayload) -> Dict[str, Any]:
                 if susp_status in ("suspended", "deleted"):
                     raise HTTPException(403, "Organization is not active.")
                 if not entitled or live_max <= 0:
-                    raise HTTPException(403, "Network Scanner is not enabled for this organization's plan.")
+                    raise HTTPException(403, "Internal Security is not enabled for this organization's plan.")
 
                 cur.execute(
                     """
@@ -1379,7 +1379,7 @@ def ingest_cli_run(sensor: Dict[str, Any], report: contracts.ScanReportPayload) 
                     if susp_status == "suspended":
                         raise HTTPException(409, "Organization is suspended; scan ingestion is paused.")
                     if not entitled:
-                        raise HTTPException(409, "Network Scanner is not enabled for this organization's plan.")
+                        raise HTTPException(409, "Internal Security is not enabled for this organization's plan.")
                     if srow["status"] == "paused":
                         raise HTTPException(409, "Sensor is paused in Cyphward dashboard.")
 

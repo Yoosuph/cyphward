@@ -218,6 +218,8 @@ def test_dashboard_routes_enforce_plan_gating_rbac_no_store_and_kill_switch(clie
     inv_ok = client.get("/api/v1/network-scanner/inventory", headers=hdrs)
     assert inv_ok.status_code == 200, inv_ok.text
     assert inv_ok.json()["sensors"][0]["sensor_id"] == "s1"
+    assert inv_ok.headers["cache-control"] == "private, no-store"
+    assert client.get("/api/v1/network-scanner/inventory").status_code == 401
     ok = client.get("/api/v1/network-scanner/overview", headers=hdrs)
     assert ok.status_code == 200, ok.text
     body = ok.json()

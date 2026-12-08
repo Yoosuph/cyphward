@@ -290,6 +290,34 @@ export function useInternalSecurityData({
     if (hasOverview) void loadInventory();
   }, [hasOverview, loadInventory]);
 
+  // Inventory: refetch when the set of non-revoked sensors or any of their names changes (revoke, rename, new
+  // sensor), so the tiles, latest-result card and Devices tab do not keep showing a sensor that is gone or renamed.
+  // The initial value is skipped: the effect above already does the first load.
+  const sensorsKey = useMemo(
+    () =>
+      (overview?.sensors ?? [])
+        .filter(s => s.status !== 'revoked')
+        .map(s => `${s.id}:${s.name}`)
+        .sort()
+        .join('|'),
+    [overview],
+  );
+  const sensorsKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hasOverview) return;
+    const prev = sensorsKeyRef.current;
+    sensorsKeyRef.current = sensorsKey;
+    if (prev !== null && prev !== sensorsKey) void loadInventory();
+  }, [hasOverview, sensorsKey, loadInventory]);
+
+  // Only entries for sensors that are still present (not revoked) in the overview are shown, even before the
+  // refetch above lands.
+  const visibleInventory = useMemo<NetworkInventory | null>(() => {
+    if (inventory === null || overview === null) return inventory;
+    const live = new Set(overview.sensors.filter(s => s.status !== 'revoked').map(s => s.id));
+    return { ...inventory, sensors: inventory.sensors.filter(e => live.has(e.sensor_id)) };
+  }, [inventory, overview]);
+
   // Inventory: refetch whenever a run leaves queued/running. Statuses only move forward, so when the
   // overview and an open run detail disagree, the more advanced status wins. A run first seen already
   // finished (e.g. a CLI one-shot that started and ended between polls) also counts as a transition.
@@ -447,7 +475,7 @@ export function useInternalSecurityData({
 
     // Overview & page-level status
     overview,
-    inventory,
+    inventory: visibleInventory,
     /** The first inventory request has settled; `inventory` stays null after it only if that request failed. */
     inventoryLoaded,
     loading,

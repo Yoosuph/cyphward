@@ -42,7 +42,7 @@ from backend.app.network_scanner import contracts, store
 
 router = APIRouter(prefix="/api/v1/network-scanner", tags=["Network Scanner"])
 
-SCALE_DETAIL = "Network Scanner (internal network & Active Directory sensor) is included on the Scale and Enterprise plans."
+SCALE_DETAIL = "Internal Security (internal network & Active Directory sensor) is included on the Scale and Enterprise plans."
 _WRITE_LIMIT_PER_HOUR = 60
 _RUN_LIMIT_PER_HOUR = 60
 _REVOKE_LIMIT_PER_HOUR = 60
@@ -296,9 +296,11 @@ def network_scanner_overview(
 
 
 @router.get("/inventory")
-def network_scanner_inventory(org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, Any]:
+def network_scanner_inventory(response: Response, org: Dict[str, Any] = Depends(get_current_org)) -> Dict[str, Any]:
     """Return the latest finished and latest completed run (with hosts) for each active sensor."""
     _require_enabled_and_plan(org)
+    _set_no_store(response)
+    response.headers["Cache-Control"] = "private, no-store"
     return store.get_inventory(str(org["id"]))
 
 

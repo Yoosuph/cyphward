@@ -252,6 +252,7 @@ export default function InternalSecurity() {
 
   const atSensorCap = overview.active_sensor_count >= overview.max_sensors;
   const liveRun = hasLiveRun(overview.recent_runs);
+  const runningRun = overview.recent_runs.some(r => r.status === 'running');
 
   const addSensorButton = isAdmin && (
     <button
@@ -354,11 +355,10 @@ export default function InternalSecurity() {
             onSelectTab={selectTab}
           />
 
-          {liveRun ? (
-            <LiveScanPanel runs={overview.recent_runs} zone={zone} onInspect={openRunDetail} />
-          ) : (
-            <LatestResultCard inventory={inventory} openFindings={openFindings} zone={zone} />
-          )}
+          {liveRun && <LiveScanPanel runs={overview.recent_runs} zone={zone} onInspect={openRunDetail} />}
+          {/* Hidden only while a scan is actually running; runs that are merely queued (e.g. for an offline sensor)
+              keep the last result visible next to the live panel. */}
+          {!runningRun && <LatestResultCard inventory={inventory} openFindings={openFindings} zone={zone} />}
 
           {/* ── Navigation Tabs (WAI-ARIA tabs pattern) ───────────────────────── */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
