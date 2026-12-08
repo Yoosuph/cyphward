@@ -369,16 +369,14 @@ function InternalSecuritySkeleton() {
     <SkeletonRegion label="Internal Security" className="space-y-6 max-w-7xl mx-auto pb-12">
       <PageHead
         title="Internal Security"
-        note="Customer-controlled internal network and Active Directory sensor with zero inbound firewall ports."
-        actions={<SkActions widths={[96, 140]} />}
+        note="Internal network security for offices and servers, run by sensors you control."
+        actions={<SkActions widths={[96, 120]} />}
       />
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {[0, 1, 2, 3, 4].map(i => <SkBlock key={i} height={78} rounded="lg" />)}
       </div>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        {[0, 1, 2].map(i => <SkCard key={i} lines={2} />)}
-      </div>
-      <AppTableSkeleton columns={['Sensor', 'Status', 'Scope', 'Last Seen', 'Action']} rows={4} twoLine tableClass="sm:min-w-[680px]" />
+      <SkCard lines={2} />
+      <AppTableSkeleton columns={['IP address', 'Hostname', 'Open services', 'Sensor', 'Seen in scan']} rows={4} tableClass="sm:min-w-[680px]" />
     </SkeletonRegion>
   );
 }

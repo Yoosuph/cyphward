@@ -7,19 +7,22 @@ import { CARD, CATEGORY_LABELS, SEV_CHIP } from './shared';
 export default function ChecksTab({
   overview,
   active,
+  standalone = false,
 }: {
   overview: NetworkScannerOverview;
   active: boolean;
+  /** Shown outside the tab bar (first-run view): a plain labelled section instead of a tab panel. */
+  standalone?: boolean;
 }) {
   return (
     <>
       {/* ── TAB 3: CHECK CATALOG ───────────────────────────────────────────── */}
       {active && (
         <section
-          id="ns-panel-catalog"
-          role="tabpanel"
-          aria-labelledby="ns-tab-catalog"
-          tabIndex={0}
+          id="ns-panel-checks"
+          {...(standalone
+            ? { 'aria-label': 'Checks' }
+            : { role: 'tabpanel', 'aria-labelledby': 'ns-tab-checks', tabIndex: 0 })}
           className="space-y-4 focus:outline-none"
         >
           <h2 className="sr-only">Built-in Internal Security Check Catalog</h2>

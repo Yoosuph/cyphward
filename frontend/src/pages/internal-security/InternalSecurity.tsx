@@ -1,7 +1,11 @@
-import { useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
+  ArrowLeft,
+  ArrowUpRight,
   Cpu,
   History,
+  Network,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -15,8 +19,13 @@ import { useOrgZone } from '../../lib/orgZone';
 import { useOrgSuspended } from '../../lib/useOrgSuspended';
 import { GrowthGate, ReadOnlyNote } from '../compliance/shared';
 import ChecksTab from './ChecksTab';
+import DevicesTab from './DevicesTab';
 import IssuesTab from './IssuesTab';
+import LatestResultCard from './LatestResultCard';
+import LiveScanPanel from './LiveScanPanel';
+import RunScanButton from './RunScanButton';
 import ScanHistoryTab from './ScanHistoryTab';
+import SummaryStrip from './SummaryStrip';
 import SensorsSetupTab, {
   DowngradedSensorsSection,
   InstallPanel,
@@ -25,6 +34,7 @@ import SensorsSetupTab, {
   type InstallMethod,
 } from './SensorsSetupTab';
 import { CARD } from './shared';
+import { defaultTab, hasLiveRun } from './summary';
 import { useInternalSecurityData } from './useInternalSecurityData';
 
 /**
@@ -39,9 +49,27 @@ import { useInternalSecurityData } from './useInternalSecurityData';
  *   even while suspended or on downgraded/lapsed plans.
  */
 
-// `history` is a temporary home for the runs table split out of the sensors tab; Task 6 sets the final tabs.
-const TABS = ['sensors', 'history', 'findings', 'catalog'] as const;
+const TABS = ['issues', 'devices', 'history', 'sensors', 'checks'] as const;
 type TabId = (typeof TABS)[number];
+
+const TAB_META: Record<TabId, { label: string; icon: typeof Cpu }> = {
+  issues: { label: 'Issues', icon: ShieldAlert },
+  devices: { label: 'Devices & services', icon: Network },
+  history: { label: 'Scan history', icon: History },
+  sensors: { label: 'Sensors & setup', icon: Cpu },
+  checks: { label: 'Checks', icon: ShieldCheck },
+};
+
+/** Tab ids used before the redesign (old bookmarks and `/network-scanner?tab=…` redirects). */
+const LEGACY_TABS: Record<string, TabId> = { findings: 'issues', catalog: 'checks' };
+
+function parseTab(raw: string | null): TabId | null {
+  if (!raw) return null;
+  if ((TABS as readonly string[]).includes(raw)) return raw as TabId;
+  return LEGACY_TABS[raw] ?? null;
+}
+
+const PAGE_NOTE = 'Internal network security for offices and servers, run by sensors you control.';
 
 const V1_PREVIEW_HIGHLIGHTS = [
   'Single static Go binary for Linux (amd64/arm64), macOS (Apple Silicon/Intel), and Windows (.exe) — one-line SHA-256 verified install, zero dependencies, zero inbound firewall ports.',
@@ -54,24 +82,29 @@ export default function InternalSecurity() {
   const zone = useOrgZone();
   const suspended = useOrgSuspended();
 
-  // Active tab & view toggles
-  const [tab, setTab] = useState<TabId>('sensors');
+  // Selected tab lives in `?tab=` (replace, not push). Missing or unknown → defaultTab(); old ids are mapped.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get('tab');
+  const requestedTab = parseTab(rawTab);
   const [installTab, setInstallTab] = useState<InstallMethod>(detectDefaultInstallMethod);
 
-  // Add Sensor & Enrollment Wizard (opened from the header on any tab; rendered by SensorsSetupTab)
+  // Add Sensor & Enrollment Wizard (opened from the first-run view or Sensors & setup; rendered by SensorsSetupTab)
   const wizard = useEnrollmentWizard();
   const { setAddOpen, setNewSensorName, setCreateErr, setCreatedEnrollment } = wizard;
 
   const data = useInternalSecurityData({
-    findingsActive: tab === 'findings',
-    // The 30s refresh used to keep the sensors tab (which then held the runs table) fresh; it now
-    // also covers the split-out Scan history tab so the runs table behaves as before.
-    idlePollActive: tab === 'sensors' || tab === 'history',
+    // Until the default tab is written to the URL (right after the first load) findings wait one render.
+    findingsActive: requestedTab === 'issues',
+    // The summary strip, live scan panel and latest result show on every tab, so the 30s refresh runs on every
+    // tab while a sensor exists (the hook skips it when there are none).
+    idlePollActive: true,
     enrollmentWaiting: wizard.waiting,
   });
   const {
     isAdmin,
     overview,
+    inventory,
+    inventoryLoaded,
     loading,
     refreshing,
     error,
@@ -84,13 +117,51 @@ export default function InternalSecurity() {
     setShowDownloads,
     includeRevoked,
     setIncludeRevoked,
+    openRunDetail,
   } = data;
 
+  const openFindings = overview?.summary.open_findings ?? 0;
+  const firstRun = overview !== null && !overview.sensors.some(s => s.status !== 'revoked');
+  const fallbackTab: TabId =
+    openFindings > 0
+      ? 'issues'
+      : inventory
+        ? defaultTab(openFindings, inventory)
+        : overview?.recent_runs.some(r => r.status === 'completed')
+          ? 'devices'
+          : 'sensors';
+  const tab: TabId = requestedTab ?? fallbackTab;
+
+  const selectTab = useCallback(
+    (next: TabId) => {
+      setSearchParams(
+        prev => {
+          const params = new URLSearchParams(prev);
+          params.set('tab', next);
+          return params;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  // Write the resolved tab into the URL once, so the default stays put when polling changes the counts
+  // (e.g. a scan finishes with the first open issue while someone is reading Devices & services), and so
+  // old ids become the new ones. With no open issues the default depends on the inventory, so wait for it.
+  useEffect(() => {
+    if (!overview || firstRun) return;
+    if (requestedTab !== null && rawTab === requestedTab) return;
+    if (requestedTab === null && openFindings === 0 && !inventoryLoaded) return;
+    selectTab(requestedTab ?? fallbackTab);
+  }, [overview, firstRun, rawTab, requestedTab, openFindings, inventoryLoaded, fallbackTab, selectTab]);
+
   const tabRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
-    sensors: null,
+    issues: null,
+    devices: null,
     history: null,
-    findings: null,
-    catalog: null,
+    sensors: null,
+    checks: null,
   });
 
   const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
@@ -102,9 +173,16 @@ export default function InternalSecurity() {
     if (nextIdx !== null) {
       e.preventDefault();
       const nextTab = TABS[nextIdx];
-      setTab(nextTab);
+      selectTab(nextTab);
       tabRefs.current[nextTab]?.focus();
     }
+  };
+
+  const openAddSensor = () => {
+    setCreatedEnrollment(null);
+    setCreateErr(null);
+    setNewSensorName('');
+    setAddOpen(true);
   };
 
   // ── Loading, Disabled & Plan Gate States ────────────────────────────────
@@ -113,10 +191,7 @@ export default function InternalSecurity() {
   if (disabledFlag) {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-12">
-        <PageHead
-          title="Internal Security"
-          note="Customer-controlled internal LAN & Active Directory sensor."
-        />
+        <PageHead title="Internal Security" note={PAGE_NOTE} />
         <div className={`${CARD} p-6 space-y-2`}>
           <p className="eyebrow">NOT ENABLED</p>
           <p className="text-sm text-soft">
@@ -130,10 +205,7 @@ export default function InternalSecurity() {
   if (gated) {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-12">
-        <PageHead
-          title="Internal Security"
-          note="Customer-controlled internal LAN & Active Directory sensor — runs inside your private network with zero inbound firewall ports."
-        />
+        <PageHead title="Internal Security" note={PAGE_NOTE} />
         <GrowthGate what="Internal Security (internal network & Active Directory sensor)" plan="Scale" />
 
         <section className={`${CARD} p-6 space-y-4`}>
@@ -161,10 +233,7 @@ export default function InternalSecurity() {
   if (error || !overview) {
     return (
       <div className="space-y-6 max-w-7xl mx-auto pb-12">
-        <PageHead
-          title="Internal Security"
-          note="Customer-controlled internal LAN & Active Directory sensor."
-        />
+        <PageHead title="Internal Security" note={PAGE_NOTE} />
         <ErrorPanel
           title="We could not load Internal Security"
           message={error ?? 'The Internal Security service did not respond.'}
@@ -175,23 +244,34 @@ export default function InternalSecurity() {
   }
 
   const atSensorCap = overview.active_sensor_count >= overview.max_sensors;
+  const liveRun = hasLiveRun(overview.recent_runs);
+
+  const addSensorButton = isAdmin && (
+    <button
+      type="button"
+      disabled={suspended || atSensorCap}
+      title={
+        suspended
+          ? 'Organization is suspended'
+          : atSensorCap
+            ? `Plan sensor limit reached (${overview.active_sensor_count}/${overview.max_sensors})`
+            : 'Register a new network sensor'
+      }
+      onClick={openAddSensor}
+      className="btn btn-solid inline-flex items-center gap-1.5"
+    >
+      <Plus size={14} aria-hidden="true" />
+      <span>{firstRun ? 'ADD FIRST SENSOR' : 'ADD SENSOR'}</span>
+    </button>
+  );
 
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+    <div className="space-y-6 max-w-7xl mx-auto pb-12" data-testid="internal-security-page">
       <PageHead
         title="Internal Security"
-        note="Customer-controlled internal network & Active Directory sensor — runs inside your private LAN with zero inbound firewall ports and zero account-lockout risk."
+        note={PAGE_NOTE}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowDownloads(v => !v)}
-              aria-expanded={showDownloads}
-              className="btn btn-ghost inline-flex items-center gap-1.5"
-            >
-              <Terminal size={14} aria-hidden="true" />
-              <span>INSTALL SENSOR</span>
-            </button>
             <button
               type="button"
               onClick={() => {
@@ -204,28 +284,8 @@ export default function InternalSecurity() {
               <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
               <span>REFRESH</span>
             </button>
-            {isAdmin && (
-              <button
-                type="button"
-                disabled={suspended || atSensorCap}
-                title={
-                  suspended
-                    ? 'Organization is suspended'
-                    : atSensorCap
-                      ? `Plan sensor limit reached (${overview.active_sensor_count}/${overview.max_sensors})`
-                      : 'Register a new network sensor'
-                }
-                onClick={() => {
-                  setCreatedEnrollment(null);
-                  setCreateErr(null);
-                  setNewSensorName('');
-                  setAddOpen(true);
-                }}
-                className="btn btn-solid inline-flex items-center gap-1.5"
-              >
-                <Plus size={14} aria-hidden="true" />
-                <span>ADD SENSOR</span>
-              </button>
+            {isAdmin && !firstRun && (
+              <RunScanButton overview={overview} loadOverview={loadOverview} suspended={suspended} />
             )}
           </div>
         }
@@ -233,142 +293,176 @@ export default function InternalSecurity() {
 
       {!isAdmin && <ReadOnlyNote />}
 
-      {/* ── KPI Strip ──────────────────────────────────────────────────────── */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3" aria-live="polite">
-        <div className={`${CARD} p-4`}>
-          <p className="eyebrow">SENSORS</p>
-          <p className="mt-1.5 text-2xl font-display font-medium">
-            {overview.summary.sensors_online}
-            <span className="text-sm text-soft font-normal mono"> / {overview.summary.sensors_total}</span>
-          </p>
-          <p className="text-[11px] mono text-soft mt-1">
-            Online · Plan cap {overview.active_sensor_count}/{overview.max_sensors}
-          </p>
-        </div>
-
-        <div className={`${CARD} p-4`}>
-          <p className="eyebrow">OPEN FINDINGS</p>
-          <p className="mt-1.5 text-2xl font-display font-medium">{overview.summary.open_findings}</p>
-          <p className="text-[11px] mono text-soft mt-1">
-            {overview.summary.accepted_findings} accepted · {overview.summary.resolved_findings} resolved
-          </p>
-        </div>
-
-        <div className={`${CARD} p-4`}>
-          <p className="eyebrow">CRITICAL</p>
-          <p className={`mt-1.5 text-2xl font-display font-medium ${overview.summary.critical_findings > 0 ? 'text-bad' : ''}`}>
-            {overview.summary.critical_findings}
-          </p>
-          <p className="text-[11px] mono text-soft mt-1">SMBv1, Redis, Docker, MongoDB</p>
-        </div>
-
-        <div className={`${CARD} p-4`}>
-          <p className="eyebrow">HIGH</p>
-          <p className={`mt-1.5 text-2xl font-display font-medium ${overview.summary.high_findings > 0 ? 'text-warn' : ''}`}>
-            {overview.summary.high_findings}
-          </p>
-          <p className="text-[11px] mono text-soft mt-1">SMB signing, LDAP, RDP, Panels</p>
-        </div>
-
-        <div className={`${CARD} p-4 col-span-2 lg:col-span-1`}>
-          <p className="eyebrow">SCAN RUNS</p>
-          <p className="mt-1.5 text-2xl font-display font-medium">{overview.summary.total_runs}</p>
-          <p className="text-[11px] mono text-soft mt-1">CLI one-shot &amp; daemon runs</p>
-        </div>
-      </div>
-
-      <InstallPanel
-        open={showDownloads}
-        overview={overview}
-        installTab={installTab}
-        setInstallTab={setInstallTab}
-      />
-
-      {/* ── Navigation Tabs (WAI-ARIA compliant) ──────────────────────────── */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-        <div role="tablist" aria-label="Internal Security views" className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'sensors' as const, label: `Sensors & Runs (${overview.sensors.length})`, icon: Cpu },
-              { id: 'history' as const, label: 'Scan history', icon: History },
-              { id: 'findings' as const, label: `Findings (${overview.summary.open_findings} open)`, icon: ShieldAlert },
-              { id: 'catalog' as const, label: `Check Catalog (${overview.checks_catalog.length})`, icon: ShieldCheck },
-            ]
-          ).map((item, idx) => {
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                ref={el => {
-                  tabRefs.current[item.id] = el;
-                }}
-                id={`ns-tab-${item.id}`}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                aria-controls={`ns-panel-${item.id}`}
-                tabIndex={active ? 0 : -1}
-                onKeyDown={e => handleTabKeyDown(e, idx)}
-                onClick={() => setTab(item.id)}
-                className={`px-3.5 py-2 rounded-md text-xs mono inline-flex items-center gap-1.5 border transition-colors ${
-                  active
-                    ? 'border-accent/60 bg-accent/10 text-ink font-medium'
-                    : 'border-transparent text-soft hover:text-ink hover:bg-inset/60'
-                }`}
+      {firstRun ? (
+        // ── First run: no sensors yet. Only the setup flow; Checks stays reachable through a link. ──
+        tab === 'checks' ? (
+          <Link
+            to={{ search: '?tab=sensors' }}
+            replace
+            className="text-xs mono text-accent hover:underline inline-flex items-center gap-1 min-h-[36px]"
+          >
+            <ArrowLeft size={13} aria-hidden="true" /> BACK TO SENSOR SETUP
+          </Link>
+        ) : (
+          <div className="space-y-4" data-testid="is-first-run">
+            <section aria-labelledby="is-first-run-title" className={`${CARD} p-5 sm:p-6 space-y-4`}>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1 max-w-2xl">
+                  <p className="eyebrow flex items-center gap-1.5">
+                    <Cpu size={12} className="text-accent" aria-hidden="true" />
+                    GET STARTED
+                  </p>
+                  <h2 id="is-first-run-title" className="text-lg font-medium text-ink">
+                    Set up your first sensor
+                  </h2>
+                  <p className="text-sm text-soft">
+                    Register your first sensor to generate a 15-minute single-use enrollment token, then run cyphward-sensor inside your private network.
+                  </p>
+                  {!isAdmin && (
+                    <p className="text-xs text-soft">Ask an owner or admin of your organization to register the first sensor.</p>
+                  )}
+                </div>
+                {addSensorButton}
+              </div>
+              <Link
+                to={{ search: '?tab=checks' }}
+                replace
+                className="text-xs mono text-accent hover:underline inline-flex items-center gap-1 min-h-[36px]"
               >
-                <item.icon size={13} aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
+                SEE THE CHECKS A SENSOR RUNS <ArrowUpRight size={13} aria-hidden="true" />
+              </Link>
+            </section>
+            <InstallPanel open overview={overview} installTab={installTab} setInstallTab={setInstallTab} />
+          </div>
+        )
+      ) : (
+        <>
+          <SummaryStrip overview={overview} inventory={inventory} zone={zone} onSelectTab={selectTab} />
 
-        {tab === 'sensors' && (
-          <label className="inline-flex items-center gap-2 text-xs mono text-soft cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeRevoked}
-              onChange={e => setIncludeRevoked(e.target.checked)}
-              className="rounded border-line"
-            />
-            <span>Show revoked sensors</span>
-          </label>
-        )}
-      </div>
+          {liveRun ? (
+            <LiveScanPanel runs={overview.recent_runs} zone={zone} onInspect={openRunDetail} />
+          ) : (
+            <LatestResultCard inventory={inventory} openFindings={openFindings} zone={zone} />
+          )}
 
-      {/* ── TAB 1: SENSORS & SETUP (drawers: add sensor wizard, queue scan, rename) ── */}
+          {/* ── Navigation Tabs (WAI-ARIA tabs pattern) ───────────────────────── */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+            <div role="tablist" aria-label="Internal Security views" className="flex flex-wrap items-center gap-1.5">
+              {TABS.map((id, idx) => {
+                const active = tab === id;
+                const Icon = TAB_META[id].icon;
+                return (
+                  <button
+                    key={id}
+                    ref={el => {
+                      tabRefs.current[id] = el;
+                    }}
+                    id={`ns-tab-${id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    aria-controls={`ns-panel-${id}`}
+                    tabIndex={active ? 0 : -1}
+                    onKeyDown={e => handleTabKeyDown(e, idx)}
+                    onClick={() => selectTab(id)}
+                    className={`px-3.5 py-2 rounded-md text-xs mono inline-flex items-center gap-1.5 border transition-colors ${
+                      active
+                        ? 'border-accent/60 bg-accent/10 text-ink font-medium'
+                        : 'border-transparent text-soft hover:text-ink hover:bg-inset/60'
+                    }`}
+                  >
+                    <Icon size={13} aria-hidden="true" />
+                    <span>{TAB_META[id].label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Both the sensors table and the runs table can include revoked sensors. */}
+            {(tab === 'sensors' || tab === 'history') && (
+              <label className="inline-flex items-center gap-2 text-xs mono text-soft cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeRevoked}
+                  onChange={e => setIncludeRevoked(e.target.checked)}
+                  className="rounded border-line"
+                />
+                <span>Show revoked sensors</span>
+              </label>
+            )}
+          </div>
+        </>
+      )}
+
+      {/*
+        The tab components stay mounted in the same position in both layouts: their drawers (wizard, queue, rename,
+        run, finding) must survive the switch from the first-run view to the dashboard when the first sensor is
+        created mid-wizard. Each renders its panel only while active.
+      */}
+
+      {/* ── SENSORS & SETUP (drawers: add sensor wizard, queue scan, rename) ── */}
       <SensorsSetupTab
         data={data}
         overview={overview}
-        active={tab === 'sensors'}
+        active={!firstRun && tab === 'sensors'}
         isAdmin={isAdmin}
         suspended={suspended}
         zone={zone}
         wizard={wizard}
+        header={
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-xs mono text-soft">
+                Plan limit: {overview.active_sensor_count} of {overview.max_sensors} sensors in use
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDownloads(v => !v)}
+                  aria-expanded={showDownloads}
+                  className="btn btn-ghost inline-flex items-center gap-1.5"
+                >
+                  <Terminal size={14} aria-hidden="true" />
+                  <span>INSTALL SENSOR</span>
+                </button>
+                {addSensorButton}
+              </div>
+            </div>
+            <InstallPanel
+              open={showDownloads}
+              overview={overview}
+              installTab={installTab}
+              setInstallTab={setInstallTab}
+            />
+          </>
+        }
       />
 
-      {/* ── TAB 2: SCAN HISTORY (drawer: run detail) ──────────────────────── */}
+      {/* ── SCAN HISTORY (drawer: run detail) ─────────────────────────────── */}
       <ScanHistoryTab
         data={data}
         overview={overview}
-        active={tab === 'history'}
+        active={!firstRun && tab === 'history'}
         isAdmin={isAdmin}
         suspended={suspended}
         zone={zone}
       />
 
-      {/* ── TAB 3: FINDINGS (drawer: finding detail) ──────────────────────── */}
+      {/* ── ISSUES (drawer: finding detail) ───────────────────────────────── */}
       <IssuesTab
         data={data}
         overview={overview}
-        active={tab === 'findings'}
+        active={!firstRun && tab === 'issues'}
         isAdmin={isAdmin}
         suspended={suspended}
         zone={zone}
       />
 
-      {/* ── TAB 4: CHECK CATALOG ──────────────────────────────────────────── */}
-      <ChecksTab overview={overview} active={tab === 'catalog'} />
+      {/* ── DEVICES & SERVICES ────────────────────────────────────────────── */}
+      <DevicesTab inventory={inventory} active={!firstRun && tab === 'devices'} zone={zone} />
+
+      {/* ── CHECKS (also reachable from the first-run view) ───────────────── */}
+      <ChecksTab overview={overview} active={tab === 'checks'} standalone={firstRun} />
     </div>
   );
 }

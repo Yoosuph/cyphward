@@ -69,9 +69,9 @@ export default function IssuesTab({
       {/* ── TAB 2: FINDINGS ────────────────────────────────────────────────── */}
       {active && (
         <section
-          id="ns-panel-findings"
+          id="ns-panel-issues"
           role="tabpanel"
-          aria-labelledby="ns-tab-findings"
+          aria-labelledby="ns-tab-issues"
           tabIndex={0}
           className="space-y-4 focus:outline-none"
         >

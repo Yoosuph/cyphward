@@ -33,7 +33,8 @@ import { FINDINGS_PAGE_SIZE } from './shared';
  *
  * The caller tells the hook what is on screen so the existing polling rules keep working:
  * 3s while a scan is running, 10s while scans are only queued, 5s while the enrollment wizard waits
- * for a new sensor, 30s while sensors/runs are on screen.
+ * for a new sensor, 30s otherwise while `idlePollActive` (the page passes true whenever a sensor exists,
+ * because the summary strip, live scan panel and latest result now show on every tab).
  */
 
 function sanitizeNoteForApi(raw: string): string | null {
@@ -56,7 +57,7 @@ function isActiveRunStatus(status: NetworkRunStatus | undefined): boolean {
 export interface InternalSecurityDataOptions {
   /** The findings view is on screen: load findings, and reload them after a refresh or a status change. */
   findingsActive?: boolean;
-  /** Sensors or scan runs are on screen: refresh every 30s while any sensor exists. */
+  /** Sensor or run data is on screen: refresh every 30s while any sensor exists. */
   idlePollActive?: boolean;
   /** The enrollment wizard is waiting for a newly created sensor to connect: refresh every 5s. */
   enrollmentWaiting?: boolean;
@@ -80,6 +81,9 @@ export function useInternalSecurityData({
   const [disabledFlag, setDisabledFlag] = useState(false);
   const [downgradedSensors, setDowngradedSensors] = useState<NetworkSensor[]>([]);
   const [inventory, setInventory] = useState<NetworkInventory | null>(null);
+  // True once the first inventory request has settled (success or failure), so the page can tell
+  // "still loading" from "unavailable" and pick its default tab only once.
+  const [inventoryLoaded, setInventoryLoaded] = useState(false);
 
   // View toggles that the overview load reads or sets
   const [showDownloads, setShowDownloads] = useState(false);
@@ -198,6 +202,8 @@ export function useInternalSecurityData({
       if (seq === inventorySeqRef.current) setInventory(data);
     } catch {
       // Keep the last good inventory; the rest of the page is unaffected.
+    } finally {
+      if (seq === inventorySeqRef.current) setInventoryLoaded(true);
     }
   }, []);
 
@@ -281,6 +287,10 @@ export function useInternalSecurityData({
   // Inventory: refetch whenever a run leaves queued/running. Statuses only move forward, so when the
   // overview and an open run detail disagree, the more advanced status wins. A run first seen already
   // finished (e.g. a CLI one-shot that started and ended between polls) also counts as a transition.
+  // This can over-fire: toggling "Show revoked sensors" brings revoked sensors' finished runs into view, closing a
+  // run drawer for a run outside `recent_runs` drops it from the map, and reload() may fetch the inventory and then
+  // see a transition in the overview it just loaded. Every extra fetch is a harmless read: loadInventory's sequence
+  // ref keeps only the latest response, so the worst case is one redundant request.
   useEffect(() => {
     const current = new Map<string, NetworkRunStatus>();
     const note = (run: NetworkScanRun) => {
@@ -344,7 +354,11 @@ export function useInternalSecurityData({
     return () => window.clearInterval(id);
   }, [pollIntervalMs, loadOverview, runDrawerId, fetchRunDetail]);
 
-  /** Manual refresh (header REFRESH button): overview with a toast on failure, findings when shown, inventory. */
+  /**
+   * Manual refresh (header REFRESH button): overview with a toast on failure, findings when shown, inventory.
+   * The transition effect above may fetch the inventory a second time if the refreshed overview shows a run
+   * that just finished; the later response wins, so the duplicate is harmless.
+   */
   const reload = useCallback(async () => {
     const tasks: Promise<void>[] = [loadOverview(true, true)];
     if (findingsActive) tasks.push(loadFindings());
@@ -425,6 +439,8 @@ export function useInternalSecurityData({
     // Overview & page-level status
     overview,
     inventory,
+    /** The first inventory request has settled; `inventory` stays null after it only if that request failed. */
+    inventoryLoaded,
     loading,
     refreshing,
     /** Human-readable load error (not set for the disabled or plan-gated states). */

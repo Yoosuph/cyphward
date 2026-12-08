@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -227,8 +227,8 @@ export function buildEnrollSnippets(
 }
 
 /**
- * Add Sensor & Enrollment Wizard state. Held by the page shell (the header ADD SENSOR button opens it
- * from any tab, and the data hook polls every 5s while it waits) and rendered by SensorsSetupTab.
+ * Add Sensor & Enrollment Wizard state. Held by the page shell (the first-run view and the Sensors & setup
+ * tab both open it, and the data hook polls every 5s while it waits) and rendered by SensorsSetupTab.
  */
 export function useEnrollmentWizard() {
   const [addOpen, setAddOpen] = useState(false);
@@ -340,7 +340,6 @@ export function DowngradedSensorsSection({
   loadOverview: InternalSecurityData['loadOverview'];
 }) {
   const { busySensorId, handleRevoke } = useSensorRowActions(loadOverview);
-  const downgradedSensors = sensors;
   return (
     <section className={`${CARD} p-6 space-y-4`}>
       <div>
@@ -351,7 +350,7 @@ export function DowngradedSensorsSection({
         </p>
       </div>
       <div className="space-y-2">
-        {downgradedSensors.map(sensor => {
+        {sensors.map(sensor => {
           const chip = CONNECTIVITY_CHIP[sensor.connectivity] || CONNECTIVITY_CHIP.offline;
           return (
             <div key={sensor.id} className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-md border border-line bg-inset/40">
@@ -382,7 +381,7 @@ export function DowngradedSensorsSection({
   );
 }
 
-/** "Install sensor" panel (toggled from the page header; shown above the tabs on every tab). */
+/** "Install sensor" panel: always open in the first-run setup view; toggled inside the Sensors & setup tab otherwise. */
 export function InstallPanel({
   open,
   overview,
@@ -395,7 +394,6 @@ export function InstallPanel({
   setInstallTab: (method: InstallMethod) => void;
 }) {
   const toast = useToast();
-  const showDownloads = open;
   const unixInstallCmd =
     overview.downloads.installers?.unix_cmd || 'curl -fsSL https://cyphward.com/install-sensor.sh | sh';
   const unixServiceInstallCmd =
@@ -408,7 +406,7 @@ export function InstallPanel({
   return (
     <>
       {/* ── Sensor Install & Binary Download Panel ────────────────────────── */}
-      {showDownloads && (
+      {open && (
         <section className={`${CARD} p-5 space-y-4`} aria-label="Install cyphward-sensor">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -603,6 +601,7 @@ export default function SensorsSetupTab({
   suspended,
   zone,
   wizard,
+  header,
 }: {
   data: InternalSecurityData;
   overview: NetworkScannerOverview;
@@ -611,6 +610,8 @@ export default function SensorsSetupTab({
   suspended: boolean;
   zone: string;
   wizard: EnrollmentWizard;
+  /** Rendered at the top of the panel (the page passes the Add sensor / Install sensor actions and the install panel). */
+  header?: ReactNode;
 }) {
   const toast = useToast();
   const { loadOverview, openRunDetail } = data;
@@ -781,6 +782,8 @@ export default function SensorsSetupTab({
           tabIndex={0}
           className="space-y-6 focus:outline-none"
         >
+          {header}
+
           {/* Sensors table */}
           <section className="space-y-3">
             <h2 id={sensorsTableCaptionId} className="text-sm font-medium mono uppercase tracking-wider text-soft">
