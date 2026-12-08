@@ -337,7 +337,13 @@ export default function InternalSecurity() {
         )
       ) : (
         <>
-          <SummaryStrip overview={overview} inventory={inventory} zone={zone} onSelectTab={selectTab} />
+          <SummaryStrip
+            overview={overview}
+            inventory={inventory}
+            inventoryLoaded={inventoryLoaded}
+            zone={zone}
+            onSelectTab={selectTab}
+          />
 
           {liveRun ? (
             <LiveScanPanel runs={overview.recent_runs} zone={zone} onInspect={openRunDetail} />

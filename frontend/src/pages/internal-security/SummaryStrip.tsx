@@ -22,11 +22,14 @@ const OUTCOME_LABEL: Record<LastScanOutcome, string> = {
 export default function SummaryStrip({
   overview,
   inventory,
+  inventoryLoaded,
   zone,
   onSelectTab,
 }: {
   overview: NetworkScannerOverview;
   inventory: NetworkInventory | null;
+  /** The first inventory request has settled; a null inventory after that means it could not be loaded. */
+  inventoryLoaded: boolean;
   zone: string;
   onSelectTab: (tab: SummaryTabTarget) => void;
 }) {
@@ -35,8 +38,22 @@ export default function SummaryStrip({
   const hasCompleted = inventory !== null && inventory.sensors.some(e => e.latest_completed_run);
   const lastScanKnown = inventory !== null && tiles.lastScanOutcome !== 'none';
 
+  // Issue count of the newest finished run, for the "N issues found" outcome (same ordering as summaryTiles).
+  let newest: { ms: number; issues: number } | null = null;
+  for (const entry of inventory?.sensors ?? []) {
+    const fin = entry.latest_finished_run;
+    if (!fin) continue;
+    const parsed = fin.completed_at ? Date.parse(fin.completed_at) : NaN;
+    const ms = Number.isFinite(parsed) ? parsed : -Infinity;
+    if (!newest || ms > newest.ms) newest = { ms, issues: fin.findings_summary.total };
+  }
+  const newestIssues = newest?.issues ?? 0;
   const outcomeLabel =
-    tiles.lastScanOutcome === 'clean' && tiles.openIssues > 0 ? 'No new issues found' : OUTCOME_LABEL[tiles.lastScanOutcome];
+    tiles.lastScanOutcome === 'clean' && tiles.openIssues > 0
+      ? 'No new issues found'
+      : tiles.lastScanOutcome === 'issues' && newestIssues > 0
+        ? `${newestIssues} ${newestIssues === 1 ? 'issue' : 'issues'} found`
+        : OUTCOME_LABEL[tiles.lastScanOutcome];
   const outcomeTone =
     tiles.lastScanOutcome === 'failed' || tiles.lastScanOutcome === 'issues'
       ? 'text-bad'
@@ -79,7 +96,7 @@ export default function SummaryStrip({
         <p className={label}>Last scan</p>
         <p className={value}>{lastScanKnown ? timeAgo(tiles.lastScanAt, iso => fmtDayZone(iso, zone)) : '—'}</p>
         <p className={`${note} ${lastScanKnown ? outcomeTone : ''}`}>
-          {inventory === null ? 'Loading results…' : outcomeLabel}
+          {inventory === null ? (inventoryLoaded ? 'Results not available right now' : 'Loading results…') : outcomeLabel}
         </p>
       </button>
 

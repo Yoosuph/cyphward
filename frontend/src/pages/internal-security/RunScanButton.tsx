@@ -54,7 +54,9 @@ export default function RunScanButton({
     try {
       await queueNetworkScanRun(sensor.id, {});
       toast(`Queued scan for "${sensor.name}". Watching live progress…`);
-      void loadOverview(true, false, true);
+      // Not a background poll: a poll already in flight predates the POST, and this reload must not be skipped,
+      // or the live panel (and the disabled state) could wait for the next 30s poll.
+      void loadOverview(true, false);
     } catch (err) {
       toast(humanError(err, 'Could not queue scan run.'));
     } finally {
