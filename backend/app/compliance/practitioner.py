@@ -151,11 +151,14 @@ def _as_written(text: str, found: str) -> str:
     for i, toks in enumerate(folded):  # a stem inside one word ("noncompliant")
         if any(found in t for t in toks):
             return clean(words[i])
-    for size in range(1, len(words) + 1):  # a stem spelled across pieces ("compl iant", "c.o.m.p.l.i.a.n.t")
-        for start in range(len(words) - size + 1):
-            joined = "".join(t for f in folded[start:start + size] for t in f)
-            if joined.startswith(found):
-                return clean(" ".join(words[start:start + size]))
+    for start in range(len(words)):  # a stem spelled across pieces ("compl iant", "c.o.m.p.l.i.a.n.t")
+        joined = ""
+        for end in range(start, len(words)):
+            joined += "".join(folded[end])
+            if len(joined) >= len(found):
+                if joined.startswith(found):
+                    return clean(" ".join(words[start:end + 1]))
+                break
     return "that wording"
 
 
@@ -172,7 +175,10 @@ def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required
         raise TextError(f"{field} must be at most {limit} characters.")
     word = violation(text)
     if word:
-        raise TextError(guidance.format(word=_as_written(text, word)))
+        shown = _as_written(text, word)
+        if len(shown) > 40:  # keep the whole message short enough for the form to show it
+            shown = shown[:39] + "…"
+        raise TextError(guidance.format(word=shown))
     return text
 
 
