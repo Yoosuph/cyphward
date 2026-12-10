@@ -205,6 +205,12 @@ def test_pass_plus_not_applicable_yields_present():
 
 # ── Status overview, Starter gating, and Snapshot freezing ──────────────────
 
+class _FrozenDatetime(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return NOW if tz is None else NOW.astimezone(tz)
+
+
 def test_overview_maps_cloud_observed_and_gates_starter(monkeypatch):
     ctx = {
         "domains": [],
@@ -221,6 +227,8 @@ def test_overview_maps_cloud_observed_and_gates_starter(monkeypatch):
             ],
         },
     }
+    # The checks are stamped NOW; pin the overview's clock to it so freshness windows don't expire with real time.
+    monkeypatch.setattr(compliance_status, "datetime", _FrozenDatetime)
     monkeypatch.setattr(config, "INTERNAL_POSTURE_ENABLED", True)
     monkeypatch.setattr(compliance_status, "_context", lambda org_id: ctx)
     monkeypatch.setattr(compliance_status, "_findings", lambda org_id, ids: {})
