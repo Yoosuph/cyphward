@@ -722,7 +722,7 @@ def test_inventory_reports_latest_finished_and_completed_runs_per_sensor(env, mo
     client, hdrs, urls, world = env["client"], env["hdrs"], env["urls"], env["world"]
     sid_a, key_a = _create_and_enroll(client, hdrs, "A Sensor")
     a_hdrs = {"Authorization": f"Bearer {key_a}"}
-    sid_b, _key_b = _create_and_enroll(client, hdrs, "B Revoked Sensor")
+    sid_b, key_b = _create_and_enroll(client, hdrs, "B Revoked Sensor")
 
     # Clean completed run with fewer stored hosts than discovered -> truncated host list.
     report = _sample_report(effective_ports=[445], findings=[])
@@ -742,7 +742,12 @@ def test_inventory_reports_latest_finished_and_completed_runs_per_sensor(env, mo
         json={"error_message": "scan aborted"},
     ).status_code == 200
 
-    # Revoked sensor must not be listed.
+    # Revoked sensor must not be listed, even though it has a completed run.
+    assert client.post(
+        "/api/v1/network-scanner/sensor/runs/ingest",
+        headers={"Authorization": f"Bearer {key_b}"},
+        json=_sample_report(),
+    ).status_code == 200
     assert client.delete(f"/api/v1/network-scanner/sensors/{sid_b}", headers=hdrs).status_code == 200
 
     # Another org with its own sensor and run must never leak.
@@ -765,16 +770,20 @@ def test_inventory_reports_latest_finished_and_completed_runs_per_sensor(env, mo
         other_tok = sessions.issue_session(other_profile)["access_token"]
         other_hdrs = {"Authorization": f"Bearer {other_tok}", "X-Organization-Id": other_org}
         other_sid, other_key = _create_and_enroll(client, other_hdrs, "Other Org Sensor")
+        # Every discovered host is stored -> the host list is not truncated.
+        complete = _sample_report()
+        complete["hosts_discovered"] = len(complete["hosts"])
         assert client.post(
             "/api/v1/network-scanner/sensor/runs/ingest",
             headers={"Authorization": f"Bearer {other_key}"},
-            json=_sample_report(),
+            json=complete,
         ).status_code == 200
 
         resp = client.get("/api/v1/network-scanner/inventory", headers=hdrs)
         assert resp.status_code == 200, resp.text
         sensors = resp.json()["sensors"]
         assert [s["sensor_id"] for s in sensors] == [sid_a]
+        assert sid_b not in resp.text
         assert other_sid not in resp.text
         entry = sensors[0]
         assert entry["sensor_name"] == "A Sensor"
@@ -789,6 +798,9 @@ def test_inventory_reports_latest_finished_and_completed_runs_per_sensor(env, mo
         other_inv = client.get("/api/v1/network-scanner/inventory", headers=other_hdrs).json()["sensors"]
         assert [s["sensor_id"] for s in other_inv] == [other_sid]
         assert other_inv[0]["latest_finished_run"]["status"] == "completed"
+        other_done = other_inv[0]["latest_completed_run"]
+        assert len(other_done["hosts"]) == other_done["hosts_discovered"] == 1
+        assert other_done["hosts_truncated"] is False
     finally:
         with _admin(urls) as conn:
             conn.execute("DELETE FROM network_sensors WHERE org_id = %s", (other_org,))
