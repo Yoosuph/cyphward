@@ -18,7 +18,7 @@ import { InternalSecuritySkeleton } from '../../components/skeletons/RouteSkelet
 import { useOrgZone } from '../../lib/orgZone';
 import { useOrgSuspended } from '../../lib/useOrgSuspended';
 import { GrowthGate, ReadOnlyNote } from '../compliance/shared';
-import ChecksTab from './ChecksTab';
+import CheckCatalog from './CheckCatalog';
 import DevicesTab from './DevicesTab';
 import IssuesTab from './IssuesTab';
 import LatestResultCard from './LatestResultCard';
@@ -50,7 +50,7 @@ import { useInternalSecurityData } from './useInternalSecurityData';
  *   even while suspended or on downgraded/lapsed plans.
  */
 
-const TABS = ['issues', 'devices', 'history', 'sensors', 'checks'] as const;
+const TABS = ['issues', 'devices', 'history', 'sensors'] as const;
 type TabId = (typeof TABS)[number];
 
 const TAB_META: Record<TabId, { label: string; icon: typeof Cpu }> = {
@@ -58,11 +58,10 @@ const TAB_META: Record<TabId, { label: string; icon: typeof Cpu }> = {
   devices: { label: 'Devices & services', icon: Network },
   history: { label: 'Scan history', icon: History },
   sensors: { label: 'Sensors & setup', icon: Cpu },
-  checks: { label: 'Checks', icon: ShieldCheck },
 };
 
 /** Tab ids used before the redesign (old bookmarks and `/network-scanner?tab=…` redirects). */
-const LEGACY_TABS: Record<string, TabId> = { findings: 'issues', catalog: 'checks' };
+const LEGACY_TABS: Record<string, TabId> = { findings: 'issues', catalog: 'sensors', checks: 'sensors' };
 
 function parseTab(raw: string | null): TabId | null {
   if (!raw) return null;
@@ -168,7 +167,6 @@ export default function InternalSecurity() {
     devices: null,
     history: null,
     sensors: null,
-    checks: null,
   });
 
   const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
@@ -304,16 +302,7 @@ export default function InternalSecurity() {
       <ScanStatusAnnouncer runs={overview.recent_runs} />
 
       {firstRun ? (
-        // ── First run: no sensors yet. Only the setup flow; Checks stays reachable through a link. ──
-        tab === 'checks' ? (
-          <Link
-            to={{ search: '?tab=sensors' }}
-            replace
-            className="text-xs mono text-accent hover:underline inline-flex items-center gap-1 min-h-[36px]"
-          >
-            <ArrowLeft size={13} aria-hidden="true" /> BACK TO SENSOR SETUP
-          </Link>
-        ) : (
+        // ── First run: no sensors yet. Only the setup flow, and what a sensor checks. ──
           <div className="space-y-4" data-testid="is-first-run">
             <section aria-labelledby="is-first-run-title" className={`${CARD} p-5 sm:p-6 space-y-4`}>
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -334,17 +323,10 @@ export default function InternalSecurity() {
                 </div>
                 {addSensorButton}
               </div>
-              <Link
-                to={{ search: '?tab=checks' }}
-                replace
-                className="text-xs mono text-accent hover:underline inline-flex items-center gap-1 min-h-[36px]"
-              >
-                SEE THE CHECKS A SENSOR RUNS <ArrowUpRight size={13} aria-hidden="true" />
-              </Link>
             </section>
             <InstallPanel open overview={overview} installTab={installTab} setInstallTab={setInstallTab} />
+            <CheckCatalog overview={overview} />
           </div>
-        )
       ) : (
         <>
           <SummaryStrip
@@ -476,8 +458,8 @@ export default function InternalSecurity() {
       {/* ── DEVICES & SERVICES ────────────────────────────────────────────── */}
       <DevicesTab inventory={inventory} active={!firstRun && tab === 'devices'} zone={zone} />
 
-      {/* ── CHECKS (also reachable from the first-run view) ───────────────── */}
-      <ChecksTab overview={overview} active={tab === 'checks'} standalone={firstRun} />
+      {/* ── WHAT THE SENSOR CHECKS (collapsed, under Sensors & setup) ───────── */}
+      {!firstRun && tab === 'sensors' && <CheckCatalog overview={overview} />}
     </div>
   );
 }

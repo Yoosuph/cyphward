@@ -177,6 +177,20 @@ try {
       await p.close();
     });
 
+    await step(`${W}: no Checks tab; old ?tab=checks lands on Sensors & setup with the collapsed check list`, async () => {
+      reset();
+      const p = await newPage(width);
+      await open(p, "/network-scanner?tab=checks");
+      const labels = await p.evaluate(() => [...document.querySelectorAll('[role="tab"]')].map((t) => t.textContent.trim()));
+      assert.deepEqual(labels, ["Issues", "Devices & services", "Scan history", "Sensors & setup"], `tabs: ${labels}`);
+      assert.equal(await selectedTab(p), "Sensors & setup");
+      assert.ok(await exists(p, 'details[data-testid="is-check-catalog"]'), "check list under Sensors & setup");
+      assert.equal(await p.evaluate(() => document.querySelector('[data-testid="is-check-catalog"]').open), false, "collapsed by default");
+      await p.click('[data-testid="is-check-catalog"] summary');
+      assert.ok((await pageText(p)).includes("Weak remote login service"), "expanding shows the checks");
+      await p.close();
+    });
+
     await step(`${W}: clean scan, no open issues`, async () => {
       reset();
       const p = await newPage(width);
@@ -317,6 +331,7 @@ try {
       const p = await newPage(width);
       await open(p, "/internal-security");
       assert.ok((await pageText(p)).includes("Set up your first sensor"));
+      assert.ok(await exists(p, '[data-testid="is-check-catalog"]'), "first-run view shows what a sensor checks");
       assert.equal(await exists(p, '[data-testid="is-summary-strip"]'), false, "no summary strip");
       assert.equal(await exists(p, '[data-testid="is-latest-result"]'), false, "no latest result");
       await noVerdicts(p, W);
