@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { ArrowLeft, Search, ShieldAlert, ShieldCheck } from 'lucide-react';
 import Drawer from '../../components/Drawer';
 import StatusChip from '../../components/StatusChip';
-import { EmptyPanel } from '../../components/ui/StatePanels';
+import { EmptyPanel, ErrorPanel } from '../../components/ui/StatePanels';
 import type {
   NetworkFindingCategory,
   NetworkFindingSeverity,
@@ -32,6 +32,8 @@ export default function IssuesTab({
   const {
     findingsData,
     findingsLoading,
+    findingsError,
+    loadFindings,
     fStatus,
     setFStatus,
     fSeverity,
@@ -160,7 +162,14 @@ export default function IssuesTab({
             </div>
           </div>
 
-          {findingsData === null ? (
+          {findingsData === null && findingsError && !findingsLoading ? (
+            // The first load failed: say so and offer a retry, never the skeleton or the empty state.
+            <ErrorPanel
+              title="Could not load internal findings"
+              message={findingsError}
+              onRetry={() => void loadFindings()}
+            />
+          ) : findingsData === null ? (
             // Findings have never loaded: keep the skeleton rather than flash the empty state.
             <div className={`${CARD} p-8 text-center text-xs mono text-soft`}>Loading internal findings…</div>
           ) : findingsData.findings.length === 0 ? (

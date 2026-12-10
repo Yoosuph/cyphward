@@ -98,6 +98,8 @@ try {
       return json(request, 200, { sensor: target });
     }
     if (path.endsWith("/network-scanner/findings")) {
+      state.findingsFetches = (state.findingsFetches || 0) + 1;
+      if (state.findingsFail) return json(request, 500, { detail: "Internal Server Error" });
       const body = { findings: state.findings, total: state.findings.length,
         counts: { critical: 0, high: state.open, medium: 0, low: 0, info: 0, open: state.open, accepted: 0, resolved: 0 } };
       if (state.findingsDelayMs) return void setTimeout(() => json(request, 200, body), state.findingsDelayMs);
@@ -234,6 +236,34 @@ try {
       assert.equal(await selectedTab(p), "Issues");
       await p.waitForFunction(() => document.body.innerText.includes("Telnet reachable on host 1"), { timeout: 5000 });
       assert.equal(await p.evaluate(() => window.__sawEmptyFindings), false, "empty state flashed before findings loaded");
+      await p.close();
+    });
+
+    await step(`${W}: a failed first findings load shows an error panel whose retry recovers`, async () => {
+      reset(); withOpen(2); state.findingsFail = true;
+      const p = await newPage(width);
+      await open(p, "/internal-security");
+      assert.equal(await selectedTab(p), "Issues");
+      const panel = '#ns-panel-issues [data-testid="state-error"]';
+      await p.waitForSelector(panel, { timeout: 5000 });
+      const issuesText = () => p.evaluate(() => document.querySelector("#ns-panel-issues")?.innerText || "");
+      let t = await issuesText();
+      assert.ok(t.includes("Could not load internal findings"), `error title missing in: ${t.slice(0, 400)}`);
+      assert.ok(!t.includes("Loading internal findings"), "skeleton must not stay up after the load failed");
+      assert.ok(!t.includes("No internal findings match these filters"), "empty state must not stand in for an error");
+      assert.ok(!/internal server error/i.test(t), "server wording for a 5xx must not reach the screen");
+      const retry = await p.$(`${panel} button`);
+      assert.ok(retry, "retry button");
+      assert.equal((await p.evaluate((b) => b.textContent.trim(), retry)), "Try again");
+      const before = state.findingsFetches;
+      state.findingsFail = false;
+      await retry.click();
+      await p.waitForFunction(() => document.querySelector("#ns-panel-issues")?.innerText.includes("Telnet reachable on host 1"), { timeout: 5000 });
+      assert.ok(state.findingsFetches > before, "retry refetched findings");
+      t = await issuesText();
+      assert.equal(await exists(p, panel), false, "error panel gone after a successful retry");
+      assert.ok(!t.includes("Loading internal findings") && !t.includes("No internal findings match these filters"), "no skeleton or empty state after recovery");
+      await noVerdicts(p, W);
       await p.close();
     });
 
