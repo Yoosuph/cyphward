@@ -246,10 +246,11 @@ func (e *existingEnrollment) label() string {
 	return fmt.Sprintf("%q", name)
 }
 
-// renameFn and saveCredentialsFn are overridable in tests.
+// renameFn, saveCredentialsFn and saveConfigFn are overridable in tests.
 var (
 	renameFn          = os.Rename
 	saveCredentialsFn = config.SaveCredentials
+	saveConfigFn      = config.Save
 )
 
 // newEnrollClient is overridable in tests.
@@ -394,13 +395,22 @@ func performEnroll(opts enrollOptions) (enrollResult, error) {
 				_ = os.Remove(p)
 			}
 		}
+		var stranded []string // backups that could not be moved back
 		for i := len(backups) - 1; i >= 0; i-- {
-			if rerr := os.Rename(backups[i][1], backups[i][0]); rerr == nil {
+			if rerr := renameFn(backups[i][1], backups[i][0]); rerr == nil {
 				step("Restored previous %s", filepath.Base(backups[i][0]))
+			} else {
+				step("Could not restore previous %s (%v); it is still backed up at %s", filepath.Base(backups[i][0]), rerr, backups[i][1])
+				stranded = append(stranded, backups[i][1]+" -> "+backups[i][0])
 			}
 		}
-		return enrollResult{}, fmt.Errorf("%w\nThe new sensor %q (id %s) was enrolled but could not be saved on this machine; "+
-			"revoke it in the dashboard (Network Scanner > Sensors) and run setup again with a new token", err, resp.Name, resp.SensorID)
+		msg := fmt.Sprintf("\nThe new sensor %q (id %s) was enrolled but could not be saved on this machine; "+
+			"revoke it in the dashboard (Network Scanner > Sensors) and run setup again with a new token", resp.Name, resp.SensorID)
+		if len(stranded) > 0 {
+			msg += "\nThe previous sensor's files could not be put back. Move them back by hand:\n  " + strings.Join(stranded, "\n  ") +
+				"\nor revoke the previous sensor by hand in the dashboard (Network Scanner > Sensors): setup will not find it to retire it"
+		}
+		return enrollResult{}, fmt.Errorf("%w%s", err, msg)
 	}
 
 	if opts.BackupExisting {
@@ -427,7 +437,7 @@ func performEnroll(opts enrollOptions) (enrollResult, error) {
 	}
 
 	cfg.SensorName = resp.Name
-	if err := config.Save(cfgPath, cfg); err != nil {
+	if err := saveConfigFn(cfgPath, cfg); err != nil {
 		return fail(err)
 	}
 
@@ -537,11 +547,7 @@ func cmdSetup(args []string) error {
 		}
 		step("Installing and starting the background service...")
 		if err := service.Install(serviceExe, res.ConfigPath, res.CredsPath, strings.TrimSpace(*svcUser)); err != nil {
-			if prev != nil {
-				return fmt.Errorf("sensor enrolled, but background service install failed: %w\n"+
-					"The previous sensor %s was not retired; its files are backed up next to %s", err, prev.label(), res.ConfigPath)
-			}
-			return fmt.Errorf("sensor enrolled, but background service install failed: %w", err)
+			return serviceInstallFailedError(err, prev, res, strings.TrimSpace(*svcUser), runtime.GOOS)
 		}
 		step("Background service is running.")
 		retireReplacedSensor(prev, res.Response.SensorID, res.Config.APIURL)
@@ -563,6 +569,33 @@ func cmdSetup(args []string) error {
 	}
 	fmt.Println("  Or run an immediate one-shot scan: cyphward-sensor scan")
 	return nil
+}
+
+// serviceInstallFailedError explains a background-service install failure after a successful enrollment:
+// the new sensor is saved, so the fix is to install the service again, never to re-run setup.
+func serviceInstallFailedError(err error, prev *existingEnrollment, res enrollResult, svcUser, goos string) error {
+	cfgArg := res.ConfigPath
+	if strings.ContainsAny(cfgArg, " \t") {
+		cfgArg = `"` + cfgArg + `"`
+	}
+	retry := "cyphward-sensor service install --config " + cfgArg
+	if svcUser != "" {
+		retry += " --user " + svcUser
+	}
+	switch goos {
+	case "windows":
+		retry = "from an elevated (Administrator) PowerShell: " + retry
+	case "linux":
+		retry = "sudo " + retry
+	}
+	next := "Fix the cause above, then install the service for this sensor: " + retry
+	if prev != nil {
+		next += fmt.Sprintf("\nThe previous sensor %s was not retired; its files are backed up next to %s (*.bak-*). "+
+			"Once the new sensor shows Online, revoke the previous one in the dashboard (Network Scanner > Sensors).", prev.label(), res.ConfigPath)
+	}
+	next += "\nDo not re-run setup --replace for this: it would enroll another sensor and retire the one just enrolled."
+	return fmt.Errorf("sensor %q (id %s) enrolled, but background service install failed: %w\n%s",
+		res.Response.Name, res.Response.SensorID, err, next)
 }
 
 func cmdEnroll(args []string) error {
