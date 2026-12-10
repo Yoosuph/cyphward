@@ -8,10 +8,10 @@ export default function CheckCatalog({ overview }: { overview: NetworkScannerOve
   const checks = overview.checks_catalog;
   return (
     <details className={`${CARD} group`} data-testid="is-check-catalog">
-      <summary className="cursor-pointer list-none px-4 py-3 min-h-[44px] flex items-center gap-2 text-sm text-ink">
+      <summary className="cursor-pointer list-none [&::-webkit-details-marker]:hidden px-4 py-3 min-h-[44px] flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink">
         <ShieldCheck size={15} className="text-ok shrink-0" aria-hidden="true" />
         <span>What does the sensor check?</span>
-        <span className="mono text-xs text-soft">({checks.length} checks)</span>
+        <span className="mono text-xs text-soft whitespace-nowrap">({checks.length} checks)</span>
         <span className="ml-auto mono text-xs text-accent group-open:hidden">SHOW</span>
         <span className="ml-auto mono text-xs text-accent hidden group-open:inline">HIDE</span>
       </summary>
