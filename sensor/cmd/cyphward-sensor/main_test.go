@@ -411,7 +411,7 @@ func TestSetupReplaceRollbackReportsBackupsItCannotRestore(t *testing.T) {
 	}
 	msg := err.Error()
 	for _, want := range append([]string{"22222222-2222-4222-8222-222222222222", "could not be put back", "Move them back by hand",
-		"revoke the previous sensor by hand"}, backups...) {
+		"revoke the previous sensor by hand", "Internal Security > Sensors & setup"}, backups...) {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error %q should mention %q", msg, want)
 		}
@@ -438,34 +438,56 @@ func TestServiceInstallFailedErrorExplainsNextSteps(t *testing.T) {
 	}
 	prev := &existingEnrollment{Name: "ARCH_LINUX", Credentials: config.Credentials{SensorID: "11111111-1111-4111-8111-111111111111"}}
 
-	err := serviceInstallFailedError(cause, prev, res, "svc", "linux")
+	err := serviceInstallFailedError(cause, prev, res, "/usr/local/bin/cyphward-sensor", "svc", "linux")
 	if !errors.Is(err, cause) {
 		t.Fatalf("the install error must be wrapped, got %v", err)
 	}
 	msg := err.Error()
 	for _, want := range []string{
 		`"ARCH_LINUX v2 100%"`, "22222222-2222-4222-8222-222222222222", "systemctl enable failed",
-		"sudo cyphward-sensor service install --config /etc/cyphward-sensor/sensor-config.yaml --user svc",
+		"sudo /usr/local/bin/cyphward-sensor service install --config /etc/cyphward-sensor/sensor-config.yaml --user svc",
 		"11111111-1111-4111-8111-111111111111", "not retired", "backed up next to /etc/cyphward-sensor/sensor-config.yaml",
-		"Do not re-run setup --replace",
+		"Internal Security > Sensors & setup", "Do not re-run setup --replace",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("error %q should mention %q", msg, want)
 		}
 	}
-	if strings.Contains(msg, "%!") {
-		t.Fatalf("formatting directive leaked into %q", msg)
+	if strings.Contains(msg, "%!") || strings.Contains(msg, "Network Scanner") {
+		t.Fatalf("unexpected text in %q", msg)
 	}
 
 	res.ConfigPath = `C:\ProgramData\Cyphward\Sensor\sensor-config.yaml`
-	win := serviceInstallFailedError(cause, nil, res, "", "windows").Error()
-	if !strings.Contains(win, `elevated (Administrator) PowerShell: cyphward-sensor service install --config C:\ProgramData\Cyphward\Sensor\sensor-config.yaml`) ||
+	win := serviceInstallFailedError(cause, nil, res, `C:\Program Files\Cyphward\Sensor\cyphward-sensor.exe`, "", "windows").Error()
+	if !strings.Contains(win, `elevated (Administrator) PowerShell: & "C:\Program Files\Cyphward\Sensor\cyphward-sensor.exe" service install --config C:\ProgramData\Cyphward\Sensor\sensor-config.yaml`) ||
 		strings.Contains(win, "sudo") || strings.Contains(win, "--user") || strings.Contains(win, "previous sensor") {
 		t.Fatalf("unexpected windows message %q", win)
 	}
+	plainWin := serviceInstallFailedError(cause, nil, res, `C:\Cyphward\cyphward-sensor.exe`, "", "windows").Error()
+	if !strings.Contains(plainWin, `PowerShell: C:\Cyphward\cyphward-sensor.exe service install`) {
+		t.Fatalf("an unquoted windows path needs no call operator: %q", plainWin)
+	}
 
 	res.ConfigPath = "/home/my user/sensor-config.yaml"
-	if spaced := serviceInstallFailedError(cause, nil, res, "", "linux").Error(); !strings.Contains(spaced, `--config "/home/my user/sensor-config.yaml"`) {
-		t.Fatalf("a config path with spaces must be quoted: %q", spaced)
+	spaced := serviceInstallFailedError(cause, nil, res, "/opt/it's here/cyphward-sensor", "", "linux").Error()
+	if !strings.Contains(spaced, `sudo '/opt/it'\''s here/cyphward-sensor' service install --config '/home/my user/sensor-config.yaml'`) {
+		t.Fatalf("paths with spaces or quotes must be shell-quoted: %q", spaced)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	cases := []struct{ goos, in, want string }{
+		{"linux", "/usr/local/bin/cyphward-sensor", "/usr/local/bin/cyphward-sensor"},
+		{"linux", "/a b/c", "'/a b/c'"},
+		{"darwin", "/a$b", "'/a$b'"},
+		{"linux", "", "''"},
+		{"windows", `C:\x\y.exe`, `C:\x\y.exe`},
+		{"windows", `C:\Program Files (x86)\y.exe`, `"C:\Program Files (x86)\y.exe"`},
+		{"windows", `C:\a $b\"c`, "\"C:\\a `$b\\`\"c\""},
+	}
+	for _, c := range cases {
+		if got := shellQuote(c.goos, c.in); got != c.want {
+			t.Errorf("shellQuote(%q, %q) = %q, want %q", c.goos, c.in, got, c.want)
+		}
 	}
 }
