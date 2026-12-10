@@ -270,9 +270,9 @@ export default function ReviewerAccessTab({ zone }: { zone: string }) {
           <div>
             <label htmlFor="rv-purpose" className={FIELD_LABEL}>Purpose</label>
             <input id="rv-purpose" type="text" value={purpose} onChange={e => setPurpose(e.target.value)} maxLength={limits.purpose_max}
-                   className={FIELD_BOX} placeholder="For example: annual readiness review" />
+                   className={FIELD_BOX} placeholder="For example: Annual NDPA readiness review" />
             <p className="text-[11px] text-soft mt-1.5">
-              Say what the review is for, in a few words ({purpose.length}/{limits.purpose_max}). Do not include names or personal details of anyone else.
+              Say what the review is for, in a few words ({purpose.length}/{limits.purpose_max}). Do not use the word “compliance” or wording that reads as a result, and do not include names or personal details of anyone else.
             </p>
           </div>
           {formError && <p role="alert" className="text-xs mono text-warn" data-testid="grant-error">{formError}</p>}

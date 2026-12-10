@@ -1076,6 +1076,17 @@ ORDINARY = ["TLS certificate on the site was reviewed", "Board approval minutes 
             "Careful filing of records noted", "silicon form seen", "We will meet the DPO next week"]
 
 
+def test_a_compliance_purpose_is_refused_with_a_usable_message_and_the_suggestion_works(rw):
+    org, owner = rw.setup_org()
+    _, email = rw.make_user()
+    refused = rw.grant(org, owner, email, purpose="Annual NDPA compliance review")
+    assert refused.status_code == 422
+    assert "'compliance'" in refused.text and "Annual NDPA readiness review" in refused.text
+    assert "compiiance" not in refused.text
+    assert rw.w.rows("SELECT 1 FROM compliance_reviewer_grants WHERE org_id = %s", (org,)) == []
+    assert rw.grant(org, owner, email, purpose="Annual NDPA readiness review").status_code == 201
+
+
 @pytest.mark.parametrize("text", ADVERSARIAL)
 def test_disguised_conclusions_are_refused_in_every_free_text_field(rw, text):
     org, owner = rw.setup_org()

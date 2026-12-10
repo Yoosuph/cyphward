@@ -134,7 +134,38 @@ def safe_text(text: Optional[str]) -> Optional[str]:
     return WITHHELD if violation(text) else text
 
 
-def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required: bool = False) -> Optional[str]:
+def _as_written(text: str, found: str) -> str:
+    """The wording as the person typed it, for the error message (the check works on a folded spelling).
+
+    `found` is a whole folded token, a folded phrase, or a stem found inside a word or across split letters. Matching
+    is on whole tokens, never on a substring of an unrelated word; when nothing lines up, a neutral phrase is used."""
+    words = re.findall(r"\S+", text)
+    folded = [re.findall(r"[a-z0-9]+", skeleton(w)) for w in words]
+    def clean(raw: str) -> str:
+        return raw.strip(".,;:!?\"'()[]{}")
+    for size in range(1, 5):  # a whole token or a phrase of a few words
+        for start in range(len(words) - size + 1):
+            toks = [t for f in folded[start:start + size] for t in f]
+            if " ".join(toks) == found:
+                return clean(" ".join(words[start:start + size]))
+    for i, toks in enumerate(folded):  # a stem inside one word ("noncompliant")
+        if any(found in t for t in toks):
+            return clean(words[i])
+    for start in range(len(words)):  # a stem spelled across pieces ("compl iant", "c.o.m.p.l.i.a.n.t")
+        joined = ""
+        for end in range(start, len(words)):
+            joined += "".join(folded[end])
+            if len(joined) >= len(found):
+                if joined.startswith(found):
+                    return clean(" ".join(words[start:end + 1]))
+                break
+    return "that wording"
+
+
+def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required: bool = False,
+               guidance: str = GUIDANCE) -> Optional[str]:
+    """`guidance` is the refusal message, with {word} for the wording found (fields other than review notes say what
+    the field is for instead of describing a review)."""
     text = _CONTROL.sub("", value or "").strip()
     if not text:
         if required:
@@ -144,7 +175,10 @@ def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required
         raise TextError(f"{field} must be at most {limit} characters.")
     word = violation(text)
     if word:
-        raise TextError(GUIDANCE.format(word=word))
+        shown = _as_written(text, word)
+        if len(shown) > 40:  # keep the whole message short enough for the form to show it
+            shown = shown[:39] + "…"
+        raise TextError(guidance.format(word=shown))
     return text
 
 
