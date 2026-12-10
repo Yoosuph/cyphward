@@ -94,72 +94,36 @@ def _met_claim(tokens: List[str], i: int) -> bool:
     return False
 
 
-# "compliance" naming an ACTIVITY ("NDPA compliance review", "our compliance documents") is not a conclusion. Only the
-# owner's reviewer-grant purpose may use it, and only in that shape: followed by one of these nouns, and not after a
-# qualifier or a number ("full compliance", "in compliance", "non-compliance review", "100% compliance").
-_COMPLIANCE = _sk("compliance")
-COMPLIANCE_ACTIVITY_NEXT = {_sk(w) for w in (
-    "review", "reviews", "audit", "audits", "check", "checks", "assessment", "assessments", "documents",
-    "documentation", "programme", "program", "work", "officer", "team", "readiness", "questionnaire", "records")}
-COMPLIANCE_QUALIFIERS = {_sk(w) for w in (
-    "full", "fully", "total", "totally", "complete", "completely", "in", "non", "partial", "partially", "entire",
-    "perfect", "strict", "high", "good", "proper", "adequate", "ful", "100", "percent")}
-
-
-def _compliance_activity(tokens: List[str], i: int) -> bool:
-    if tokens[i] != _COMPLIANCE or i + 1 >= len(tokens) or tokens[i + 1] not in COMPLIANCE_ACTIVITY_NEXT:
-        return False
-    prev = tokens[i - 1] if i > 0 else None
-    return prev is None or (prev not in COMPLIANCE_QUALIFIERS and not prev.isdigit())
-
-
-def violation(text: str, compliance_activity: bool = False) -> Optional[str]:
-    """The banned wording found in this text, or None. Used when text is written and again when it is printed.
-
-    With `compliance_activity` (the owner's reviewer-grant purpose only), "compliance" is accepted where it names an
-    activity ("annual NDPA compliance review"). Every other use, every conclusion and every disguised form is still
-    refused."""
+def violation(text: str) -> Optional[str]:
+    """The banned wording found in this text, or None. Used when text is written and again when it is printed."""
     sk = skeleton(text)
     tokens = re.findall(r"[a-z0-9]+", sk)
     spaced = " ".join(tokens)
     for phrase in PHRASES:
         if re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", spaced):
             return phrase
-    exempt = {i for i in range(len(tokens)) if compliance_activity and _compliance_activity(tokens, i)}
     for i, token in enumerate(tokens):
-        if i in exempt:
-            continue
         if token in EXACT_TOKENS or TOKEN_FORMS.match(token) or token.startswith(TOKEN_PREFIXES) or _met_claim(tokens, i):
             return token
     # The core stems are claims wherever they sit inside ONE word ("noncompliant", "fullycompliant", "NDPAcompliant",
     # "uncertified", "precertified").
-    for i, token in enumerate(tokens):
-        if i in exempt:
-            continue
+    for token in tokens:
         for stem in CORE_STEMS:
             if stem in token:
                 return stem
     # "c o m p l i a n t", "compl iant", "com-pliant": letters split up by spaces or marks. A stem counts only where it
     # BEGINS at the start of a word, so words that merely contain one across a boundary ("Useful file references",
     # "silicon form") are left alone.
-    # An exempt word breaks the run, so its neighbours are never joined across it.
-    segments: List[List[str]] = [[]]
-    for i, token in enumerate(tokens):
-        if i in exempt:
-            segments.append([])
-        else:
-            segments[-1].append(token)
-    for segment in segments:
-        run, starts = "", set()
-        for token in segment:
-            starts.add(len(run))
-            run += token
-        for stem in RUN_STEMS:
-            at = run.find(stem)
-            while at != -1:
-                if at in starts:
-                    return stem
-                at = run.find(stem, at + 1)
+    run, starts = "", set()
+    for token in tokens:
+        starts.add(len(run))
+        run += token
+    for stem in RUN_STEMS:
+        at = run.find(stem)
+        while at != -1:
+            if at in starts:
+                return stem
+            at = run.find(stem, at + 1)
     return None
 
 
@@ -187,7 +151,7 @@ def _as_written(text: str, found: str) -> str:
     for i, toks in enumerate(folded):  # a stem inside one word ("noncompliant")
         if any(found in t for t in toks):
             return clean(words[i])
-    for size in range(2, 8):  # a stem spelled across several words ("compl iant")
+    for size in range(1, len(words) + 1):  # a stem spelled across pieces ("compl iant", "c.o.m.p.l.i.a.n.t")
         for start in range(len(words) - size + 1):
             joined = "".join(t for f in folded[start:start + size] for t in f)
             if joined.startswith(found):
@@ -196,7 +160,9 @@ def _as_written(text: str, found: str) -> str:
 
 
 def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required: bool = False,
-               compliance_activity: bool = False) -> Optional[str]:
+               guidance: str = GUIDANCE) -> Optional[str]:
+    """`guidance` is the refusal message, with {word} for the wording found (fields other than review notes say what
+    the field is for instead of describing a review)."""
     text = _CONTROL.sub("", value or "").strip()
     if not text:
         if required:
@@ -204,9 +170,9 @@ def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required
         return None
     if len(text) > limit:
         raise TextError(f"{field} must be at most {limit} characters.")
-    word = violation(text, compliance_activity)
+    word = violation(text)
     if word:
-        raise TextError(GUIDANCE.format(word=_as_written(text, word)))
+        raise TextError(guidance.format(word=_as_written(text, word)))
     return text
 
 

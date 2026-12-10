@@ -194,6 +194,10 @@ def _lock(conn, key: str) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
 
 
+# The purpose is held to the same wording rule as everything a reviewer writes, so it can never read as a result. The
+# message says what to write instead (owners naturally reach for "compliance review").
+PURPOSE_GUIDANCE = ("The purpose can't include '{word}' or other wording that reads as a result. Say what the review "
+                    "is for, for example \"Annual NDPA readiness review\" or \"Review of our privacy notice and records\".")
 GRANT_COLUMNS = "id, org_id, reviewer_email, purpose, granted_by, granted_at, expires_at, revoked_at, revoked_by"
 
 
@@ -207,9 +211,7 @@ def grant_access(org: Dict[str, Any], owner_id: str, email: str, days: int, purp
     if not MIN_DAYS <= int(days) <= MAX_DAYS:
         raise GrantError(f"Access can last from {MIN_DAYS} to {MAX_DAYS} days.")
     try:
-        # The purpose says why access is given ("annual NDPA compliance review"), so "compliance" naming an activity is
-        # accepted; conclusions ("compliant", "full compliance", "compliance achieved") are still refused.
-        text = practitioner.clean_text(purpose, "Purpose", PURPOSE_MAX, required=True, compliance_activity=True)
+        text = practitioner.clean_text(purpose, "Purpose", PURPOSE_MAX, required=True, guidance=PURPOSE_GUIDANCE)
     except practitioner.TextError as exc:
         raise GrantError(str(exc))
     org_id = str(org["id"])

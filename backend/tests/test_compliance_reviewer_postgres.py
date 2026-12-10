@@ -1076,17 +1076,15 @@ ORDINARY = ["TLS certificate on the site was reviewed", "Board approval minutes 
             "Careful filing of records noted", "silicon form seen", "We will meet the DPO next week"]
 
 
-def test_a_purpose_may_name_compliance_but_reviewer_notes_stay_strict(rw):
+def test_a_compliance_purpose_is_refused_with_a_usable_message_and_the_suggestion_works(rw):
     org, owner = rw.setup_org()
-    uid, email = rw.make_user()
-    resp = rw.grant(org, owner, email, purpose="Annual NDPA compliance review")
-    assert resp.status_code == 201, resp.text
-    assert rw.w.rows("SELECT purpose FROM compliance_reviewer_grants WHERE org_id = %s", (org,)) == [
-        {"purpose": "Annual NDPA compliance review"}]
-    refused = rw.grant(org, owner, email, purpose="Check the compliance score")
-    assert refused.status_code == 422 and "'compliance score'" in refused.text
-    a = SimpleNamespace(uid=uid, org=org)
-    assert _review(rw, a, outcome="reviewed_with_comments", comment="NDPA compliance review done").status_code == 422
+    _, email = rw.make_user()
+    refused = rw.grant(org, owner, email, purpose="Annual NDPA compliance review")
+    assert refused.status_code == 422
+    assert "'compliance'" in refused.text and "Annual NDPA readiness review" in refused.text
+    assert "compiiance" not in refused.text
+    assert rw.w.rows("SELECT 1 FROM compliance_reviewer_grants WHERE org_id = %s", (org,)) == []
+    assert rw.grant(org, owner, email, purpose="Annual NDPA readiness review").status_code == 201
 
 
 @pytest.mark.parametrize("text", ADVERSARIAL)

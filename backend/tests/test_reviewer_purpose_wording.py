@@ -1,58 +1,51 @@
-"""The owner's reviewer-grant purpose may name "compliance" as an activity; every conclusion is still refused."""
+"""The reviewer-grant purpose keeps the strict wording rule, and a refusal tells the owner what to write instead."""
 import pytest
 
 from backend.app.compliance import practitioner, reviewer
 
 
 def _purpose(text):
-    return practitioner.clean_text(text, "Purpose", reviewer.PURPOSE_MAX, required=True, compliance_activity=True)
+    return practitioner.clean_text(text, "Purpose", reviewer.PURPOSE_MAX, required=True, guidance=reviewer.PURPOSE_GUIDANCE)
 
 
-@pytest.mark.parametrize("text", [
-    "Annual NDPA compliance review",
-    "Compliance audit for 2026",
-    "DPO review of our compliance documents",
-    "NDPA-compliance review",
-    "Quarterly compliance check",
-    "Review our compliance programme",
-])
-def test_purposes_naming_compliance_as_an_activity_are_accepted(text):
-    assert practitioner.violation(text, compliance_activity=True) is None
+@pytest.mark.parametrize("text", ["Annual NDPA readiness review", "Review of our privacy notice and records",
+                                  "DPO review of our data protection documents", "Quarterly audit of NDPA obligations"])
+def test_ordinary_purposes_are_accepted(text):
     assert _purpose(text) == text
 
 
 @pytest.mark.parametrize("text", [
-    # conclusions and qualified uses of the word itself
-    "full compliance", "in compliance", "in full compliance with NDPA", "compliance with s.25", "compliance achieved",
-    "compliance confirmed", "compliance verified", "compliance attained", "compliance passed", "100% compliance",
-    "NDPA compliance: 100%", "compliance: yes", "Compliance ✅", "compliance ready", "compliance-ready",
-    "NDPA compliance met today", "non-compliance review", "non compliance found", "full compliance review",
-    "100% compliance review", "in compliance review", "compliance review met",
-    # phrases and disguises that were always refused
-    "Confirm we are compliant", "fully compliant", "Check the compliance score", "We found partial compliance",
-    "noncompliance review", "compl iance review", "c0mpliant now", "The organisation complies with section 25",
-    "certified readiness",
+    "Annual NDPA compliance review", "full compliance", "in compliance with NDPA", "95% compliance review",
+    "compliance audit passed", "compliance check ✅", "Confirm we are compliant", "Check the compliance score",
+    "non-compliance review", "c0mpliant now", "certified readiness",
 ])
-def test_conclusions_are_still_refused_in_the_purpose(text):
-    assert practitioner.violation(text, compliance_activity=True)
-    with pytest.raises(practitioner.TextError):
+def test_compliance_wording_is_refused_with_a_usable_message(text):
+    with pytest.raises(practitioner.TextError) as exc:
         _purpose(text)
-
-
-def test_every_other_field_stays_strict_about_compliance():
-    assert practitioner.violation("Annual NDPA compliance review")  # reviewer notes, clause notes, names, firms
-    assert practitioner.safe_text("NDPA compliance review") == practitioner.WITHHELD
+    message = str(exc.value)
+    assert message.startswith("The purpose can't include '")
+    assert "Annual NDPA readiness review" in message  # an example that is accepted
+    assert "compiian" not in message and "compiiance" not in message  # never the folded spelling
+    assert _purpose("Annual NDPA readiness review")
 
 
 @pytest.mark.parametrize("text, shown", [
+    ("Annual NDPA compliance review", "'compliance'"),
     ("Confirm we are compliant", "'compliant'"),
     ("Check the compliance score", "'compliance score'"),
     ("c0mpliant now", "'c0mpliant'"),
     ("Something was met", "'met'"),
     ("comp liance review", "'comp liance'"),
+    ("c.o.m.p.l.i.a.n.t", "'c.o.m.p.l.i.a.n.t'"),
+    ("comp-liant review", "'comp-liant'"),
 ])
 def test_the_refusal_names_the_words_as_typed(text, shown):
     with pytest.raises(practitioner.TextError) as exc:
         _purpose(text)
     assert shown in str(exc.value)
-    assert "compiian" not in str(exc.value) and "compiiance" not in str(exc.value)
+
+
+def test_review_notes_keep_their_own_message():
+    with pytest.raises(practitioner.TextError) as exc:
+        practitioner.clean_text("They are compliant", "Comment", required=True)
+    assert str(exc.value).startswith("Describe what you reviewed") and "'compliant'" in str(exc.value)
