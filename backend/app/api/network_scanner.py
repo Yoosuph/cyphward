@@ -132,7 +132,7 @@ def _require_enabled_and_plan(org: Dict[str, Any]) -> int:
 
 
 _SENSOR_VERSION_RE = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?\Z")
-_DEFAULT_INSTALLER_VERSION = "v0.3.1"
+_DEFAULT_INSTALLER_VERSION = "v0.3.2"
 
 
 def _downloads_info() -> Dict[str, Any]:

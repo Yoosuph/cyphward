@@ -4,7 +4,7 @@
 #   irm https://cyphward.com/install-sensor.ps1 | iex
 #
 # Optional environment overrides:
-#   $env:CYPHWARD_SENSOR_VERSION = 'v0.3.1'
+#   $env:CYPHWARD_SENSOR_VERSION = 'v0.3.2'
 #   $env:CYPHWARD_INSTALL_DIR    = 'C:\Program Files\Cyphward\Sensor'
 
 & {
@@ -138,7 +138,7 @@ public static extern System.IntPtr SendMessageTimeout(
     }
 
     $Repo = 'Yoosuph/cyphward'
-    $Version = if ($env:CYPHWARD_SENSOR_VERSION) { $env:CYPHWARD_SENSOR_VERSION.Trim() } else { 'v0.3.1' }
+    $Version = if ($env:CYPHWARD_SENSOR_VERSION) { $env:CYPHWARD_SENSOR_VERSION.Trim() } else { 'v0.3.2' }
     if ($Version -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$') {
         throw "Invalid CYPHWARD_SENSOR_VERSION '$Version' (expected e.g. v0.2.0)."
     }
