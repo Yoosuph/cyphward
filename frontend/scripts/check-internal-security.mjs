@@ -97,8 +97,14 @@ try {
       if (body.name) target.name = body.name;
       return json(request, 200, { sensor: target });
     }
-    if (path.endsWith("/network-scanner/findings")) return json(request, 200, { findings: state.findings, total: state.findings.length,
-      counts: { critical: 0, high: state.open, medium: 0, low: 0, info: 0, open: state.open, accepted: 0, resolved: 0 } });
+    if (path.endsWith("/network-scanner/findings")) {
+      state.findingsFetches = (state.findingsFetches || 0) + 1;
+      if (state.findingsFail) return json(request, 500, { detail: "Internal Server Error" });
+      const body = { findings: state.findings, total: state.findings.length,
+        counts: { critical: 0, high: state.open, medium: 0, low: 0, info: 0, open: state.open, accepted: 0, resolved: 0 } };
+      if (state.findingsDelayMs) return void setTimeout(() => json(request, 200, body), state.findingsDelayMs);
+      return json(request, 200, body);
+    }
     if (path.includes("/notifications")) return json(request, 200, { notifications: [], unread_count: 0 });
     if (path.includes("/platform/")) return json(request, 403, { detail: "no" });
     json(request, 200, {});
@@ -179,6 +185,7 @@ try {
       assert.ok(t.includes(CLEAN_SENTENCE), `clean sentence missing in: ${t.slice(0, 600)}`);
       assert.equal(await selectedTab(p), "Devices & services");
       assert.ok(await exists(p, '[data-testid="is-summary-strip"]'), "summary strip");
+      assert.equal(await exists(p, '[data-testid="is-summary-strip"] button p'), false, "summary tiles hold no <p> inside <button>");
       const row = await p.evaluate(() => document.querySelector('[data-testid="is-device-row"]')?.innerText || "");
       assert.ok(row.includes("192.168.0.1"), `device row: ${row}`);
       assert.ok(/53\s*\/\s*dns/.test(row) && /80\s*\/\s*http/.test(row), `device chips 53/dns and 80/http in: ${row}`);
@@ -207,12 +214,73 @@ try {
       const p = await newPage(width);
       await open(p, "/internal-security");
       const t = await pageText(p);
-      assert.ok(/2 issues from earlier scans are still open\./.test(t), `earlier-issues sentence missing in: ${t.slice(0, 600)}`);
+      assert.ok(/2 issues are still open across your network\./.test(t), `open-issues sentence missing in: ${t.slice(0, 600)}`);
+      assert.ok(!t.includes("from earlier scans"), "open issues are org-wide, not attributed to this sensor's earlier scans");
       assert.ok(!t.includes("No issues found"), "must not say No issues found");
       assert.equal(await selectedTab(p), "Issues");
       await noVerdicts(p, W);
       assert.ok((await overflow(p)) <= 0, `${W}: sideways scroll`);
       await p.close();
+    });
+
+    await step(`${W}: Issues tab never shows the empty state before findings first load`, async () => {
+      reset(); withOpen(2); state.findingsDelayMs = 1200;
+      const p = await newPage(width);
+      await p.evaluateOnNewDocument(() => {
+        window.__sawEmptyFindings = false;
+        new MutationObserver(() => {
+          if (document.body?.innerText.includes("No internal findings match these filters")) window.__sawEmptyFindings = true;
+        }).observe(document, { childList: true, subtree: true, characterData: true });
+      });
+      await open(p, "/internal-security");
+      assert.equal(await selectedTab(p), "Issues");
+      await p.waitForFunction(() => document.body.innerText.includes("Telnet reachable on host 1"), { timeout: 5000 });
+      assert.equal(await p.evaluate(() => window.__sawEmptyFindings), false, "empty state flashed before findings loaded");
+      await p.close();
+    });
+
+    await step(`${W}: a failed first findings load shows an error panel whose retry recovers`, async () => {
+      reset(); withOpen(2); state.findingsFail = true;
+      const p = await newPage(width);
+      await open(p, "/internal-security");
+      assert.equal(await selectedTab(p), "Issues");
+      const panel = '#ns-panel-issues [data-testid="state-error"]';
+      await p.waitForSelector(panel, { timeout: 5000 });
+      const issuesText = () => p.evaluate(() => document.querySelector("#ns-panel-issues")?.innerText || "");
+      let t = await issuesText();
+      assert.ok(t.includes("Could not load internal findings"), `error title missing in: ${t.slice(0, 400)}`);
+      assert.ok(!t.includes("Loading internal findings"), "skeleton must not stay up after the load failed");
+      assert.ok(!t.includes("No internal findings match these filters"), "empty state must not stand in for an error");
+      assert.ok(!/internal server error/i.test(t), "server wording for a 5xx must not reach the screen");
+      const retry = await p.$(`${panel} button`);
+      assert.ok(retry, "retry button");
+      assert.equal((await p.evaluate((b) => b.textContent.trim(), retry)), "Try again");
+      const before = state.findingsFetches;
+      state.findingsFail = false;
+      await retry.click();
+      await p.waitForFunction(() => document.querySelector("#ns-panel-issues")?.innerText.includes("Telnet reachable on host 1"), { timeout: 5000 });
+      assert.ok(state.findingsFetches > before, "retry refetched findings");
+      t = await issuesText();
+      assert.equal(await exists(p, panel), false, "error panel gone after a successful retry");
+      assert.ok(!t.includes("Loading internal findings") && !t.includes("No internal findings match these filters"), "no skeleton or empty state after recovery");
+      await noVerdicts(p, W);
+      await p.close();
+    });
+
+    await step(`${W}: Run scan trigger is disabled when every online sensor already has a live scan`, async () => {
+      reset(); withTwoSensors(); withLive("running");
+      state.runs = [run("r4", "s2", "Warehouse sensor", { status: "queued", completed_at: null }), ...state.runs];
+      const p = await newPage(width);
+      await open(p, "/internal-security");
+      const trigger = await p.evaluate(() => { const b = document.querySelector('[data-testid="is-run-scan"]'); return { disabled: b.disabled, title: b.title }; });
+      assert.deepEqual(trigger, { disabled: true, title: "A scan is already queued or running on every online sensor" });
+      await p.close();
+      // One sensor still free: the trigger stays enabled.
+      reset(); withTwoSensors(); withLive("running");
+      const q = await newPage(width);
+      await open(q, "/internal-security");
+      assert.equal(await q.evaluate(() => document.querySelector('[data-testid="is-run-scan"]').disabled), false, "enabled while a sensor is free");
+      await q.close();
     });
 
     await step(`${W}: running scan shows the live panel and hides the latest-result card`, async () => {

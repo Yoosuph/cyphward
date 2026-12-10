@@ -92,6 +92,8 @@ export function useInternalSecurityData({
   // Findings tab state (debounced search + pagination)
   const [findingsData, setFindingsData] = useState<NetworkFindingsResponse | null>(null);
   const [findingsLoading, setFindingsLoading] = useState(false);
+  // Message from the latest failed findings load; cleared by the next successful one.
+  const [findingsError, setFindingsError] = useState<string | null>(null);
   const [fStatus, setFStatus] = useState<NetworkFindingStatus | 'all'>('open');
   const [fSeverity, setFSeverity] = useState<NetworkFindingSeverity | ''>('');
   const [fCategory, setFCategory] = useState<NetworkFindingCategory | ''>('');
@@ -226,9 +228,12 @@ export function useInternalSecurityData({
         return;
       }
       setFindingsData(res);
+      setFindingsError(null);
     } catch (err) {
       if (seq !== findingsSeqRef.current) return;
-      toast(humanError(err, 'Could not load internal network findings.'));
+      const message = humanError(err, 'Could not load internal network findings.');
+      setFindingsError(message);
+      toast(message);
     } finally {
       if (seq === findingsSeqRef.current) {
         setFindingsLoading(false);
@@ -501,6 +506,7 @@ export function useInternalSecurityData({
     // Findings list
     findingsData,
     findingsLoading,
+    findingsError,
     fStatus,
     setFStatus,
     fSeverity,

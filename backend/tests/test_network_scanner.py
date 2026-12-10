@@ -225,19 +225,19 @@ def test_dashboard_routes_enforce_plan_gating_rbac_no_store_and_kill_switch(clie
     body = ok.json()
     assert body["max_sensors"] == 2
     assert len(body["checks_catalog"]) == 12
-    assert body["downloads"]["tag"] == "sensor-v0.3.1"
+    assert body["downloads"]["tag"] == "sensor-v0.3.2"
     assert len(body["downloads"]["binaries"]) == 5
     assert body["downloads"]["installers"]["unix_cmd"] == "curl -fsSL https://cyphward.com/install-sensor.sh | sh"
     assert body["downloads"]["installers"]["windows_cmd"] == "irm https://cyphward.com/install-sensor.ps1 | iex"
     assert "brew install" in body["downloads"]["installers"]["homebrew_cmd"]
 
     # Overriding NETWORK_SENSOR_RELEASE_VERSION propagates explicit version pinning to installer commands.
-    monkeypatch.setattr(config, "NETWORK_SENSOR_RELEASE_VERSION", "v0.3.2")
+    monkeypatch.setattr(config, "NETWORK_SENSOR_RELEASE_VERSION", "v0.3.3")
     overridden = ns_api._downloads_info()
-    assert overridden["tag"] == "sensor-v0.3.2"
-    assert "CYPHWARD_SENSOR_VERSION='v0.3.2'" in overridden["installers"]["unix_cmd"]
-    assert "CYPHWARD_SENSOR_VERSION='v0.3.2'" in overridden["installers"]["windows_cmd"]
-    monkeypatch.setattr(config, "NETWORK_SENSOR_RELEASE_VERSION", "v0.3.1")
+    assert overridden["tag"] == "sensor-v0.3.3"
+    assert "CYPHWARD_SENSOR_VERSION='v0.3.3'" in overridden["installers"]["unix_cmd"]
+    assert "CYPHWARD_SENSOR_VERSION='v0.3.3'" in overridden["installers"]["windows_cmd"]
+    monkeypatch.setattr(config, "NETWORK_SENSOR_RELEASE_VERSION", "v0.3.2")
 
     # CLI one-shot heartbeat mode and live progress payload validate cleanly.
     hb_cli = contracts.HeartbeatPayload.model_validate(

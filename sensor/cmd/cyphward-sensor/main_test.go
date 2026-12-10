@@ -286,8 +286,8 @@ func assertOldEnrollmentIntact(t *testing.T, dir string) {
 	if err != nil || creds.APIKey != "cws_old_key" {
 		t.Fatalf("previous credentials should be in place: %+v, %v", creds, err)
 	}
-	if _, err := config.Load(filepath.Join(dir, "sensor-config.yaml")); err != nil {
-		t.Fatalf("previous config should be in place: %v", err)
+	if cfg, err := config.Load(filepath.Join(dir, "sensor-config.yaml")); err != nil || cfg.SensorName != "ARCH_LINUX" {
+		t.Fatalf("previous config should be in place: %+v, %v", cfg, err)
 	}
 	if backups, _ := filepath.Glob(filepath.Join(dir, "*.bak-*")); len(backups) != 0 {
 		t.Fatalf("no backups should remain after a rollback, got %v", backups)
@@ -352,5 +352,142 @@ func TestSetupReplaceLeavesFilesUntouchedWhenEnrollFails(t *testing.T) {
 	assertOldEnrollmentIntact(t, dir)
 	if retires.Load() != 0 {
 		t.Fatalf("nothing must be retired when enrollment fails")
+	}
+}
+
+func TestSetupReplaceRollsBackWhenSavingConfigFails(t *testing.T) {
+	var retires atomic.Int32
+	srv := replaceTestServer(t, http.StatusOK, &retires)
+	orig := saveConfigFn
+	t.Cleanup(func() { saveConfigFn = orig })
+	var saveCalls int
+	saveConfigFn = func(path string, cfg config.Config) error {
+		saveCalls++
+		// Leave a partial file behind, as a failed write might, before reporting the error.
+		_ = os.WriteFile(path, []byte("partial"), 0o600)
+		return errors.New("read-only file system")
+	}
+
+	dir := t.TempDir()
+	cfgPath := writeTestEnrollment(t, dir, "ARCH_LINUX", "11111111-1111-4111-8111-111111111111", "cws_old_key")
+	t.Setenv("CYPHWARD_ENROLL_TOKEN", "cws_enroll_new")
+	err := cmdSetup([]string{"--replace", "--no-service", "--config", cfgPath, "--api", srv.URL, "--allow-cidr", "192.168.0.0/24"})
+	if err == nil || !strings.Contains(err.Error(), "read-only file system") || !strings.Contains(err.Error(), "22222222-2222-4222-8222-222222222222") {
+		t.Fatalf("expected a config save error naming the new sensor to revoke, got %v", err)
+	}
+	if saveCalls != 1 {
+		t.Fatalf("config save should be attempted once after the credentials were written, got %d", saveCalls)
+	}
+	// The new credentials were written before the config failed; rollback must put the old ones back.
+	assertOldEnrollmentIntact(t, dir)
+	if retires.Load() != 0 {
+		t.Fatalf("the old sensor must not be retired when the new config could not be saved")
+	}
+}
+
+func TestSetupReplaceRollbackReportsBackupsItCannotRestore(t *testing.T) {
+	var retires atomic.Int32
+	srv := replaceTestServer(t, http.StatusOK, &retires)
+	origSave, origRename := saveCredentialsFn, renameFn
+	t.Cleanup(func() { saveCredentialsFn, renameFn = origSave, origRename })
+	saveCredentialsFn = func(string, config.Credentials) error { return errors.New("disk full") }
+	renameFn = func(from, to string) error {
+		if strings.Contains(from, ".bak-") { // restoring a backup
+			return errors.New("permission denied")
+		}
+		return os.Rename(from, to)
+	}
+
+	dir := t.TempDir()
+	cfgPath := writeTestEnrollment(t, dir, "ARCH_LINUX", "11111111-1111-4111-8111-111111111111", "cws_old_key")
+	t.Setenv("CYPHWARD_ENROLL_TOKEN", "cws_enroll_new")
+	err := cmdSetup([]string{"--replace", "--no-service", "--config", cfgPath, "--api", srv.URL, "--allow-cidr", "192.168.0.0/24"})
+	if err == nil {
+		t.Fatalf("expected the save failure to be reported")
+	}
+	backups, _ := filepath.Glob(filepath.Join(dir, "*.bak-*"))
+	if len(backups) != 2 {
+		t.Fatalf("backups that could not be restored must be kept, got %v", backups)
+	}
+	msg := err.Error()
+	for _, want := range append([]string{"22222222-2222-4222-8222-222222222222", "could not be put back", "Move them back by hand",
+		"revoke the previous sensor by hand", "Internal Security > Sensors & setup"}, backups...) {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q should mention %q", msg, want)
+		}
+	}
+	var oldKeyKept bool
+	for _, b := range backups {
+		if raw, _ := os.ReadFile(b); strings.Contains(string(raw), "cws_old_key") {
+			oldKeyKept = true
+		}
+	}
+	if !oldKeyKept {
+		t.Fatalf("the previous credentials must survive in their backup")
+	}
+	if retires.Load() != 0 {
+		t.Fatalf("the old sensor must not be retired after a failed replace")
+	}
+}
+
+func TestServiceInstallFailedErrorExplainsNextSteps(t *testing.T) {
+	cause := errors.New("systemctl enable failed")
+	res := enrollResult{
+		Response:   model.EnrollResponse{SensorID: "22222222-2222-4222-8222-222222222222", Name: "ARCH_LINUX v2 100%"},
+		ConfigPath: "/etc/cyphward-sensor/sensor-config.yaml",
+	}
+	prev := &existingEnrollment{Name: "ARCH_LINUX", Credentials: config.Credentials{SensorID: "11111111-1111-4111-8111-111111111111"}}
+
+	err := serviceInstallFailedError(cause, prev, res, "/usr/local/bin/cyphward-sensor", "svc", "linux")
+	if !errors.Is(err, cause) {
+		t.Fatalf("the install error must be wrapped, got %v", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{
+		`"ARCH_LINUX v2 100%"`, "22222222-2222-4222-8222-222222222222", "systemctl enable failed",
+		"sudo /usr/local/bin/cyphward-sensor service install --config /etc/cyphward-sensor/sensor-config.yaml --user svc",
+		"11111111-1111-4111-8111-111111111111", "not retired", "backed up next to /etc/cyphward-sensor/sensor-config.yaml",
+		"Internal Security > Sensors & setup", "Do not re-run setup --replace",
+	} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q should mention %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "%!") || strings.Contains(msg, "Network Scanner") {
+		t.Fatalf("unexpected text in %q", msg)
+	}
+
+	res.ConfigPath = `C:\ProgramData\Cyphward\Sensor\sensor-config.yaml`
+	win := serviceInstallFailedError(cause, nil, res, `C:\Program Files\Cyphward\Sensor\cyphward-sensor.exe`, "", "windows").Error()
+	if !strings.Contains(win, `elevated (Administrator) PowerShell: & "C:\Program Files\Cyphward\Sensor\cyphward-sensor.exe" service install --config C:\ProgramData\Cyphward\Sensor\sensor-config.yaml`) ||
+		strings.Contains(win, "sudo") || strings.Contains(win, "--user") || strings.Contains(win, "previous sensor") {
+		t.Fatalf("unexpected windows message %q", win)
+	}
+	plainWin := serviceInstallFailedError(cause, nil, res, `C:\Cyphward\cyphward-sensor.exe`, "", "windows").Error()
+	if !strings.Contains(plainWin, `PowerShell: C:\Cyphward\cyphward-sensor.exe service install`) {
+		t.Fatalf("an unquoted windows path needs no call operator: %q", plainWin)
+	}
+
+	res.ConfigPath = "/home/my user/sensor-config.yaml"
+	spaced := serviceInstallFailedError(cause, nil, res, "/opt/it's here/cyphward-sensor", "", "linux").Error()
+	if !strings.Contains(spaced, `sudo '/opt/it'\''s here/cyphward-sensor' service install --config '/home/my user/sensor-config.yaml'`) {
+		t.Fatalf("paths with spaces or quotes must be shell-quoted: %q", spaced)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	cases := []struct{ goos, in, want string }{
+		{"linux", "/usr/local/bin/cyphward-sensor", "/usr/local/bin/cyphward-sensor"},
+		{"linux", "/a b/c", "'/a b/c'"},
+		{"darwin", "/a$b", "'/a$b'"},
+		{"linux", "", "''"},
+		{"windows", `C:\x\y.exe`, `C:\x\y.exe`},
+		{"windows", `C:\Program Files (x86)\y.exe`, `"C:\Program Files (x86)\y.exe"`},
+		{"windows", `C:\a $b\"c`, "\"C:\\a `$b\\`\"c\""},
+	}
+	for _, c := range cases {
+		if got := shellQuote(c.goos, c.in); got != c.want {
+			t.Errorf("shellQuote(%q, %q) = %q, want %q", c.goos, c.in, got, c.want)
+		}
 	}
 }

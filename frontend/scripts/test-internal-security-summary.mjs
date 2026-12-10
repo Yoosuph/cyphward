@@ -30,7 +30,7 @@ const fmt = (iso) => `D(${iso})`;
 
 test("zero sensors gives all-zero tiles and outcome none", () => {
   assert.deepEqual(s.summaryTiles([], { sensors: [] }, 0), {
-    sensorsOnline: 0, sensorsTotal: 0, lastScanAt: null, lastScanOutcome: "none", devices: 0, services: 0, openIssues: 0,
+    sensorsOnline: 0, sensorsTotal: 0, lastScanAt: null, lastScanOutcome: "none", lastScanIssues: 0, devices: 0, services: 0, openIssues: 0,
   });
 });
 test("revoked sensors are excluded from online and total", () => {
@@ -55,6 +55,15 @@ test("last scan is the newest finished run across sensors, with its outcome", ()
   assert.equal(t.lastScanAt, "2026-12-05T00:00:00Z");
   assert.equal(t.lastScanOutcome, "issues");
 });
+test("lastScanIssues is the issue count of the newest finished run across sensors", () => {
+  const older = run({ completed_at: "2026-11-01T00:00:00Z", findings_summary: sum({ high: 5, total: 5 }) });
+  const newer = run({ completed_at: "2026-12-05T00:00:00Z", findings_summary: sum({ low: 3, total: 3 }) });
+  assert.equal(s.summaryTiles([], { sensors: [entry(older), entry(newer)] }, 8).lastScanIssues, 3);
+  assert.equal(s.summaryTiles([], { sensors: [entry(newer), entry(older)] }, 8).lastScanIssues, 3);
+  const cleanNewest = run({ completed_at: "2026-12-06T00:00:00Z" });
+  assert.equal(s.summaryTiles([], { sensors: [entry(older), entry(cleanNewest)] }, 5).lastScanIssues, 0);
+  assert.equal(s.summaryTiles([], { sensors: [entry(null, null)] }, 0).lastScanIssues, 0);
+});
 test("outcomes: clean, failed, cancelled", () => {
   const o = (r) => s.summaryTiles([], { sensors: [entry(r, null)] }, 0).lastScanOutcome;
   assert.equal(o(run()), "clean");
@@ -66,12 +75,14 @@ test("resultLine clean with no open issues", () => {
   assert.equal(r.tone, "ok");
   assert.equal(check(r.text), "No issues found across 254 addresses and 3 ports on 10.0.0.0/24, 10.0.1.0/24.");
 });
-test("resultLine clean with earlier issues still open (singular and plural)", () => {
+test("resultLine clean with org-wide issues still open (singular and plural)", () => {
   const one = s.resultLine(entry(run()), 1);
-  assert.equal(check(one.text), "This scan found no new issues across 254 addresses and 3 ports on 10.0.0.0/24, 10.0.1.0/24; 1 issue from earlier scans is still open.");
+  assert.equal(check(one.text), "This scan found no new issues across 254 addresses and 3 ports on 10.0.0.0/24, 10.0.1.0/24; 1 issue is still open across your network.");
   assert.equal(one.tone, "warn");
   const many = s.resultLine(entry(run()), 4);
-  assert.equal(check(many.text), "This scan found no new issues across 254 addresses and 3 ports on 10.0.0.0/24, 10.0.1.0/24; 4 issues from earlier scans are still open.");
+  assert.equal(check(many.text), "This scan found no new issues across 254 addresses and 3 ports on 10.0.0.0/24, 10.0.1.0/24; 4 issues are still open across your network.");
+  // The count is org-wide, so the sentence never claims the open issues came from this sensor's earlier scans.
+  assert.ok(!many.text.includes("earlier scans"));
 });
 test("resultLine with findings lists non-zero severities", () => {
   const r = s.resultLine(entry(run({ findings_summary: sum({ critical: 1, high: 2, total: 3 }) })), 3);

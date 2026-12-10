@@ -91,6 +91,8 @@ export default function RunScanButton({
   }
 
   const noneOnline = onlineSensors.length === 0;
+  // Every online sensor already has a queued or running scan: the menu would only hold disabled items.
+  const allBusy = !noneOnline && onlineSensors.every(s => liveSensorIds.has(s.id));
   itemRefs.current.length = onlineSensors.length;
 
   const onMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -117,8 +119,16 @@ export default function RunScanButton({
         ref={triggerRef}
         type="button"
         className="btn btn-solid inline-flex items-center gap-1.5"
-        disabled={busy || suspended || noneOnline}
-        title={suspended ? 'Organization is suspended' : noneOnline ? 'No sensor is online right now' : 'Choose a sensor to scan'}
+        disabled={busy || suspended || noneOnline || allBusy}
+        title={
+          suspended
+            ? 'Organization is suspended'
+            : noneOnline
+              ? 'No sensor is online right now'
+              : allBusy
+                ? 'A scan is already queued or running on every online sensor'
+                : 'Choose a sensor to scan'
+        }
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         onClick={() => setMenuOpen(v => !v)}

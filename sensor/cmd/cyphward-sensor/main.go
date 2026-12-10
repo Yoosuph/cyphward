@@ -246,10 +246,11 @@ func (e *existingEnrollment) label() string {
 	return fmt.Sprintf("%q", name)
 }
 
-// renameFn and saveCredentialsFn are overridable in tests.
+// renameFn, saveCredentialsFn and saveConfigFn are overridable in tests.
 var (
 	renameFn          = os.Rename
 	saveCredentialsFn = config.SaveCredentials
+	saveConfigFn      = config.Save
 )
 
 // newEnrollClient is overridable in tests.
@@ -270,7 +271,7 @@ func retireReplacedSensor(prev *existingEnrollment, newSensorID, fallbackAPI str
 	}
 	if prev.Credentials.APIKey == "" || prev.Credentials.SensorID == "" {
 		step("The previous sensor's credentials could not be read, so it was not retired automatically.")
-		step("Revoke %s yourself in the dashboard: Network Scanner > Sensors.", prev.label())
+		step("Revoke %s yourself in the dashboard: Internal Security > Sensors & setup.", prev.label())
 		return
 	}
 	api := strings.TrimSpace(prev.Credentials.APIURL)
@@ -291,7 +292,7 @@ func retireReplacedSensor(prev *existingEnrollment, newSensorID, fallbackAPI str
 		step("Previous sensor was already revoked; nothing to retire.")
 	default:
 		step("Could not retire the previous sensor automatically (%v).", err)
-		step("Revoke %s yourself in the dashboard: Network Scanner > Sensors.", prev.label())
+		step("Revoke %s yourself in the dashboard: Internal Security > Sensors & setup.", prev.label())
 	}
 }
 
@@ -394,13 +395,22 @@ func performEnroll(opts enrollOptions) (enrollResult, error) {
 				_ = os.Remove(p)
 			}
 		}
+		var stranded []string // backups that could not be moved back
 		for i := len(backups) - 1; i >= 0; i-- {
-			if rerr := os.Rename(backups[i][1], backups[i][0]); rerr == nil {
+			if rerr := renameFn(backups[i][1], backups[i][0]); rerr == nil {
 				step("Restored previous %s", filepath.Base(backups[i][0]))
+			} else {
+				step("Could not restore previous %s (%v); it is still backed up at %s", filepath.Base(backups[i][0]), rerr, backups[i][1])
+				stranded = append(stranded, backups[i][1]+" -> "+backups[i][0])
 			}
 		}
-		return enrollResult{}, fmt.Errorf("%w\nThe new sensor %q (id %s) was enrolled but could not be saved on this machine; "+
-			"revoke it in the dashboard (Network Scanner > Sensors) and run setup again with a new token", err, resp.Name, resp.SensorID)
+		msg := fmt.Sprintf("\nThe new sensor %q (id %s) was enrolled but could not be saved on this machine; "+
+			"revoke it in the dashboard (Internal Security > Sensors & setup) and run setup again with a new token", resp.Name, resp.SensorID)
+		if len(stranded) > 0 {
+			msg += "\nThe previous sensor's files could not be put back. Move them back by hand:\n  " + strings.Join(stranded, "\n  ") +
+				"\nor revoke the previous sensor by hand in the dashboard (Internal Security > Sensors & setup): setup will not find it to retire it"
+		}
+		return enrollResult{}, fmt.Errorf("%w%s", err, msg)
 	}
 
 	if opts.BackupExisting {
@@ -427,7 +437,7 @@ func performEnroll(opts enrollOptions) (enrollResult, error) {
 	}
 
 	cfg.SensorName = resp.Name
-	if err := config.Save(cfgPath, cfg); err != nil {
+	if err := saveConfigFn(cfgPath, cfg); err != nil {
 		return fail(err)
 	}
 
@@ -537,16 +547,16 @@ func cmdSetup(args []string) error {
 		}
 		step("Installing and starting the background service...")
 		if err := service.Install(serviceExe, res.ConfigPath, res.CredsPath, strings.TrimSpace(*svcUser)); err != nil {
-			if prev != nil {
-				return fmt.Errorf("sensor enrolled, but background service install failed: %w\n"+
-					"The previous sensor %s was not retired; its files are backed up next to %s", err, prev.label(), res.ConfigPath)
+			exe := serviceExe
+			if abs, aerr := filepath.Abs(exe); aerr == nil {
+				exe = abs
 			}
-			return fmt.Errorf("sensor enrolled, but background service install failed: %w", err)
+			return serviceInstallFailedError(err, prev, res, exe, strings.TrimSpace(*svcUser), runtime.GOOS)
 		}
 		step("Background service is running.")
 		retireReplacedSensor(prev, res.Response.SensorID, res.Config.APIURL)
 		fmt.Println("\nAll set! Your sensor is running as a background service and Online in your Cyphward dashboard.")
-		fmt.Println("You can now click 'Run Scan' directly from https://app.cyphward.com/network-scanner")
+		fmt.Println("You can now click 'Run Scan' directly from https://app.cyphward.com/internal-security")
 		return nil
 	}
 	retireReplacedSensor(prev, res.Response.SensorID, res.Config.APIURL)
@@ -563,6 +573,46 @@ func cmdSetup(args []string) error {
 	}
 	fmt.Println("  Or run an immediate one-shot scan: cyphward-sensor scan")
 	return nil
+}
+
+// serviceInstallFailedError explains a background-service install failure after a successful enrollment:
+// the new sensor is saved, so the fix is to install the service again, never to re-run setup. exe is the
+// absolute path of this sensor binary, so the suggested command works whatever is on PATH.
+func serviceInstallFailedError(err error, prev *existingEnrollment, res enrollResult, exe, svcUser, goos string) error {
+	exeArg := shellQuote(goos, exe)
+	if goos == "windows" && exeArg != exe {
+		exeArg = "& " + exeArg // PowerShell runs a quoted path only through the call operator
+	}
+	retry := exeArg + " service install --config " + shellQuote(goos, res.ConfigPath)
+	if svcUser != "" {
+		retry += " --user " + shellQuote(goos, svcUser)
+	}
+	switch goos {
+	case "windows":
+		retry = "from an elevated (Administrator) PowerShell: " + retry
+	case "linux":
+		retry = "sudo " + retry
+	}
+	next := "Fix the cause above, then install the service for this sensor: " + retry
+	if prev != nil {
+		next += fmt.Sprintf("\nThe previous sensor %s was not retired; its files are backed up next to %s (*.bak-*). "+
+			"Once the new sensor shows Online, revoke the previous one in the dashboard (Internal Security > Sensors & setup).", prev.label(), res.ConfigPath)
+	}
+	next += "\nDo not re-run setup --replace for this: it would enroll another sensor and retire the one just enrolled."
+	return fmt.Errorf("sensor %q (id %s) enrolled, but background service install failed: %w\n%s",
+		res.Response.Name, res.Response.SensorID, err, next)
+}
+
+// shellQuote quotes s for the user's shell when it holds characters the shell would split or expand:
+// double quotes for PowerShell on Windows, single quotes for POSIX shells elsewhere.
+func shellQuote(goos, s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t'\"$`&;|<>()*?[]{}!#~") {
+		return s
+	}
+	if goos == "windows" {
+		return `"` + strings.NewReplacer("`", "``", `"`, "`\"", "$", "`$").Replace(s) + `"`
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func cmdEnroll(args []string) error {
