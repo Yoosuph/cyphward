@@ -1076,6 +1076,19 @@ ORDINARY = ["TLS certificate on the site was reviewed", "Board approval minutes 
             "Careful filing of records noted", "silicon form seen", "We will meet the DPO next week"]
 
 
+def test_a_purpose_may_name_compliance_but_reviewer_notes_stay_strict(rw):
+    org, owner = rw.setup_org()
+    uid, email = rw.make_user()
+    resp = rw.grant(org, owner, email, purpose="Annual NDPA compliance review")
+    assert resp.status_code == 201, resp.text
+    assert rw.w.rows("SELECT purpose FROM compliance_reviewer_grants WHERE org_id = %s", (org,)) == [
+        {"purpose": "Annual NDPA compliance review"}]
+    refused = rw.grant(org, owner, email, purpose="Check the compliance score")
+    assert refused.status_code == 422 and "'compliance score'" in refused.text
+    a = SimpleNamespace(uid=uid, org=org)
+    assert _review(rw, a, outcome="reviewed_with_comments", comment="NDPA compliance review done").status_code == 422
+
+
 @pytest.mark.parametrize("text", ADVERSARIAL)
 def test_disguised_conclusions_are_refused_in_every_free_text_field(rw, text):
     org, owner = rw.setup_org()

@@ -13,7 +13,7 @@ this) so there is no cycle.
 import re
 import unicodedata
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from backend.app.core.database import execute_query
 
@@ -94,17 +94,25 @@ def _met_claim(tokens: List[str], i: int) -> bool:
     return False
 
 
-def violation(text: str) -> Optional[str]:
-    """The banned wording found in this text, or None. Used when text is written and again when it is printed."""
+def violation(text: str, allow: Tuple[str, ...] = ()) -> Optional[str]:
+    """The banned wording found in this text, or None. Used when text is written and again when it is printed.
+
+    `allow` names plain words that are not a conclusion in the field being checked (the owner's grant purpose may say
+    "compliance review"). Only that exact word is exempt: phrases built on it ("compliance score", "partial
+    compliance"), spellings split across words, and every other form are still refused."""
     sk = skeleton(text)
     tokens = re.findall(r"[a-z0-9]+", sk)
     spaced = " ".join(tokens)
     for phrase in PHRASES:
         if re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", spaced):
             return phrase
+    allowed = {skeleton(word) for word in allow}
     for i, token in enumerate(tokens):
+        if token in allowed:
+            continue
         if token in EXACT_TOKENS or TOKEN_FORMS.match(token) or token.startswith(TOKEN_PREFIXES) or _met_claim(tokens, i):
             return token
+    tokens = [token for token in tokens if token not in allowed]
     # The core stems are claims wherever they sit inside ONE word ("noncompliant", "fullycompliant", "NDPAcompliant",
     # "uncertified", "precertified").
     for token in tokens:
@@ -134,7 +142,19 @@ def safe_text(text: Optional[str]) -> Optional[str]:
     return WITHHELD if violation(text) else text
 
 
-def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required: bool = False) -> Optional[str]:
+def _as_written(text: str, found: str) -> str:
+    """The word as the person typed it, for the error message (the check works on a folded spelling)."""
+    words = re.findall(r"\S+", text)
+    for size in range(1, 5):  # phrases are up to a few words long
+        for start in range(len(words) - size + 1):
+            raw = " ".join(words[start:start + size])
+            if found in " ".join(re.findall(r"[a-z0-9]+", skeleton(raw))):
+                return raw.strip(".,;:!?\"'()[]")
+    return found
+
+
+def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required: bool = False,
+               allow: Tuple[str, ...] = ()) -> Optional[str]:
     text = _CONTROL.sub("", value or "").strip()
     if not text:
         if required:
@@ -142,9 +162,9 @@ def clean_text(value: Optional[str], field: str, limit: int = MAX_TEXT, required
         return None
     if len(text) > limit:
         raise TextError(f"{field} must be at most {limit} characters.")
-    word = violation(text)
+    word = violation(text, allow)
     if word:
-        raise TextError(GUIDANCE.format(word=word))
+        raise TextError(GUIDANCE.format(word=_as_written(text, word)))
     return text
 
 

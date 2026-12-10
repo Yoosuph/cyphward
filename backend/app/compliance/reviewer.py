@@ -194,6 +194,7 @@ def _lock(conn, key: str) -> None:
     conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (key,))
 
 
+PURPOSE_ALLOWED_WORDS = ("compliance",)
 GRANT_COLUMNS = "id, org_id, reviewer_email, purpose, granted_by, granted_at, expires_at, revoked_at, revoked_by"
 
 
@@ -207,7 +208,9 @@ def grant_access(org: Dict[str, Any], owner_id: str, email: str, days: int, purp
     if not MIN_DAYS <= int(days) <= MAX_DAYS:
         raise GrantError(f"Access can last from {MIN_DAYS} to {MAX_DAYS} days.")
     try:
-        text = practitioner.clean_text(purpose, "Purpose", PURPOSE_MAX, required=True)
+        # The purpose says why access is given ("annual NDPA compliance review"), so the plain noun is allowed;
+        # conclusions ("compliant", "certified", "compliance score") are still refused.
+        text = practitioner.clean_text(purpose, "Purpose", PURPOSE_MAX, required=True, allow=PURPOSE_ALLOWED_WORDS)
     except practitioner.TextError as exc:
         raise GrantError(str(exc))
     org_id = str(org["id"])
