@@ -38,21 +38,11 @@ export default function SummaryStrip({
   const hasCompleted = inventory !== null && inventory.sensors.some(e => e.latest_completed_run);
   const lastScanKnown = inventory !== null && tiles.lastScanOutcome !== 'none';
 
-  // Issue count of the newest finished run, for the "N issues found" outcome (same ordering as summaryTiles).
-  let newest: { ms: number; issues: number } | null = null;
-  for (const entry of inventory?.sensors ?? []) {
-    const fin = entry.latest_finished_run;
-    if (!fin) continue;
-    const parsed = fin.completed_at ? Date.parse(fin.completed_at) : NaN;
-    const ms = Number.isFinite(parsed) ? parsed : -Infinity;
-    if (!newest || ms > newest.ms) newest = { ms, issues: fin.findings_summary.total };
-  }
-  const newestIssues = newest?.issues ?? 0;
   const outcomeLabel =
     tiles.lastScanOutcome === 'clean' && tiles.openIssues > 0
       ? 'No new issues found'
-      : tiles.lastScanOutcome === 'issues' && newestIssues > 0
-        ? `${newestIssues} ${newestIssues === 1 ? 'issue' : 'issues'} found`
+      : tiles.lastScanOutcome === 'issues' && tiles.lastScanIssues > 0
+        ? `${tiles.lastScanIssues} ${tiles.lastScanIssues === 1 ? 'issue' : 'issues'} found`
         : OUTCOME_LABEL[tiles.lastScanOutcome];
   const outcomeTone =
     tiles.lastScanOutcome === 'failed' || tiles.lastScanOutcome === 'issues'
@@ -77,39 +67,39 @@ export default function SummaryStrip({
   const issuesTone = s.critical_findings > 0 ? 'text-bad' : tiles.openIssues > 0 ? 'text-warn' : '';
 
   const tileClass = `${CARD} p-4 text-left transition-colors hover:border-line-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 min-w-0`;
-  const label = 'mono text-[10px] tracking-[.16em] text-soft uppercase';
-  const value = 'text-2xl font-semibold text-ink mt-1 mono truncate';
-  const note = 'text-[11px] text-soft mt-0.5';
+  const label = 'block mono text-[10px] tracking-[.16em] text-soft uppercase';
+  const value = 'block text-2xl font-semibold text-ink mt-1 mono truncate';
+  const note = 'block text-[11px] text-soft mt-0.5';
 
   return (
     <section aria-label="Internal Security summary" className="grid grid-cols-2 lg:grid-cols-5 gap-3" data-testid="is-summary-strip">
       <button type="button" className={tileClass} onClick={() => onSelectTab('sensors')}>
-        <p className={label}>Sensors</p>
-        <p className={value}>
+        <span className={label}>Sensors</span>
+        <span className={value}>
           {tiles.sensorsOnline}
           <span className="text-sm text-soft font-normal"> of {tiles.sensorsTotal}</span>
-        </p>
-        <p className={note}>online</p>
+        </span>
+        <span className={note}>online</span>
       </button>
 
       <button type="button" className={tileClass} onClick={() => onSelectTab('history')}>
-        <p className={label}>Last scan</p>
-        <p className={value}>{lastScanKnown ? timeAgo(tiles.lastScanAt, iso => fmtDayZone(iso, zone)) : '—'}</p>
-        <p className={`${note} ${lastScanKnown ? outcomeTone : ''}`}>
+        <span className={label}>Last scan</span>
+        <span className={value}>{lastScanKnown ? timeAgo(tiles.lastScanAt, iso => fmtDayZone(iso, zone)) : '—'}</span>
+        <span className={`${note} ${lastScanKnown ? outcomeTone : ''}`}>
           {inventory === null ? (inventoryLoaded ? 'Results not available right now' : 'Loading results…') : outcomeLabel}
-        </p>
+        </span>
       </button>
 
       <button type="button" className={tileClass} onClick={() => onSelectTab('devices')}>
-        <p className={label}>Devices</p>
-        <p className={value}>{hasCompleted ? tiles.devices : '—'}</p>
-        <p className={note}>{hasCompleted ? 'found in the latest scans' : 'No completed scan yet'}</p>
+        <span className={label}>Devices</span>
+        <span className={value}>{hasCompleted ? tiles.devices : '—'}</span>
+        <span className={note}>{hasCompleted ? 'found in the latest scans' : 'No completed scan yet'}</span>
       </button>
 
       <button type="button" className={tileClass} onClick={() => onSelectTab('devices')}>
-        <p className={label}>Open services</p>
-        <p className={value}>{hasCompleted ? tiles.services : '—'}</p>
-        <p className={note}>{hasCompleted ? 'listening ports seen' : 'No completed scan yet'}</p>
+        <span className={label}>Open services</span>
+        <span className={value}>{hasCompleted ? tiles.services : '—'}</span>
+        <span className={note}>{hasCompleted ? 'listening ports seen' : 'No completed scan yet'}</span>
       </button>
 
       <button
@@ -118,11 +108,11 @@ export default function SummaryStrip({
         onClick={() => onSelectTab('issues')}
         title={severityParts.length > 0 ? `Open issues by severity: ${severityParts.join(', ')}` : undefined}
       >
-        <p className={label}>Open issues</p>
-        <p className={`${value} ${issuesTone}`}>{tiles.openIssues}</p>
-        <p className={note}>
+        <span className={label}>Open issues</span>
+        <span className={`${value} ${issuesTone}`}>{tiles.openIssues}</span>
+        <span className={note}>
           {severityParts.length > 0 ? severityParts.join(' · ') : 'No open issues'}
-        </p>
+        </span>
       </button>
     </section>
   );

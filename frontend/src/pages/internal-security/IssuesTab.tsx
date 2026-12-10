@@ -160,9 +160,10 @@ export default function IssuesTab({
             </div>
           </div>
 
-          {findingsLoading && !findingsData ? (
+          {findingsData === null ? (
+            // Findings have never loaded: keep the skeleton rather than flash the empty state.
             <div className={`${CARD} p-8 text-center text-xs mono text-soft`}>Loading internal findings…</div>
-          ) : !findingsData || findingsData.findings.length === 0 ? (
+          ) : findingsData.findings.length === 0 ? (
             <EmptyPanel
               icon={<ShieldCheck size={22} />}
               title="No internal findings match these filters"

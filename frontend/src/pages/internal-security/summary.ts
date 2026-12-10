@@ -28,6 +28,8 @@ export interface SummaryTiles {
   sensorsTotal: number;
   lastScanAt: string | null;
   lastScanOutcome: LastScanOutcome;
+  /** Issue count (findings_summary.total) of the newest finished run; 0 when no run has finished. */
+  lastScanIssues: number;
   devices: number;
   services: number;
   openIssues: number;
@@ -68,6 +70,7 @@ export function summaryTiles(sensors: SummarySensor[], inventory: Inventory, ope
     // null while the outcome still reflects that run.
     lastScanAt: newest && Number.isFinite(finishedMs(newest)) ? newest.completed_at ?? null : null,
     lastScanOutcome: newest ? outcomeOf(newest) : "none",
+    lastScanIssues: newest ? newest.findings_summary.total : 0,
     devices,
     services,
     openIssues: openFindings,
@@ -96,7 +99,8 @@ export function resultLine(
     if (openFindings === 0) return { tone: "ok", text: `No issues found across ${scope}.` };
     return {
       tone: "warn",
-      text: `This scan found no new issues across ${scope}; ${openFindings} issue${plural(openFindings)} from earlier scans ${openFindings === 1 ? "is" : "are"} still open.`,
+      // openFindings is org-wide, so the sentence must not attribute the open issues to this sensor's scans.
+      text: `This scan found no new issues across ${scope}; ${openFindings} issue${plural(openFindings)} ${openFindings === 1 ? "is" : "are"} still open across your network.`,
     };
   }
   const parts = (["critical", "high", "medium", "low", "info"] as const)
