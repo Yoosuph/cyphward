@@ -16,6 +16,7 @@
     "test:datetime": "node scripts/test-datetime.mjs",
     "test:internal-security-ui": "node scripts/check-internal-security.mjs",
     "test:internal-security-summary": "node scripts/test-internal-security-summary.mjs",
+    "test:public-copy": "node scripts/check-public-copy.mjs",
     "test:ux-ui": "node scripts/check-ux-screens.mjs",
     "test:reviewer-ui": "node scripts/check-reviewer-ui.mjs",
     "test:reviewer-workspace": "node scripts/check-reviewer-workspace.mjs",

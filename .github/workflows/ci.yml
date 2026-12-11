@@ -54,6 +54,9 @@ jobs:
       - name: Build (tsc + vite)
         run: npm run build
 
+      - name: Public copy guard
+        run: npm run test:public-copy
+
       - name: Time-zone helper tests
         run: npm run test:datetime
 
