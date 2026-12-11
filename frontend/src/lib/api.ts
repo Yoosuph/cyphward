@@ -1,6 +1,6 @@
 /* ————————————————————————————————————————————————
    CYPHWARD — Enterprise Live API Client
-   Direct integration with FastAPI backend & Supabase PostgreSQL.
+   Direct integration with the FastAPI backend (PostgreSQL on AWS RDS).
    Full MVP support: Overview, Domains, Assets, Findings, Scans,
    Remediation, Reports, Settings, AI assistance.
    ———————————————————————————————————————————————— */

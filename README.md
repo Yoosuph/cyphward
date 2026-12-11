@@ -23,8 +23,9 @@ evidence for NDPA 2023 and GAID 2025 readiness (compliance evidence, not legal a
 | Part | Where it runs | Notes |
 | --- | --- | --- |
 | Frontend (customer app, owner console, public site) | Vercel | Vite · React 18 · TypeScript · Tailwind · react-router. `/api` requests are rewritten to the API. |
-| API (`backend/app`) | Render (`cyphward-core`), with `api.cyphward.com` as the custom domain | FastAPI, uvicorn, Inngest endpoint at `/api/inngest` |
-| Database | Supabase Postgres | Migrations in `supabase/migrations`; the app connects as a restricted role with row-level security |
+| API (`backend/app`) | AWS EC2 (af-south-1), with `api.cyphward.com` as the custom domain | FastAPI, uvicorn, Inngest endpoint at `/api/inngest`. Deployed by `deploy-aws.yml` after CI passes on `main` |
+| Database | AWS RDS PostgreSQL 17 (af-south-1, private) | Migrations in `supabase/migrations` (folder name kept from the old host); the app connects as a restricted role with row-level security, over TLS verified against `backend/certs/rds-af-south-1-bundle.pem` |
+| File storage | Amazon S3 (af-south-1, private, versioned) | Uploaded compliance files. `EVIDENCE_STORAGE_BACKEND=s3`; the API uses its instance role, and downloads are short-lived signed links |
 | Scanner worker (`scanner/`) | AWS EC2 (af-south-1) | Outbound only. Claims scans from the API. Container limit 640 MB |
 | Browser worker (`browser_worker/`) | AWS EC2 (af-south-1) | Outbound only. Headless Chromium with the sandbox on. Container limit 768 MB. Disabled unless `BROWSER_CONSENT_ENABLED=true` |
 | Email | Brevo | Transactional mail from `info@cyphward.com`; newsletter from `news@cyphward.com` |
@@ -57,14 +58,14 @@ shared/              contracts shared by the worker and the API
 frontend/src/        React app: pages, components, owner console (owner/), lib/
 supabase/migrations/ ordered SQL migrations
 docs/                runbooks and reviews (see below)
-.github/workflows/   CI (ci.yml) and the scanner deploy (deploy-scanner.yml)
+.github/workflows/   CI (ci.yml), AWS deploys (deploy-aws.yml) and sensor releases (release-sensor.yml)
 ```
 
 ## Prerequisites
 
 - Node 20 or newer, and npm
 - Python 3.11 or newer, with [uv](https://docs.astral.sh/uv/)
-- A Supabase project (Postgres)
+- PostgreSQL 16 or newer (production runs RDS PostgreSQL 17)
 - A Brevo account for email
 - Inngest CLI for local scheduled and pipeline runs (`npm i -g inngest-cli`)
 - For Postgres-backed tests: a local PostgreSQL 16 or newer
@@ -109,12 +110,39 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 ## Database migrations
 
-Apply every file in `supabase/migrations` in filename order. Each file sets its own lock and statement
-timeouts, is idempotent, and is additive unless its header says otherwise.
+Files in `supabase/migrations` are ordered by filename. The early ones are historical and some are destructive
+(they drop and recreate tables and insert demo rows), so files are **not** safe to re-run. Only an empty database
+ever gets the whole set.
+
+**Empty local database.** Apply every file in order; this refuses to start on a database that already has tables,
+and stops at the first failure. (`backend/scripts/bootstrap_test_database.py` does the same for the loopback
+`cyphward_test` database used by the PostgreSQL tests.)
 
 ```bash
-supabase db push
+# MIGRATION_DATABASE_URL: an EMPTY local database, as a role that owns it (e.g. the postgres superuser).
+(
+  [ "$(psql "$MIGRATION_DATABASE_URL" -XAtc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" = 0 ] \
+    || { echo "refusing: not an empty database" >&2; exit 1; }
+  for f in supabase/migrations/*.sql; do
+    psql "$MIGRATION_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$f" || { echo "stopped at $f" >&2; exit 1; }
+  done
+)
 ```
+
+**Existing database, including production.** Never replay. Take a backup, then apply only the new file(s) the
+release adds, one at a time and in order, and record each version:
+
+```bash
+f=supabase/migrations/<version>_<name>.sql; base=$(basename "$f" .sql)
+psql "$MIGRATION_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 \
+  -c "SET lock_timeout = '5s'" -c "SET statement_timeout = '60s'" -f "$f" \
+  -c "INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('${base%%_*}', '${base#*_}')"
+```
+
+If a file fails, psql stops before recording it; investigate before retrying. Do not work out "what is pending"
+from `supabase_migrations.schema_migrations`: production's history starts recording part-way (20 files from
+2026-09-23 to 2026-10-21 were applied without being recorded), so anything that applies every unrecorded file,
+including `supabase db push`, would replay them.
 
 Upgrading a database that already holds customer data? Read
 [`docs/database-upgrade-runbook.md`](docs/database-upgrade-runbook.md) first. Some migrations need a backup and

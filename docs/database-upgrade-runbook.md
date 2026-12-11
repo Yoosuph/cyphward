@@ -36,13 +36,14 @@ Otherwise make the export-or-transform decision below first.
 
 ## 1. Take a restorable backup
 
-- Supabase dashboard → Database → Backups: confirm a recent automatic
-  backup exists and note its timestamp, **or**
-- Logical dump (works through the pooler; custom roles need the
-  `<role>.<project-ref>` username form):
+- AWS console → RDS → `cyphward-db` → Maintenance & backups: confirm a recent automated
+  backup exists and note its timestamp (or take a manual snapshot), **and**
+- Logical dump as the RDS admin role. The database is private: connect through an SSM
+  port forward via the API instance, with TLS verified against the bundled CA:
 
 ```bash
-pg_dump "postgresql://postgres.<ref>:<password>@aws-1-<region>.pooler.supabase.com:6543/postgres" \
+pg_dump "host=cyphward-db.<id>.af-south-1.rds.amazonaws.com hostaddr=127.0.0.1 port=<forwarded port> \
+  user=postgres dbname=cyphward sslmode=verify-full sslrootcert=backend/certs/rds-af-south-1-bundle.pem" \
   -Fc -f cyphward-pre-upgrade.dump
 ```
 
@@ -66,12 +67,12 @@ Do not proceed until the restore succeeds.
 Record the decision (what was kept, where the export lives) in the
 release notes for the upgrade.
 
-## 3. Apply (in order, as in README)
+## 3. Apply
 
-```bash
-supabase db push
-# or apply supabase/migrations/*.sql manually in filename order
-```
+Follow README "Database migrations". Production runs on AWS RDS (af-south-1); connect as the RDS admin role. For
+an existing database apply only the release's new file(s), one at a time, and record each version; never replay
+the historical files and never apply "everything unrecorded" (production's history table is incomplete for files
+before 2026-10-22). The `supabase` CLI no longer applies: it targets the old Supabase project.
 
 ## 4. Verify
 
