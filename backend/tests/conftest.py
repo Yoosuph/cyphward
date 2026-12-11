@@ -2229,7 +2229,7 @@ def fake_file_storage(monkeypatch):
     from backend.app import storage as file_storage
     from backend.app.storage.memory import MemoryStorage
 
-    for name in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"):
+    for name in ("SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "EVIDENCE_STORAGE_BACKEND", "EVIDENCE_S3_BUCKET"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("EVIDENCE_UPLOADS_ENABLED", "true")
     fake = MemoryStorage()

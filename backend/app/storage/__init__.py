@@ -1,4 +1,7 @@
-"""File storage for evidence files: `get_storage()` is the one way in; tests install a MemoryStorage."""
+"""File storage for evidence files: `get_storage()` is the one way in; tests install a MemoryStorage.
+
+EVIDENCE_STORAGE_BACKEND chooses the backend: unset or `supabase` (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY), or
+`s3` (EVIDENCE_S3_BUCKET, optional AWS_REGION, credentials from the instance role)."""
 from typing import Optional
 
 from backend.app.storage.base import Storage, StorageError, StorageNotConfigured, StorageObjectNotFound, StoredObject
@@ -19,9 +22,18 @@ def get_storage() -> Storage:
     if _override is not None:
         return _override
     import os
-    marker = (os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_SERVICE_ROLE_KEY"))
+    backend = (os.environ.get("EVIDENCE_STORAGE_BACKEND") or "").strip().lower()
+    marker = (backend, os.environ.get("EVIDENCE_S3_BUCKET"), os.environ.get("AWS_REGION"),
+              os.environ.get("SUPABASE_URL"), os.environ.get("SUPABASE_SERVICE_ROLE_KEY"))
     if _cached is None or _cached[0] != marker:
-        _cached = (marker, SupabaseStorage.from_env())
+        if backend in ("", "supabase"):
+            chosen: Storage = SupabaseStorage.from_env()
+        elif backend == "s3":
+            from backend.app.storage.s3 import S3Storage  # boto3 loads only when S3 is chosen
+            chosen = S3Storage.from_env()
+        else:
+            raise StorageNotConfigured("File storage is not configured on this server.")
+        _cached = (marker, chosen)
     return _cached[1]
 
 
