@@ -1,7 +1,7 @@
 """The storage interface evidence files go through (and its errors).
 
-Two implementations: `SupabaseStorage` (Supabase Storage REST, service role) and `MemoryStorage` (the fake
-every test uses). Callers never see a key, a header or a response body: errors carry a short fixed message.
+Implementations: `SupabaseStorage` (Supabase Storage REST, service role), `S3Storage` (Amazon S3, instance role)
+and `MemoryStorage` (the fake every test uses). Callers never see a key, a header or a response body: errors carry a short fixed message.
 """
 from dataclasses import dataclass
 from typing import List, Optional, Protocol
@@ -12,7 +12,7 @@ class StorageError(RuntimeError):
 
 
 class StorageNotConfigured(StorageError):
-    """SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY is missing. Uploads fail closed; the API maps it to 503."""
+    """The chosen backend's settings are missing or unknown. Uploads fail closed; the API maps it to 503."""
 
 
 class StorageObjectNotFound(StorageError):
