@@ -59,6 +59,8 @@ Success means:
 - Only plain PostgreSQL plus Supabase Storage.
 - Sign-in is the app's own (`public` tables). There are no `auth.*` references in the migrations and no Supabase client in the frontend. Realtime, vault, pg_cron and pg_net are not used.
 - Extensions it needs: `citext`, `pg_trgm`, `pgcrypto`, `uuid-ossp`, all available on RDS. `pg_stat_statements` is optional.
+- Supabase keeps `citext` and `pg_trgm` in `public`, and `pgcrypto` and `uuid-ossp` in an `extensions` schema. The database's `search_path` is `"$user", public, extensions`, and 46 column defaults call those functions unqualified, so RDS gets the same schema and search path.
+- All 57 tables have row-level security (none forced), with 57 policies and 13 functions (none security-definer).
 - The migrations grant to and revoke from Supabase's roles `anon`, `authenticated` and `service_role`.
 
 **Storage**
@@ -120,7 +122,7 @@ Success means:
 - Maintenance and backup windows set away from 06:00 UTC.
 
 **Credentials** *(builder check, answered)*
-- The master user `cyphward_admin` gets a password generated locally, **not** RDS-managed. Managed master passwords rotate every 7 days, which would break the release tools.
+- The master user is named `postgres`, matching Supabase's owner role, so the dumped grants, default privileges (`FOR ROLE postgres`) and future migrations apply unchanged. It gets a password generated locally, **not** RDS-managed. Managed master passwords rotate every 7 days, which would break the release tools.
   - It is used only for migrations, backups and the cutover, through the tunnel.
   - It lives only in the owner's local `~/.cyphward/prod.env` (mode 600) as `DATABASE_URL`. That variable holds Supabase's owner role today, so `apply_migration.py` and the backup recipe keep working unchanged while the tunnel is open.
 - `cyphward_app` is a login role with a freshly generated password, which lives only in `/etc/cyphward-api/env` on the API host.
@@ -130,14 +132,14 @@ Success means:
 - The API connects with `sslmode=verify-full` against the `af-south-1` RDS CA bundle, which is shipped in the API image. It is a public certificate, verified against AWS's published bundle when added.
 
 **Compatibility roles**
-- `anon`, `authenticated` and `service_role` are created as `NOLOGIN` roles with no privileges, so the dumped grants and revokes and future migrations apply unchanged. Nothing can log in as them.
+- `anon`, `authenticated`, `service_role` and `supabase_admin` (every role the dumped grants name) are created as `NOLOGIN` roles with no privileges, so the dumped grants and revokes and future migrations apply unchanged. Nothing can log in as them.
 
 ### Moving the data
 
 **Copy**
 - `pg_dump` of the `public` schema and `supabase_migrations` from Supabase, keeping privileges, row-level-security settings, policies, sequences and default privileges, but not ownership.
-- Restored as `cyphward_admin` into the RDS database.
-- Default privileges that today belong to Supabase's `postgres` role are re-created for `cyphward_admin`, so tables created by future migrations get the same grants.
+- Restored as `postgres` into the RDS database.
+- Default privileges that today belong to Supabase's `postgres` role are re-created for `postgres`, so tables created by future migrations get the same grants.
 
 **Verification (scripted, run on both databases and compared)**
 - Row count per table.
@@ -158,7 +160,7 @@ Any difference stops the cutover.
 
 **Bucket** in `af-south-1`:
 - Block Public Access on (all four settings).
-- Default encryption SSE-S3, versioning on, a lifecycle rule expiring noncurrent versions after 30 days.
+- Default encryption SSE-S3, versioning on, a lifecycle rule expiring noncurrent versions after 7 days (deleted files must be gone well within the Privacy page's 30-day deletion promise).
 - A bucket policy denying non-TLS requests.
 
 **Access**
