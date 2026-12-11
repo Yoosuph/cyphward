@@ -36,13 +36,14 @@ Otherwise make the export-or-transform decision below first.
 
 ## 1. Take a restorable backup
 
-- Supabase dashboard → Database → Backups: confirm a recent automatic
-  backup exists and note its timestamp, **or**
-- Logical dump (works through the pooler; custom roles need the
-  `<role>.<project-ref>` username form):
+- AWS console → RDS → `cyphward-db` → Maintenance & backups: confirm a recent automated
+  backup exists and note its timestamp (or take a manual snapshot), **and**
+- Logical dump as the RDS admin role. The database is private: connect through an SSM
+  port forward via the API instance, with TLS verified against the bundled CA:
 
 ```bash
-pg_dump "postgresql://postgres.<ref>:<password>@aws-1-<region>.pooler.supabase.com:6543/postgres" \
+pg_dump "host=cyphward-db.<id>.af-south-1.rds.amazonaws.com hostaddr=127.0.0.1 port=<forwarded port> \
+  user=postgres dbname=cyphward sslmode=verify-full sslrootcert=backend/certs/rds-af-south-1-bundle.pem" \
   -Fc -f cyphward-pre-upgrade.dump
 ```
 
@@ -68,9 +69,15 @@ release notes for the upgrade.
 
 ## 3. Apply (in order, as in README)
 
+Production runs on AWS RDS (af-south-1); connect as the RDS admin role. The `supabase` CLI no longer
+applies: it targets the old Supabase project.
+
 ```bash
-supabase db push
-# or apply supabase/migrations/*.sql manually in filename order
+# MIGRATION_DATABASE_URL: a role that owns the schema (locally the postgres superuser; in production the RDS
+# admin role, after a backup, as in docs/database-upgrade-runbook.md).
+for f in supabase/migrations/*.sql; do
+  psql "$MIGRATION_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$f" || { echo "stopped at $f"; break; }
+done
 ```
 
 ## 4. Verify

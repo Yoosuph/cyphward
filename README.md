@@ -58,7 +58,7 @@ shared/              contracts shared by the worker and the API
 frontend/src/        React app: pages, components, owner console (owner/), lib/
 supabase/migrations/ ordered SQL migrations
 docs/                runbooks and reviews (see below)
-.github/workflows/   CI (ci.yml) and the scanner deploy (deploy-scanner.yml)
+.github/workflows/   CI (ci.yml), AWS deploys (deploy-aws.yml) and sensor releases (release-sensor.yml)
 ```
 
 ## Prerequisites
@@ -114,7 +114,11 @@ Apply every file in `supabase/migrations` in filename order. Each file sets its 
 timeouts, is idempotent, and is additive unless its header says otherwise.
 
 ```bash
-supabase db push
+# MIGRATION_DATABASE_URL: a role that owns the schema (locally the postgres superuser; in production the RDS
+# admin role, after a backup, as in docs/database-upgrade-runbook.md).
+for f in supabase/migrations/*.sql; do
+  psql "$MIGRATION_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$f" || { echo "stopped at $f"; break; }
+done
 ```
 
 Upgrading a database that already holds customer data? Read

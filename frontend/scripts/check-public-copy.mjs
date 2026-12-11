@@ -124,8 +124,9 @@ for (const [route, required] of Object.entries(ROUTES)) {
 // Legal pages are not marketing copy, so FORBIDDEN does not apply; they must name where data is hosted.
 const LEGAL = {
   '/privacy': {
-    text: ['Amazon Web Services (AWS)', 'Cape Town, South Africa'],
-    absent: ['Supabase'],
+    // Supabase keeps a locked copy until the fallback period ends; then remove its line and forbid /supabase/i.
+    text: ['Amazon Web Services (AWS)', 'Cape Town, South Africa', 'locked copy of our previous database', 'Vercel'],
+    absent: [/supabase\s*—\s*hosts our database/i],
   },
 };
 
@@ -141,8 +142,8 @@ for (const [route, required] of Object.entries(LEGAL)) {
   const reasons = [];
   const missing = required.text.filter(s => !text.includes(s));
   if (missing.length) reasons.push(`missing text: ${missing.map(s => JSON.stringify(s)).join(', ')}`);
-  const present = required.absent.filter(s => text.includes(s));
-  if (present.length) reasons.push(`outdated text: ${present.map(s => JSON.stringify(s)).join(', ')}`);
+  const present = required.absent.filter(re => re.test(text));
+  if (present.length) reasons.push(`outdated text: ${present.map(re => re.source).join(', ')}`);
   report(route, reasons);
 }
 
