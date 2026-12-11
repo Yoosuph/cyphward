@@ -266,17 +266,18 @@ Production infrastructure, with the owner's go given in chat on 2026-12-11. All 
 
 ### Task 8: Rehearsal (production keeps running on Supabase)
 
-- [ ] **Step 1: Prepare the target.** Run `prepare_target.sql` through the tunnel as `postgres`. Expected: the database `cyphward` exists, and `\dn` shows `extensions` and `public`.
+- [ ] **Step 1: Prepare the target.** Run `prepare_target.sql` through the tunnel as `postgres`, then `set_app_password.py --target-env RDS_ADMIN_URL` (only a locally computed SCRAM verifier reaches the server). Expected: the database `cyphward` exists, and `\dn` shows `extensions` and `public`.
 - [ ] **Step 2: Copy.** `copy_database.sh SUPABASE_OWNER_URL RDS_ADMIN_URL ~/.cyphward/backups/2026-12-rds-rehearsal` (dir mode 700). `SUPABASE_OWNER_URL` is today's `DATABASE_URL` from `prod.env`. `RDS_ADMIN_URL` is the tunnel DSN for `dbname=cyphward`.
   - Expected: the restore completes with `--exit-on-error`.
   - If an entry fails (for example `COMMENT ON EXTENSION`), add its exact TOC pattern to `restore-exclude.txt`, record `Task 8: Ruling: excluded <entry> — <why harmless>`, and rerun from Step 1 after dropping `cyphward`.
 - [ ] **Step 3: Compare.** `db_snapshot.py --source-env SUPABASE_OWNER_URL --target-env RDS_ADMIN_URL --structure-only`. Expected: `IDENTICAL`. Then run the full compare for information only. Row and sequence differences should be limited to tables written since the dump (`audit_log`, `rate_limits`, scan tables); record them in the ledger.
 - [ ] **Step 4: Check as the app role.** As `cyphward_app` through the tunnel:
-  - `SHOW search_path` gives `"$user", public, extensions`;
-  - `SELECT uuid_generate_v4(), gen_random_uuid()` succeeds;
-  - in a transaction that is rolled back, `INSERT INTO rate_limits (bucket_key, window_start, count) VALUES ('rehearsal', now(), 1)` succeeds.
+  - `SHOW search_path` gives `"$user", public` (as on Supabase: the admin role, not the database, carries `extensions`);
+  - every distinct public column default (`pg_get_expr` over `pg_attrdef`, sequences excepted) evaluates in a rolled-back transaction;
+  - in a transaction that is rolled back, `INSERT INTO rate_limits (bucket_key, window_start, count) VALUES ('rehearsal', now(), 1)` succeeds;
+  - `extensions.uuid_generate_v4()` and `TRUNCATE rate_limits` are refused, as on Supabase.
 
-  Expected: all succeed.
+  Expected: all as stated. (Revised after review: the app role has no USAGE on `extensions` on Supabase either.)
 - [ ] **Step 5: Run a throwaway API container against the rehearsal copy.**
   1. Put the overrides into the SecureString `/cyphward/rehearsal/api-env`, read from a mode-600 file:
      - the RDS `DATABASE_URL` as `cyphward_app`, with `sslmode=verify-full` and the image's `sslrootcert` path;
@@ -363,3 +364,4 @@ Waits for the owner's answers: lead time, channel and window time.
   - Take the final gpg-encrypted Supabase backup.
   - Remind the owner to cancel the Supabase project.
   - Drop `SUPABASE_OWNER_URL` from `prod.env`.
+  - Shred the `/etc/cyphward-api/env.bak-*` files on the host (they hold the old Supabase password and service key).

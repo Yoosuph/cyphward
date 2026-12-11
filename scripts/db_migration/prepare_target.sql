@@ -19,9 +19,13 @@ SELECT NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'cyphward_app') AS nee
 \if :need_app
 CREATE ROLE cyphward_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
 \else
-ALTER ROLE cyphward_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION INHERIT;
+-- RDS's master user may not restate SUPERUSER/BYPASSRLS/REPLICATION (it can never grant them either);
+-- db_snapshot.py compares all of them against Supabase.
+ALTER ROLE cyphward_app LOGIN NOCREATEDB NOCREATEROLE INHERIT;
 \endif
-ALTER ROLE postgres SET search_path = "$user", public, extensions;
+-- Supabase stores this with a stray backslash ("\$user", a schema that does not exist): mirrored exactly so the
+-- comparison stays IDENTICAL; either way postgres resolves to public, extensions.
+ALTER ROLE postgres SET search_path = "\$user", public, extensions;
 
 CREATE DATABASE cyphward;
 \connect cyphward
