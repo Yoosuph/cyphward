@@ -39,6 +39,20 @@ try {
   });
   const text = () => page.evaluate(() => document.body.innerText);
   const noOverflow = async label => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${label}: viewport overflow`);
+  // .landing-wrap hides horizontal overflow, so the page width alone cannot catch clipped content on the home page.
+  const noClip = async label => assert.deepEqual(await page.evaluate(() => {
+    const bad = [];
+    const wrap = document.querySelector('.landing-wrap');
+    if (wrap && wrap.scrollWidth > innerWidth) bad.push(`landing-wrap scrollWidth ${wrap.scrollWidth}`);
+    for (const root of document.querySelectorAll('.preview-card, #areas, #fix')) {
+      const box = root.getBoundingClientRect();
+      for (const el of root.querySelectorAll('*')) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && (r.right > box.right + 1 || r.left < box.left - 1)) bad.push(`${el.tagName.toLowerCase()}.${el.className}`.slice(0, 80));
+      }
+    }
+    return bad.slice(0, 5);
+  }), [], `${label}: content wider than its container`);
   await page.evaluateOnNewDocument(() => {
     localStorage.setItem('cyphward-theme', 'light');
     localStorage.setItem('cyphward-cookie-consent', 'accepted');
@@ -48,12 +62,29 @@ try {
     await page.goto(origin, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('.hero-h1', { timeout: 15000 });
     const home = await text();
-    assert.match(home, /Find the weakness\. Verify the fix\./);
-    assert.match(home, /Nigerian software teams/);
-    assert.match(home, /Questionnaires with evidence owners/);
+    assert.match(home, /End-to-end security and compliance, inside and out\./);
+    assert.match(home, /FOR NIGERIAN BUSINESSES/);
+    assert.match(home, /Internal Security and Cloud Security are on Scale/);
     assert.match(home, /30-DAY TRIAL/);
-    for (const old of ['African networks', '6 Layers of Strata', 'APPLIES TO YOU', '₦450M', 'p=quarantine; pct=100']) assert.ok(!home.includes(old), `retired claim: ${old}`);
+    assert.ok(!/evidence/i.test(home), 'home must not say evidence');
+    assert.match(home, /Four areas, one workspace\./);
+    assert.match(home, /Then fix what you find\./);
+    assert.ok(!home.includes('SCORE OUT OF 100 · 4 AREAS'), 'the outside score must not claim the four product areas');
+    assert.match(home, /OUTSIDE SCORE OUT OF 100/);
+    assert.match(home, /Outside findings become tasks with one owner/);
+    assert.match(home, /every day within your scan allowance/);
+    for (const old of ['African networks', '6 Layers of Strata', 'APPLIES TO YOU', '₦450M', 'p=quarantine; pct=100', 'Show the evidence', 'Nigerian software teams', 'Find the weakness']) assert.ok(!home.includes(old), `retired claim: ${old}`);
     await noOverflow(`home ${width}`);
+    await noClip(`home ${width}`);
+    const previewButton = label => [...document.querySelectorAll('.preview-tabs button')].find(b => b.textContent.trim() === label);
+    for (const label of ['INSIDE', 'CLOUD', 'COMPLIANCE', 'OUTSIDE']) {
+      await page.evaluate(`(${previewButton})(${JSON.stringify(label)}).click()`);
+      await page.waitForSelector(`[data-preview="${label.toLowerCase()}"]`);
+      assert.equal(await page.evaluate(`(${previewButton})(${JSON.stringify(label)}).getAttribute('aria-pressed')`), 'true', `${label} tab pressed`);
+      assert.ok(!/evidence/i.test(await page.$eval('.preview-card', el => el.innerText)), `preview ${label} must not say evidence`);
+      await noOverflow(`home ${width} ${label}`);
+      await noClip(`home ${width} ${label}`);
+    }
     await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('.hero-h1')).opacity) === 1);
     if (process.env.COMMERCIAL_SCREENSHOTS) await page.screenshot({ path: `/tmp/cyphward-commercial-home-${width}.png` });
 
@@ -65,7 +96,12 @@ try {
     assert.match(pricing, /1,000 scans per calendar month/);
     assert.match(pricing, /Cloud Security/);
     assert.match(pricing, /Enterprise/);
-    assert.match(pricing, /Compliance questionnaires/);
+    assert.match(pricing, /NDPA questionnaires/);
+    assert.match(pricing, /What Internal Security checks cover/);
+    assert.match(pricing, /Weak Internal TLS or Expired Certificate/);
+    assert.ok(!/evidence/i.test(pricing), 'pricing must not say evidence');
+    assert.ok(!pricing.includes('or internal networks'), 'the cloud read-only line must not deny the network sensor');
+    assert.match(pricing, /Scale and Enterprise add Internal Security/);
     assert.match(pricing, /no automatic charge or automatic paid renewal/i);
     assert.match(pricing, /open invoice is not payment confirmation/i);
     assert.match(pricing, /Scheduled and manually launched assessments share/);

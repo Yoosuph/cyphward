@@ -6,7 +6,7 @@ import NewsletterSubscribe from './NewsletterSubscribe';
 /**
  * The full landing footer, shared by every public page so the bottom of
  * the site never drifts between routes. `anchorPrefix` is '' on the
- * landing itself and '/' everywhere else (e.g. /pricing links to /#layers).
+ * landing itself and '/' everywhere else (e.g. /pricing links to /#inside).
  */
 export default function PublicFooter({ anchorPrefix = '', newsletter = false }: { anchorPrefix?: string; newsletter?: boolean }) {
   const a = (hash: string) => `${anchorPrefix}${hash}`;
@@ -19,8 +19,8 @@ export default function PublicFooter({ anchorPrefix = '', newsletter = false }: 
                 <CyphwardLogo variant="full" size={20} />
               </div>
               <p className="text-xs mono text-soft leading-relaxed">
-                Built in Nigeria. Find external weaknesses, coordinate supported fixes,
-                and prepare evidence for customer security and data-protection reviews.
+                Built in Nigeria. End-to-end security and compliance for Nigerian businesses:
+                your domains, office network and cloud accounts, plus NDPA readiness.
               </p>
               <div className="footer-social flex items-center gap-2.5 mt-4">
                 <a
@@ -65,11 +65,11 @@ export default function PublicFooter({ anchorPrefix = '', newsletter = false }: 
             <div>
               <p className="eyebrow mb-3">HOW IT WORKS</p>
               <ul className="space-y-2 text-xs mono text-soft">
-                <li><a href={a('#layers')} className="hover:text-ink">Overview &amp; Score</a></li>
-                <li><a href={a('#layers')} className="hover:text-ink">Assets &amp; Domains</a></li>
-                <li><a href={a('#layers')} className="hover:text-ink">Findings &amp; Evidence</a></li>
-                <li><a href={a('#layers')} className="hover:text-ink">Scans &amp; Reports</a></li>
-                <li><a href={a('#layers')} className="hover:text-ink">Fixes</a></li>
+                <li><a href={a('#outside')} className="hover:text-ink">Outside</a></li>
+                <li><a href={a('#inside')} className="hover:text-ink">Inside</a></li>
+                <li><a href={a('#cloud')} className="hover:text-ink">Cloud</a></li>
+                <li><a href={a('#compliance')} className="hover:text-ink">Compliance</a></li>
+                <li><a href={a('#fix')} className="hover:text-ink">Fixing findings</a></li>
               </ul>
             </div>
 
@@ -91,9 +91,9 @@ export default function PublicFooter({ anchorPrefix = '', newsletter = false }: 
               <p className="eyebrow mb-3">REGULATORY CONTEXT</p>
               <ul className="space-y-2 text-xs mono text-soft">
                 <li>NDPA 2023 (Nigeria)</li>
-                <li>Evidence preparation and source-labelled records</li>
+                <li>Readiness tracking with source-labelled records</li>
                 <li>Requirement references pending professional review</li>
-                <li className="pt-1">Scans provide technical evidence, not legal advice or a compliance determination.</li>
+                <li className="pt-1">Scan results are technical observations, not legal advice or a compliance determination.</li>
               </ul>
             </div>
           </div>

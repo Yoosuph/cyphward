@@ -31,7 +31,7 @@ export default function About() {
           The company behind <em>the score.</em>
         </>
       }
-      lede="Cyphward Ltd helps Nigerian software teams find external security weaknesses, coordinate supported fixes and prepare evidence for customer security and data-protection reviews. Domain ownership is verified before scanning."
+      lede="Cyphward Ltd helps Nigerian businesses find and fix security weaknesses across their domains, office networks and cloud accounts, and track their NDPA readiness. Domain ownership is verified before scanning, and cloud checks are read-only."
     >
       <div className="space-y-10 text-sm text-soft leading-relaxed">
         <section className="space-y-3 about-section" data-reveal>
@@ -51,7 +51,7 @@ export default function About() {
         </section>
         <section className="space-y-3 about-section" data-reveal>
           <p className="eyebrow">02 · METHOD</p>
-          <h2 className="font-display text-2xl font-medium text-ink">What we scan</h2>
+          <h2 className="font-display text-2xl font-medium text-ink">What we check</h2>
           <p>
             A scan covers SPF and DMARC, security headers, TLS certificates, open ports
             and known weaknesses on the sites you verify. Verified domains are checked
@@ -62,16 +62,28 @@ export default function About() {
             Nothing is scanned until you prove the domain is yours, with a DNS TXT
             record. Cyphward is built with Nigeria’s Data Protection Act 2023 in mind.
           </p>
+          <p>
+            Inside your office, Internal Security uses a small sensor on your own
+            hardware, installed with one command on Linux or Windows. Each scan maps the
+            devices and services on your network and runs 12 built-in checks that are
+            unauthenticated and non-destructive: no password guessing, no account
+            lockouts. Internal Security is included on Scale.
+          </p>
+          <p>
+            In the cloud, Cloud Security runs read-only checks on your AWS and Microsoft
+            365 accounts when you start them. It has no write access and never reads your
+            files, database rows or emails. Cloud Security is included on Scale.
+          </p>
         </section>
 
         <section className="space-y-3 about-section" data-reveal>
           <p className="eyebrow">03 · AUDIENCE</p>
           <h2 className="font-display text-2xl font-medium text-ink">Who it is for</h2>
           <p>
-            A Nigerian business that wants clear, verifiable security evidence:
+            A Nigerian business that wants a clear, honest picture of its security:
             from a small company on Starter (₦15,000), a compliance team on Growth (₦25,000),
-            to fintechs and regulated teams running read-only AWS &amp; Microsoft 365 Cloud Security
-            on Scale (₦120,000) or Enterprise.{' '}
+            to fintechs and regulated teams running Internal Security and read-only AWS &amp;
+            Microsoft 365 Cloud Security on Scale (₦120,000) or Enterprise.{' '}
             <Link to="/pricing" className="text-accent underline">See pricing</Link>.
           </p>
           <p>
