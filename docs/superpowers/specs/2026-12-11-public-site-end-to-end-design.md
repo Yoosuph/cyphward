@@ -1,6 +1,6 @@
 # Public site: end-to-end positioning, no "evidence" (design)
 
-Status: approaches chosen by the owner (scope **A: website only**; home page **option 2: rebuild around the four areas**). This document needs the owner's approval before anything is built.
+Status: builder check done (all four questions answered from the code; see Constraints). Approaches chosen by the owner (scope **A: website only**; home page **option 2: rebuild around the four areas**). This document needs the owner's approval before anything is built.
 
 ## Intent
 
@@ -43,11 +43,13 @@ The owner has said plainly that they don't want "evidence" in the marketing copy
   - Exposure hygiene: server banners, stack disclosures and robots.txt leaks.
   - Schedule: verified domains are rechecked daily, within the scan allowance.
   - Scoring: a score out of 100 is shown only when coverage supports it.
+- **When things run:** Outside runs on a schedule, rechecking verified domains every day at 06:00 UTC. Cloud checks and sensor scans **run when the user starts them** from the dashboard (cloud runs are `trigger_source="manual"`; the sensor polls for jobs). The copy must not suggest continuous or scheduled cloud or network monitoring: no "watch", "monitor 24/7" or "always on" for Cloud or Inside.
 - **Inside (Scale: up to 2 sensors; Enterprise: up to 25):**
   - Sensors are customer-controlled, on Linux or Windows.
   - Install takes one command. Linux: `curl -fsSL https://cyphward.com/install-sensor.sh | sudo sh`. Windows (PowerShell): `irm https://cyphward.com/install-sensor.ps1 | iex`.
+  - The bare installer only installs the binary. The workspace's Add Sensor wizard builds one full command that adds a one-time enrollment token, enrols the sensor, detects the LAN and starts the service. Wherever the website shows the install line, add the note: "Your workspace gives you the full command with a one-time enrollment token."
   - The sensor maps devices and services on the office network, live.
-  - It has 12 built-in checks, all unauthenticated and non-destructive: no password guessing, no account lockouts.
+  - It has 12 built-in checks, all unauthenticated and non-destructive: no password guessing, no account lockouts. Categories come from `backend/app/network_scanner/contracts.py` `CHECK_CATALOG`: Active Directory (SMBv1 Protocol Enabled, SMB Signing Not Required, Anonymous or Cleartext LDAP Exposure), Remote access (Insecure Remote Administration), Exposed services (the five Unauthenticated services, Exposed Internal Admin Panels, Cleartext or Anonymous FTP), and Internal TLS (Weak Internal TLS or Expired Certificate). The full list:
     - SMBv1 Protocol Enabled
     - SMB Signing Not Required
     - Anonymous or Cleartext LDAP Exposure
@@ -104,10 +106,10 @@ The owner has said plainly that they don't want "evidence" in the marketing copy
 
 ### Technical
 
-- `frontend/scripts/check-commercial-flow.mjs` waits for `.hero-h1` and checks that its opacity reaches 1. Keep the `hero-h1` class on the new headline.
+- `frontend/scripts/check-commercial-flow.mjs` waits for `.hero-h1` and checks that its opacity reaches 1. Keep the `hero-h1` class on the new headline. The script also asserts strings this change removes (for example "Nigerian software teams", "evidence owners", "Find the weakness"). Update those assertions to the new copy; don't weaken what they check. It also checks for overflow at 320 px, which must still pass.
 - `frontend/src/lib/publicPlans.ts` also feeds the onboarding plan picker inside the app, so its wording changes there too. That's accepted: it's the same sales copy.
 - Pages are prerendered (`scripts/prerender.mjs`), so no `window`/`document` access at module level.
-- Phone width is 390 px. The preview tabs must wrap or scroll without overflowing. New interactive elements need a tap target of at least 44 px.
+- Phone widths are 390 px and 320 px (the commercial-flow check tests 320 px). The preview tabs must wrap or scroll without overflowing. New interactive elements need a tap target of at least 44 px.
 - Preview tabs follow the existing pattern: buttons with `aria-pressed`.
 
 ## Approaches considered
@@ -131,7 +133,8 @@ The owner has said plainly that they don't want "evidence" in the marketing copy
    - `h1.hero-h1`: "End-to-end security and compliance, *inside and out.*" The `<em>` keeps the accent style.
    - Description: "Cyphward checks your domains from the outside, maps your office network from the inside, runs read-only checks on your AWS and Microsoft 365 accounts, and tracks your NDPA readiness, all in one workspace."
    - CTAs: `START YOUR 30-DAY TRIAL` (unchanged) and `SEE HOW IT WORKS ↓`, which now goes to `#areas`.
-   - The small print under the CTAs stays as it is.
+   - Small print under the CTAs: "No card required. Plan limits apply. Internal Security and Cloud Security are on Scale. Paid continuation is arranged manually."
+   - *Plan qualifiers (builder-check call):* the hero, the stat strip, the footer blurb and the About lede describe the whole platform without plan names. The honesty about plans lives in the hero small print above, the area panel tags, the closing banner and Pricing.
 2. **Preview card** (labelled `EXAMPLE WORKSPACE · SAMPLE DATA`): four tabs, `OUTSIDE · INSIDE · CLOUD · COMPLIANCE`, replacing SCORE, FINDINGS and FIX GUIDES.
    - **Outside:** the existing score ring and breakdown. The builder may fold in one or two of the existing sample findings.
    - **Inside:** a small sample of the Internal Security view. Show a sensor name ("Office sensor"), a device count, and three or four device rows with IP addresses, a service, and a finding drawn from the 12 real check names (for example a printer with "Cleartext or Anonymous FTP"). Static, with no live animation needed.
@@ -152,8 +155,8 @@ The owner has said plainly that they don't want "evidence" in the marketing copy
    - a lucide icon
    - a one-line headline in the advert's voice:
      - Outside: "Check your domains from the outside."
-     - Inside: "One command installs a sensor and maps your network live."
-     - Cloud: "Read-only checks watch your AWS and Microsoft 365 accounts."
+     - Inside: "One command installs a sensor. Each scan maps your network live."
+     - Cloud: "Run read-only checks on your AWS and Microsoft 365 accounts." (not "watch": cloud runs are started by the user)
      - Compliance: "Track your NDPA readiness and share it with your DPO."
    - three or four bullets from Product facts
    - one honest-limits line in small mono text, for example:
@@ -161,7 +164,7 @@ The owner has said plainly that they don't want "evidence" in the marketing copy
      - "Unauthenticated, non-destructive checks only."
      - "Configuration only: never your files, rows or emails."
      - "Supports preparation; not legal advice."
-   - Inside also shows the Linux install command in a small code line.
+   - Inside also shows the Linux install command in a small code line, with the enrollment-token note from Product facts.
    - Section header: eyebrow `END TO END`, h2 "Four areas, one workspace.", plus a short note.
 5. **Fix loop** (`section#fix`): a compact strip under the header "Then fix what you find." with four steps: Find → Assign an owner → Follow the guide → Recheck. Each step gets one line. Add the caveat line "Incomplete checks stay inconclusive; closing a task by hand is kept separate from a verified recheck." No tabs.
 6. **Compliance caveat**: the legal caveat paragraph (Constraints → caveats), shown as a small panel or footnote under the areas grid or under the fix loop, with a `SEE PLANS →` link to `/pricing`. The old separate `#compliance` section is removed, and its content moves into the Compliance panel plus this caveat.
@@ -179,7 +182,7 @@ Removed from the home page: the `STEPS` five-step section (`#layers`) and the `C
 - Title: "Start outside. *Add inside and cloud.*"
 - Lede: mention Internal Security on Scale alongside Cloud Security, with the same prices.
 - `SHARED_CHECKS` item 5: "Scores only when coverage supports them, with partial and unassessed results clearly labelled".
-- Add an **Internal Security** section (`SCALE & ENTERPRISE · INTERNAL NETWORK SENSORS`, h2 "What Internal Security checks cover.") after the Cloud section, in the same `shared-checks` style. It has four items: the one-command Linux/Windows install, the 12 checks grouped by category, "unauthenticated and non-destructive", and "the sensor runs on your hardware, under your control".
+- Add an **Internal Security** section (`SCALE & ENTERPRISE · INTERNAL NETWORK SENSORS`, h2 "What Internal Security checks cover.") after the Cloud section, in the same `shared-checks` style. It has four items: the one-command Linux/Windows install (with the enrollment-token note), the 12 checks grouped by the four categories in Product facts, "unauthenticated and non-destructive", and "the sensor runs on your hardware, under your control".
 - Scope paragraph: "Reports, assessment snapshots and readiness packs use the shared report allowance…"
 - `publicPlans.ts`:
   - Starter: `30 report units per calendar month`.
