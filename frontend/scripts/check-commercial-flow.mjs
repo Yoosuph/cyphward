@@ -65,7 +65,10 @@ try {
     assert.match(pricing, /1,000 scans per calendar month/);
     assert.match(pricing, /Cloud Security/);
     assert.match(pricing, /Enterprise/);
-    assert.match(pricing, /Compliance questionnaires/);
+    assert.match(pricing, /NDPA questionnaires/);
+    assert.match(pricing, /What Internal Security checks cover/);
+    assert.match(pricing, /Weak Internal TLS or Expired Certificate/);
+    assert.ok(!/evidence/i.test(pricing), 'pricing must not say evidence');
     assert.match(pricing, /no automatic charge or automatic paid renewal/i);
     assert.match(pricing, /open invoice is not payment confirmation/i);
     assert.match(pricing, /Scheduled and manually launched assessments share/);

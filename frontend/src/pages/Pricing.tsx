@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Check, ArrowRight, Cloud } from 'lucide-react';
+import { Check, ArrowRight, Cloud, Network } from 'lucide-react';
 import PublicShell from '../components/PublicShell';
 import { ENTERPRISE_PLAN, PUBLIC_PLANS } from '../lib/publicPlans';
 
@@ -8,7 +8,7 @@ const SHARED_CHECKS = [
   'Published SPF and DMARC policies; these checks do not establish mail delivery or prevent all impersonation',
   'Security headers, including HSTS, CSP and clickjacking protection',
   'TLS certificate health, open ports, and known-CVE template matches (matches reported; clean results not proven)',
-  'Evidence-based scoring when coverage supports it, with partial and unassessed results clearly labelled',
+  'Scores only when coverage supports them, with partial and unassessed results clearly labelled',
   'Remediation guidance, supported rechecks, and automatic scheduling within your scan allowance',
 ];
 
@@ -19,6 +19,13 @@ const CLOUD_SECURITY_CHECKS = [
   'Cyphward checks configuration settings only: it never reads S3 files, database rows, emails, documents, or internal networks',
 ];
 
+const INTERNAL_SECURITY_CHECKS = [
+  'One command installs the sensor: curl -fsSL https://cyphward.com/install-sensor.sh | sudo sh on Linux, or irm https://cyphward.com/install-sensor.ps1 | iex in Windows PowerShell. Your workspace gives you the full command with a one-time enrollment token.',
+  'Active Directory: SMBv1 Protocol Enabled, SMB Signing Not Required, Anonymous or Cleartext LDAP Exposure. Remote access: Insecure Remote Administration (Telnet/WinRM/VNC/RDP-NLA). Exposed services: Unauthenticated Redis, Unauthenticated Docker Daemon API, Unauthenticated MongoDB, Unauthenticated Elasticsearch / OpenSearch, Unauthenticated Memcached, Exposed Internal Admin Panels, Cleartext or Anonymous FTP. Internal TLS: Weak Internal TLS or Expired Certificate',
+  'Every check is unauthenticated and non-destructive: no password guessing, no account lockouts',
+  'The sensor runs on your hardware, under your control. Up to 2 sensors on Scale; up to 25 on Enterprise',
+];
+
 export default function Pricing() {
   return (
     <PublicShell
@@ -26,10 +33,10 @@ export default function Pricing() {
       wide
       title={
         <>
-          Find weaknesses. <em>Build the evidence.</em>
+          Start outside. <em>Add inside and cloud.</em>
         </>
       }
-      lede="Starter is ₦15,000, Growth is ₦25,000, and Scale (with read-only Cloud Security for AWS & Microsoft 365) is ₦120,000 per 30-day period. Start with a 30-day trial — no card required."
+      lede="Starter is ₦15,000, Growth is ₦25,000, and Scale (with Internal Security sensors and read-only Cloud Security for AWS & Microsoft 365) is ₦120,000 per 30-day period. Start with a 30-day trial — no card required."
     >
       <div className="pricing-grid">
         {PUBLIC_PLANS.map((plan, idx) => (
@@ -124,12 +131,27 @@ export default function Pricing() {
         </ul>
       </section>
 
+      <section className="mt-10" data-reveal>
+        <p className="eyebrow mb-3 flex items-center gap-1.5">
+          <Network size={12} className="text-accent" aria-hidden="true" /> SCALE &amp; ENTERPRISE · INTERNAL NETWORK SENSORS
+        </p>
+        <h2 className="font-display text-2xl font-medium mb-5">What Internal Security checks cover.</h2>
+        <ul className="panel shared-checks p-6 md:p-8 text-sm text-soft">
+          {INTERNAL_SECURITY_CHECKS.map((item, index) => (
+            <li key={item}>
+              <span className="shared-index">0{index + 1}</span>
+              <span className="break-words">{item}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
       <section className="mt-14 panel p-6 md:p-8" data-reveal>
         <p className="eyebrow mb-3">SCOPE AND ALLOWANCES</p>
         <h2 className="font-display text-2xl font-medium mb-3">Know what is included.</h2>
         <div className="space-y-3 text-sm text-soft leading-relaxed">
           <p>Scheduled and manually launched assessments share the monthly scan allowance across your domains. Queued and failed jobs count too. Allowances reset on the first day of each calendar month in UTC; paid periods last 30 days (or 12 months on annual invoicing). Daily scheduling can pause when you reach the allowance.</p>
-          <p>Reports, assessment snapshots and evidence packs use the shared report/evidence allowance according to the action shown in the app. Domain count is not a promise of unlimited discovered hosts or checks: each assessment records its caps, omissions and coverage.</p>
+          <p>Reports, assessment snapshots and NDPA readiness packs use the shared report allowance according to the action shown in the app. Domain count is not a promise of unlimited discovered hosts or checks: each assessment records its caps, omissions and coverage.</p>
           <p>Plans include product support. Guided onboarding, hands-on remediation, legal review and audit filing require an agreed scope and separate quote. Cyphward does not replace your mail provider, security adviser or licensed DPCO.</p>
         </div>
       </section>
