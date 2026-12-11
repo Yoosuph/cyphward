@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Twitter, Instagram, Linkedin } from 'lucide-react';
+import { Twitter, Instagram, Linkedin, Youtube } from 'lucide-react';
 import CyphwardLogo from './CyphwardLogo';
 import NewsletterSubscribe from './NewsletterSubscribe';
 
@@ -49,6 +49,15 @@ export default function PublicFooter({ anchorPrefix = '', newsletter = false }: 
                   className="w-8 h-8 rounded border border-line bg-inset flex items-center justify-center text-soft hover:text-ink hover:border-accent transition-colors"
                 >
                   <Linkedin size={14} />
+                </a>
+                <a
+                  href="https://www.youtube.com/@Cyphward"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Cyphward on YouTube"
+                  className="w-8 h-8 rounded border border-line bg-inset flex items-center justify-center text-soft hover:text-ink hover:border-accent transition-colors"
+                >
+                  <Youtube size={14} />
                 </a>
               </div>
             </div>
