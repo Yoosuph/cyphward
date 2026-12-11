@@ -119,9 +119,11 @@ Success means:
 - Automatic minor-version upgrades on.
 - Maintenance and backup windows set away from 06:00 UTC.
 
-**Credentials**
-- The master user `cyphward_admin` has its password managed by RDS in Secrets Manager (`--manage-master-user-password`, about $0.40/month). It is used only for migrations, backups and the cutover, through the tunnel.
-- `cyphward_app` is a login role with a freshly generated password. That password lives only in `/etc/cyphward-api/env` on the API host and in the owner's local `~/.cyphward/prod.env` (mode 600).
+**Credentials** *(builder check, answered)*
+- The master user `cyphward_admin` gets a password generated locally, **not** RDS-managed. Managed master passwords rotate every 7 days, which would break the release tools.
+  - It is used only for migrations, backups and the cutover, through the tunnel.
+  - It lives only in the owner's local `~/.cyphward/prod.env` (mode 600) as `DATABASE_URL`. That variable holds Supabase's owner role today, so `apply_migration.py` and the backup recipe keep working unchanged while the tunnel is open.
+- `cyphward_app` is a login role with a freshly generated password, which lives only in `/etc/cyphward-api/env` on the API host.
 
 **TLS**
 - `rds.force_ssl=1`, which is the default for PostgreSQL 17.
@@ -160,8 +162,14 @@ Any difference stops the cutover.
 - A bucket policy denying non-TLS requests.
 
 **Access**
-- A least-privilege inline policy on the API's instance role allows `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/*` and `s3:ListBucket` on the bucket.
+- A least-privilege inline policy on the API's instance role (`cyphward-ec2-ssm-role`) allows `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/*` and `s3:ListBucket` on the bucket.
 - Raise the API instance's IMDSv2 hop limit from 1 to 2 so the container can use that role. This is a metadata setting that doesn't need a restart; IMDSv2 stays required.
+- **Role separation** *(builder check, answered)*. Each server has its own role:
+  - API: `cyphward-ec2-ssm-role`
+  - scanner: `cyphward-scanner-ssm-role`
+  - browser and posture host: `cyphward-workers-ssm-role`
+
+  Today the API role has only one inline policy, `cyphward-ec2-ssm-agent-only` (SSM agent actions). After the change, the API container can use those agent actions and this one bucket, and nothing else. It never gets the posture worker's identity or any customer's AWS roles.
 
 **Code**
 - A new `backend/app/storage/s3.py` implements the same `Storage` protocol with `boto3`.
@@ -172,19 +180,32 @@ Any difference stops the cutover.
 
 ### Cutover (one maintenance window)
 
-1. Agree a time with the owner, away from 06:00 UTC.
+1. Agree a time with the owner, away from 06:00 UTC, after the customer notice period.
 2. Ship the S3 backend and the RDS CA bundle first, as normal PRs with no behaviour change until the configuration switches.
-3. **In the window:**
-   1. Pause scanner claims, so no scan work is in flight.
+3. **Merge freeze:** no merges to `main` from an hour before the window until it closes. A merge auto-deploys and would restart the API mid-cutover.
+4. **In the window:**
+   1. Pause scanner claims and wait until no scan is running.
    2. Stop `cyphward-api.service`. Every writer (customers, Inngest jobs, workers) goes through the API, so all writes stop.
-   3. Take the final dump, restore it, run the verification script and copy the S3 objects.
-   4. Switch `DATABASE_URL` and the storage settings in `/etc/cyphward-api/env`, then start the API.
-   5. Run the deploy-style health check (database `connected`) and the smoke checks, then resume claims.
-   6. The owner signs in and opens the dashboard and the compliance pages.
-4. **Fencing Supabase:** right after traffic returns to RDS, change the password of Supabase's `cyphward_app` role. No forgotten process can then write to the old database, while its data stays readable for the fallback week.
+   3. **Fence Supabase before the final dump.** Change Supabase's `cyphward_app` password and end any remaining `cyphward_app` sessions, so no stray process can write after the dump. The data stays readable through the owner role for the fallback week.
+   4. Take the final dump, restore it, run the verification script and copy the S3 objects.
+   5. Switch `DATABASE_URL` and the storage settings in `/etc/cyphward-api/env`, then start the API.
+   6. Run the deploy-style health check (database `connected`) and the smoke checks, then resume claims.
+   7. The owner signs in and opens the dashboard and the compliance pages.
 5. **Rollback:**
-   - Until the API reopens on RDS, rollback is just restoring the old `DATABASE_URL`.
+   - Until the API reopens on RDS, rollback is restoring the old `DATABASE_URL` and the old Supabase `cyphward_app` password.
    - After writes have landed on RDS, the plan is to fix forward. Rolling back would lose those writes unless they are copied back by hand, so it is only a last resort.
+
+### Customer notice and Privacy page
+
+- **Today's Privacy page:**
+  - Section 06 ("Who else touches your data") names **Supabase** as the host of the database, which holds account and scan data.
+  - Section 12 promises that customers are notified about significant changes **by email or in the product before the change takes effect**.
+- **This move changes that processor and the hosting location:** from Supabase in Ireland to Amazon Web Services in Cape Town, South Africa. AWS already runs the servers. Cyphward sells data-protection readiness, so the promise is kept.
+- **The update:**
+  - Section 06 says AWS hosts the servers, the database and file storage. Supabase is removed after the fallback week.
+  - The policy date changes.
+  - A notice goes to organisation owners covering what changes, when, and the maintenance window.
+- **Lead time and channel are the owner's call.** The cutover date follows from them.
 
 ### Afterwards
 
@@ -211,6 +232,17 @@ Any difference stops the cutover.
 
 ## Needs the owner
 
+- How far ahead customers are notified, and by which channel (email, in-app, or both). This sets the earliest cutover date.
 - The maintenance window time. The owner should be available to sign in and check pages right after.
 - The email address for alarm notifications (they confirm the subscription).
 - Cancelling Supabase after the fallback week.
+
+## Calls made while writing this design (owner may overrule)
+
+- **Database:** `db.t4g.micro`, single-AZ in `af-south-1b`, 20 GB gp3 autoscaling to 100 GB, 7-day backups, deletion protection.
+- **Admin password:** generated locally, not auto-rotated, and kept in the local prod settings file as today.
+- **S3 access:** through the API's own instance role. The hop limit goes to 2, which exposes only SSM-agent actions and this bucket to the container.
+- **TLS:** verified with the regional RDS CA bundle, shipped in the image.
+- **Supabase fence:** password changed and sessions ended before the final dump, not after.
+- **Merge freeze** for the window.
+- **Redis:** dropped.
