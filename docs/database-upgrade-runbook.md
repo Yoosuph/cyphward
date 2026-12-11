@@ -67,18 +67,12 @@ Do not proceed until the restore succeeds.
 Record the decision (what was kept, where the export lives) in the
 release notes for the upgrade.
 
-## 3. Apply (in order, as in README)
+## 3. Apply
 
-Production runs on AWS RDS (af-south-1); connect as the RDS admin role. The `supabase` CLI no longer
-applies: it targets the old Supabase project.
-
-```bash
-# MIGRATION_DATABASE_URL: a role that owns the schema (locally the postgres superuser; in production the RDS
-# admin role, after a backup, as in docs/database-upgrade-runbook.md).
-for f in supabase/migrations/*.sql; do
-  psql "$MIGRATION_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$f" || { echo "stopped at $f"; break; }
-done
-```
+Follow README "Database migrations". Production runs on AWS RDS (af-south-1); connect as the RDS admin role. For
+an existing database apply only the release's new file(s), one at a time, and record each version; never replay
+the historical files and never apply "everything unrecorded" (production's history table is incomplete for files
+before 2026-10-22). The `supabase` CLI no longer applies: it targets the old Supabase project.
 
 ## 4. Verify
 

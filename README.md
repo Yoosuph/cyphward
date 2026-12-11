@@ -110,16 +110,39 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 ## Database migrations
 
-Apply every file in `supabase/migrations` in filename order. Each file sets its own lock and statement
-timeouts, is idempotent, and is additive unless its header says otherwise.
+Files in `supabase/migrations` are ordered by filename. The early ones are historical and some are destructive
+(they drop and recreate tables and insert demo rows), so files are **not** safe to re-run. Only an empty database
+ever gets the whole set.
+
+**Empty local database.** Apply every file in order; this refuses to start on a database that already has tables,
+and stops at the first failure. (`backend/scripts/bootstrap_test_database.py` does the same for the loopback
+`cyphward_test` database used by the PostgreSQL tests.)
 
 ```bash
-# MIGRATION_DATABASE_URL: a role that owns the schema (locally the postgres superuser; in production the RDS
-# admin role, after a backup, as in docs/database-upgrade-runbook.md).
-for f in supabase/migrations/*.sql; do
-  psql "$MIGRATION_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$f" || { echo "stopped at $f"; break; }
-done
+# MIGRATION_DATABASE_URL: an EMPTY local database, as a role that owns it (e.g. the postgres superuser).
+(
+  [ "$(psql "$MIGRATION_DATABASE_URL" -XAtc "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" = 0 ] \
+    || { echo "refusing: not an empty database" >&2; exit 1; }
+  for f in supabase/migrations/*.sql; do
+    psql "$MIGRATION_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 -f "$f" || { echo "stopped at $f" >&2; exit 1; }
+  done
+)
 ```
+
+**Existing database, including production.** Never replay. Take a backup, then apply only the new file(s) the
+release adds, one at a time and in order, and record each version:
+
+```bash
+f=supabase/migrations/<version>_<name>.sql; base=$(basename "$f" .sql)
+psql "$MIGRATION_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 \
+  -c "SET lock_timeout = '5s'" -c "SET statement_timeout = '60s'" -f "$f" \
+  -c "INSERT INTO supabase_migrations.schema_migrations (version, name) VALUES ('${base%%_*}', '${base#*_}')"
+```
+
+If a file fails, psql stops before recording it; investigate before retrying. Do not work out "what is pending"
+from `supabase_migrations.schema_migrations`: production's history starts recording part-way (20 files from
+2026-09-23 to 2026-10-21 were applied without being recorded), so anything that applies every unrecorded file,
+including `supabase db push`, would replay them.
 
 Upgrading a database that already holds customer data? Read
 [`docs/database-upgrade-runbook.md`](docs/database-upgrade-runbook.md) first. Some migrations need a backup and
