@@ -16,7 +16,7 @@ const CLOUD_SECURITY_CHECKS = [
   'AWS: 11 read-only checks covering IAM MFA, root security, public S3 buckets, encryption, RDS exposure, open admin ports, and CloudTrail',
   'Microsoft 365: 7 read-only checks covering admin MFA, user MFA coverage, security defaults / Conditional Access, legacy authentication, global admin count, guest invites, and audit logging',
   'Zero write access and zero static AWS keys — AWS connects via cross-account sts:AssumeRole with a unique server-generated ExternalId',
-  'Cyphward checks configuration settings only: it never reads S3 files, database rows, emails, documents, or internal networks',
+  'Cloud Security checks configuration settings only: it never reads S3 files, database rows, emails or documents',
 ];
 
 const INTERNAL_SECURITY_CHECKS = [
@@ -99,7 +99,7 @@ export default function Pricing() {
       </article>
 
       <p className="text-xs mono text-soft mt-6 text-center">
-        All self-serve plans include external domain scanning. Growth adds full NDPA/GAID Compliance workflows. Scale and Enterprise add read-only Cloud Security for AWS and Microsoft 365.
+        All self-serve plans include external domain scanning. Growth adds full NDPA/GAID Compliance workflows. Scale and Enterprise add Internal Security network sensors and read-only Cloud Security for AWS and Microsoft 365.
         Requirement references remain pending professional review; packs support preparation and are not a compliance determination.
       </p>
 

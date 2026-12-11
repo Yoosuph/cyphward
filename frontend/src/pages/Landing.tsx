@@ -18,7 +18,7 @@ const AREAS = [
       'Prove the domain is yours with a DNS TXT record before any scan',
       'SPF and DMARC policies, security headers and TLS certificate health',
       'Open ports on your public addresses and known-CVE template matches',
-      'Verified domains rechecked every day, with a score when coverage supports it',
+      'Verified domains rechecked every day within your scan allowance, with a score when coverage supports it',
     ],
     limit: 'Matches are reported; a clean run is not proof of absence.' },
   { id: 'inside', idx: '02', name: 'INSIDE', plan: 'SCALE', icon: Network,
@@ -52,7 +52,7 @@ const AREAS = [
 
 const FIX_STEPS = [
   { name: 'Find', detail: 'Plain-English findings with what was observed and why it matters.' },
-  { name: 'Assign an owner', detail: 'Turn a finding into a task with one owner. Team roles on Growth.' },
+  { name: 'Assign an owner', detail: 'Outside findings become tasks with one owner. Team roles on Growth.' },
   { name: 'Follow the guide', detail: 'Step-by-step remediation guidance for the fix.' },
   { name: 'Recheck', detail: 'Rerun the check where supported to see whether the issue is still there.' },
 ];
@@ -161,7 +161,7 @@ export default function Landing() {
                 <>
                   <div data-preview="outside" className="lg:col-span-5 flex flex-col items-center justify-center py-2 border-b lg:border-b-0 lg:border-r border-line pr-0 lg:pr-6">
                     <ScoreRing score={79} max={100} size={200} trend={1} />
-                    <p className="ring-note mt-3">SCORE OUT OF 100 · 4 AREAS</p>
+                    <p className="ring-note mt-3">OUTSIDE SCORE OUT OF 100 · 4 PILLARS</p>
                   </div>
                   <div className="lg:col-span-7 space-y-3">
                     <div className="flex items-center justify-between pb-2 border-b border-line">
