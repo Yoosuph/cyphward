@@ -18,13 +18,15 @@ through execute_one/execute_query runs as one autocommit statement on a
 connection returned moments ago — one round trip instead of four (liveness
 check, BEGIN, statement, COMMIT). One statement is already one transaction in
 PostgreSQL. Writes, row-locking reads and fenced executions keep the explicit
-transaction.
+transaction. Only a retryable first attempt skips the liveness check; its
+retry, fenced executions and direct get_db() callers are always checked.
 """
 import logging
 import atexit
 import re
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 import psycopg
 from psycopg.rows import dict_row
 from backend.app.core.execution_fence import current_claim, lock_claim
@@ -57,38 +59,39 @@ atexit.register(_cleanup_pool)
 _SKIP_LEADING = re.compile(r"(?:\s+|--[^\n]*(?:\n|\Z)|/\*.*?\*/|\()*", re.S)
 _READ_START = re.compile(r"(?:SELECT|WITH)\b", re.I)
 _WRITE_OR_LOCK = re.compile(
-    r"\b(?:INSERT|UPDATE|DELETE|MERGE|INTO)\b|\bFOR\s+(?:KEY\s+)?SHARE\b", re.I
+    r"\b(?:INSERT|UPDATE|DELETE|MERGE|INTO)\b|\bFOR\s+(?:KEY\s+)?SHARE\b"
+    r"|\b(?:nextval|setval|set_config|pg_advisory\w*|pg_notify)\s*\(",
+    re.I,
 )
 
 
-def _is_plain_read(sql: str) -> bool:
-    """True only for a SELECT/WITH that cannot write or lock rows.
+def _is_plain_read(sql) -> bool:
+    """True only for a SELECT/WITH with no data-modifying clause, row lock or
+    known side-effecting function call.
 
     Conservative by design: anything else (including a read that merely
-    mentions a write keyword) keeps the explicit transaction, which is
-    always correct, only slower.
+    mentions a write keyword, or composed/bytes SQL) keeps the explicit
+    transaction, which is always correct, only slower.
     """
+    if not isinstance(sql, str):
+        return False
     body = sql[_SKIP_LEADING.match(sql).end():]
     return bool(_READ_START.match(body)) and not _WRITE_OR_LOCK.search(sql)
 
 
-# Bumped whenever a pooled connection is found broken: connections returned before then are checked
-# again instead of trusted (after a pooler restart they are likely dead too).
-_trust_epoch = 0
-
-
-def _distrust_returned_connections() -> None:
-    global _trust_epoch
-    _trust_epoch += 1
+# Set only around a checkout that will be retried on a lost connection (the first attempt of a
+# non-fenced execute_one/execute_query): that checkout may skip the liveness round trip.
+_may_skip_check: ContextVar[bool] = ContextVar("cyphward_may_skip_check", default=False)
 
 
 def _check_unless_recent(conn) -> None:
-    """Pool check hook: skip the liveness round trip for a connection returned moments ago."""
-    stamp = getattr(conn, "_cyphward_returned", None)
+    """Pool check hook (runs in the caller's thread): skip the liveness round trip only for a
+    retryable checkout of a connection returned moments ago."""
+    returned_at = getattr(conn, "_cyphward_returned_at", None)
     if (
-        stamp is not None
-        and stamp[0] == _trust_epoch
-        and time.monotonic() - stamp[1] < DB_POOL_CHECK_AFTER_IDLE_SECONDS
+        _may_skip_check.get()
+        and returned_at is not None
+        and time.monotonic() - returned_at < DB_POOL_CHECK_AFTER_IDLE_SECONDS
     ):
         return
     from psycopg_pool import ConnectionPool
@@ -96,15 +99,15 @@ def _check_unless_recent(conn) -> None:
     ConnectionPool.check_connection(conn)
 
 
-def _on_return(conn) -> None:
-    """Pool reset hook: runs only for a healthy, idle connection going back into the pool.
-
-    Restores transaction mode after a plain read switched to autocommit, so
-    every get_db() caller keeps all-or-nothing writes.
-    """
-    if conn.autocommit:
+def _leave_autocommit(conn) -> None:
+    """Put a connection back in transaction mode before the pool sees it, so every
+    get_db() caller keeps all-or-nothing writes; close it if that is impossible."""
+    if getattr(conn, "closed", False):
+        return  # broken or closed: the pool discards it
+    try:
         conn.autocommit = False
-    conn._cyphward_returned = (_trust_epoch, time.monotonic())
+    except psycopg.Error:
+        conn.close()
 
 
 def get_pool():
@@ -130,7 +133,6 @@ def get_pool():
             max_idle=30.0,
             reconnect_timeout=3.0,
             check=_check_unless_recent,
-            reset=_on_return,
             open=False,
             kwargs={"row_factory": dict_row, "prepare_threshold": None}
         )
@@ -155,12 +157,21 @@ def get_db():
     conn = pool.getconn(timeout=DB_POOL_TIMEOUT_SECONDS)
     try:
         yield conn
-    except psycopg.OperationalError:
-        if getattr(conn, "broken", True):  # lost connection, not e.g. a statement timeout
-            _distrust_returned_connections()
-        raise
     finally:
+        conn._cyphward_returned_at = time.monotonic()
         pool.putconn(conn)
+
+
+@contextmanager
+def _checkout(*, may_skip_check: bool):
+    """get_db(), letting the pool trust a just-returned connection for this checkout only."""
+    with ExitStack() as stack:
+        token = _may_skip_check.set(may_skip_check)
+        try:
+            conn = stack.enter_context(get_db())
+        finally:
+            _may_skip_check.reset(token)
+        yield conn
 
 
 def _run_query(sql: str, params: tuple, *, fetch_all: bool, fetch_one: bool):
@@ -168,17 +179,21 @@ def _run_query(sql: str, params: tuple, *, fetch_all: bool, fetch_one: bool):
 
     Other callers retain the existing single transient-connection retry.
     """
-    plain_read = current_claim.get() is None and _is_plain_read(sql)
+    retryable = current_claim.get() is None
+    plain_read = retryable and _is_plain_read(sql)
     attempts = 0
     while True:
         attempts += 1
         try:
-            with get_db() as conn:
+            with _checkout(may_skip_check=retryable and attempts == 1) as conn:
                 if plain_read:
                     conn.autocommit = True  # one statement, one transaction: no BEGIN/COMMIT trips
-                    with conn.cursor() as cur:
-                        cur.execute(sql, params)
-                        return _fetch(cur, fetch_all=fetch_all, fetch_one=fetch_one)
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(sql, params)
+                            return _fetch(cur, fetch_all=fetch_all, fetch_one=fetch_one)
+                    finally:
+                        _leave_autocommit(conn)
                 with conn.transaction():
                     with conn.cursor() as cur:
                         claim = current_claim.get()

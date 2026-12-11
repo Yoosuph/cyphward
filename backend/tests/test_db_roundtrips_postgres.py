@@ -14,8 +14,11 @@ import os
 import tempfile
 import uuid
 
+import time
+
 import psycopg
 import pytest
+from psycopg import pq
 from psycopg.conninfo import conninfo_to_dict
 
 from backend.app.core import database
@@ -32,10 +35,10 @@ def pool_of(monkeypatch):
         pytest.fail("Refusing to run outside the local cyphward_test database")
     built = []
 
-    def build(size: int = 1):
+    def build(size: int = 1, max_size: int | None = None):
         monkeypatch.setattr(database, "DATABASE_URL", url)
         monkeypatch.setattr(database, "DB_POOL_MIN", size)
-        monkeypatch.setattr(database, "DB_POOL_MAX", size)
+        monkeypatch.setattr(database, "DB_POOL_MAX", max_size or size)
         monkeypatch.setattr(database, "_pool", None)
         pool = database.get_pool()
         pool.wait(timeout=10)
@@ -63,12 +66,17 @@ class Wire:
     def __enter__(self):
         self._file = tempfile.NamedTemporaryFile(mode="r", suffix=".trace")
         self.conn.pgconn.trace(self._file.fileno())
+        try:
+            self.conn.pgconn.set_trace_flags(pq.Trace.SUPPRESS_TIMESTAMPS)
+        except psycopg.NotSupportedError:  # libpq < 14
+            self.conn.pgconn.untrace()
+            pytest.skip("libpq 14+ is needed to trace protocol messages")
         return self
 
     def __exit__(self, *exc):
         self.conn.pgconn.untrace()
         self._file.seek(0)
-        self.lines = [line.split("\t", 1)[1] for line in self._file.read().splitlines() if "\t" in line]
+        self.lines = [line for line in self._file.read().splitlines() if line[:2] in ("F\t", "B\t")]
         self._file.close()
         return False
 
@@ -182,22 +190,71 @@ def test_a_connection_idle_past_the_window_is_checked_first(pool_of, monkeypatch
     assert wire.sent.splitlines()[0].startswith('F\t5\tQuery\t ""')
 
 
-def _terminate(conn):
+def _terminate(*conns):
+    """Kill the backends behind pooled connections and wait until they are really gone."""
     url = os.environ["CYPHWARD_TEST_DATABASE_URL"]
+    pids = [conn.info.backend_pid for conn in conns]
     with psycopg.connect(url, autocommit=True) as killer:
-        killer.execute("SELECT pg_terminate_backend(%s)", (conn.info.backend_pid,))
+        for pid in pids:
+            killer.execute("SELECT pg_terminate_backend(%s)", (pid,))
+        deadline = time.monotonic() + 10
+        while killer.execute("SELECT count(*) FROM pg_stat_activity WHERE pid = ANY(%s)", (pids,)).fetchone()[0]:
+            assert time.monotonic() < deadline, "terminated backends did not exit"
+            time.sleep(0.05)
 
 
-def test_dropped_connections_are_rechecked_and_the_read_retried(pool_of):
-    """Every pooled connection died moments after use (say a pooler restart): one retry still succeeds,
-    because the first failure makes the pool check the next connection instead of trusting it."""
-    pool = pool_of(2)
-    held = [pool.getconn(), pool.getconn()]
-    for conn in held:
-        conn.execute("SELECT 1")
-        pool.putconn(conn)
+def test_direct_get_db_never_receives_an_unchecked_dead_connection(pool_of):
+    """Direct get_db() callers have no retry, so their checkout is always checked, as before."""
+    pool = pool_of(1)
+    database.execute_one("SELECT 1 AS ok")  # the connection was just used
+    _terminate(_only_connection(pool))
+
+    with database.get_db() as conn:
+        with conn.transaction():
+            assert conn.execute("SELECT 4 AS ok").fetchone() == {"ok": 4}
+
+
+def test_fenced_query_never_receives_an_unchecked_dead_connection(pool_of, monkeypatch):
+    """Fenced executions never retry, so their checkout is always checked."""
+    pool = pool_of(1)
     database.execute_one("SELECT 1 AS ok")
-    for conn in held:
-        _terminate(conn)
+    _terminate(_only_connection(pool))
+    monkeypatch.setattr(database, "lock_claim", lambda cur, claim: None)
+    token = database.current_claim.set("claim-under-test")
+    try:
+        assert database.execute_one("SELECT 5 AS ok") == {"ok": 5}
+    finally:
+        database.current_claim.reset(token)
 
+
+def test_dropped_connections_cost_one_checked_retry(pool_of):
+    """Every pooled connection died moments after use (say a pooler restart): the first attempt may meet
+    a dead one, and the retry is checked, so reads and writes still succeed, and a write lands once."""
+    pool = pool_of(2)
+    with database.get_db() as first, database.get_db() as second:
+        held = [first, second]
+    _terminate(*held)
     assert database.execute_one("SELECT 3 AS ok") == {"ok": 3}
+
+    with database.get_db() as first, database.get_db() as second:
+        held = [first, second]
+    _terminate(*held)
+    bucket = _bucket()
+    try:
+        database.execute_one(
+            "INSERT INTO rate_limits (bucket_key, window_start, count) VALUES (%s, now(), 1) RETURNING count",
+            (bucket,),
+        )
+        assert database.execute_one(
+            "SELECT count(*) AS n FROM rate_limits WHERE bucket_key = %s", (bucket,)
+        ) == {"n": 1}
+    finally:
+        _cleanup(bucket)
+
+
+def test_sequential_queries_reuse_one_connection(pool_of):
+    """Connections go back into the pool synchronously, so one caller never makes the pool grow."""
+    pool = pool_of(1, max_size=4)
+    for n in range(30):
+        assert database.execute_one("SELECT %s::int AS n", (n,)) == {"n": n}
+    assert pool.get_stats()["connections_num"] == 1
