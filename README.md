@@ -23,8 +23,9 @@ evidence for NDPA 2023 and GAID 2025 readiness (compliance evidence, not legal a
 | Part | Where it runs | Notes |
 | --- | --- | --- |
 | Frontend (customer app, owner console, public site) | Vercel | Vite · React 18 · TypeScript · Tailwind · react-router. `/api` requests are rewritten to the API. |
-| API (`backend/app`) | Render (`cyphward-core`), with `api.cyphward.com` as the custom domain | FastAPI, uvicorn, Inngest endpoint at `/api/inngest` |
-| Database | Supabase Postgres | Migrations in `supabase/migrations`; the app connects as a restricted role with row-level security |
+| API (`backend/app`) | AWS EC2 (af-south-1), with `api.cyphward.com` as the custom domain | FastAPI, uvicorn, Inngest endpoint at `/api/inngest`. Deployed by `deploy-aws.yml` after CI passes on `main` |
+| Database | AWS RDS PostgreSQL 17 (af-south-1, private) | Migrations in `supabase/migrations` (folder name kept from the old host); the app connects as a restricted role with row-level security, over TLS verified against `backend/certs/rds-af-south-1-bundle.pem` |
+| File storage | Amazon S3 (af-south-1, private, versioned) | Uploaded compliance files. `EVIDENCE_STORAGE_BACKEND=s3`; the API uses its instance role, and downloads are short-lived signed links |
 | Scanner worker (`scanner/`) | AWS EC2 (af-south-1) | Outbound only. Claims scans from the API. Container limit 640 MB |
 | Browser worker (`browser_worker/`) | AWS EC2 (af-south-1) | Outbound only. Headless Chromium with the sandbox on. Container limit 768 MB. Disabled unless `BROWSER_CONSENT_ENABLED=true` |
 | Email | Brevo | Transactional mail from `info@cyphward.com`; newsletter from `news@cyphward.com` |
@@ -64,7 +65,7 @@ docs/                runbooks and reviews (see below)
 
 - Node 20 or newer, and npm
 - Python 3.11 or newer, with [uv](https://docs.astral.sh/uv/)
-- A Supabase project (Postgres)
+- PostgreSQL 16 or newer (production runs RDS PostgreSQL 17)
 - A Brevo account for email
 - Inngest CLI for local scheduled and pipeline runs (`npm i -g inngest-cli`)
 - For Postgres-backed tests: a local PostgreSQL 16 or newer

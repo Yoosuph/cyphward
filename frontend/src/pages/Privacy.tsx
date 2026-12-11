@@ -23,7 +23,7 @@ export default function Privacy() {
           How we handle <em>your data.</em>
         </>
       }
-      effective="27 October 2026"
+      effective="11 December 2026"
     >
       <Section n="01" heading="Who we are">
         <p>
@@ -103,7 +103,7 @@ export default function Privacy() {
       <Section n="06" heading="Who else touches your data">
         <p>We use a small set of processors to run the platform:</p>
         <ul className="space-y-1.5 pl-4 list-disc marker:text-accent">
-          <li><span className="text-ink">Supabase</span> — hosts our database (your account and scan data)</li>
+          <li><span className="text-ink">Amazon Web Services (AWS)</span> — hosts our servers, database and file storage in Cape Town, South Africa (your account, scan data and uploaded files)</li>
           <li><span className="text-ink">Brevo</span> — sends transactional email and the newsletter, and manages the newsletter list</li>
           <li><span className="text-ink">Google</span> — optional sign-in only</li>
           <li><span className="text-ink">Cloud AI providers</span> — when you ask CyphBot or an “explain finding” action to summarise a finding, the relevant finding text is processed to generate that answer</li>

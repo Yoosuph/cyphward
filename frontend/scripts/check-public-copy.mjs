@@ -121,6 +121,31 @@ for (const [route, required] of Object.entries(ROUTES)) {
   report(route, reasons);
 }
 
+// Legal pages are not marketing copy, so FORBIDDEN does not apply; they must name where data is hosted.
+const LEGAL = {
+  '/privacy': {
+    text: ['Amazon Web Services (AWS)', 'Cape Town, South Africa'],
+    absent: ['Supabase'],
+  },
+};
+
+for (const [route, required] of Object.entries(LEGAL)) {
+  const file = `dist${route}/index.html`;
+  let text;
+  try {
+    text = visibleText(readFileSync(new URL(file, `file://${root}/`), 'utf8'));
+  } catch {
+    report(route, [`missing ${file} (run npm run build first)`]);
+    continue;
+  }
+  const reasons = [];
+  const missing = required.text.filter(s => !text.includes(s));
+  if (missing.length) reasons.push(`missing text: ${missing.map(s => JSON.stringify(s)).join(', ')}`);
+  const present = required.absent.filter(s => text.includes(s));
+  if (present.length) reasons.push(`outdated text: ${present.map(s => JSON.stringify(s)).join(', ')}`);
+  report(route, reasons);
+}
+
 for (const file of SOURCES) {
   const source = readFileSync(new URL(file, `file://${root}/`), 'utf8');
   const hits = forbiddenHits(source);
