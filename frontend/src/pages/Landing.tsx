@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, ShieldCheck, Radar, Gauge, Wrench, Activity, Check, Terminal } from 'lucide-react';
+import { ArrowRight, Check, Terminal, Globe, Network, Cloud, ClipboardCheck } from 'lucide-react';
 import SocialFloat from '../components/SocialFloat';
 import PublicHeader from '../components/PublicHeader';
 import PublicFooter from '../components/PublicFooter';
@@ -9,59 +9,52 @@ import StrataField from '../components/StrataField';
 import ScoreRing from '../components/ScoreRing';
 import Meter from '../components/Meter';
 
-const STEPS = [
-  { idx: '01', name: 'FIND', icon: Radar,
-    tagline: 'Find external weaknesses on domains you own',
-    summary: 'Verify ownership, then assess public DNS, email authentication, web headers, certificates and exposed services.',
-    features: ['DNS ownership verification before scanning', 'Evidence attached to findings', 'Failed and omitted checks stay visible'],
-    metric: 'YOUR DOMAIN', metricLabel: 'DEFINED ASSESSMENT SCOPE' },
-  { idx: '02', name: 'UNDERSTAND', icon: Gauge,
-    tagline: 'Understand the finding and its limits',
-    summary: 'Read the observed evidence, why it matters and suggested next steps. A score is shown only when the assessment evidence supports it.',
-    features: ['Plain-English findings', 'Prioritised remediation guidance', 'Assessment dates and coverage'],
-    metric: 'EVIDENCE', metricLabel: 'BEFORE A SECURITY CLAIM' },
-  { idx: '03', name: 'ASSIGN', icon: Wrench,
-    tagline: 'Give the fix an owner',
-    summary: 'Turn a finding into a remediation task. Growth gives your team a shared workspace to coordinate the work.',
-    features: ['Tasks linked to findings', 'Team roles on Growth', 'A visible record of follow-up'],
-    metric: 'ONE OWNER', metricLabel: 'FOR THE NEXT ACTION' },
-  { idx: '04', name: 'VERIFY', icon: ShieldCheck,
-    tagline: 'Recheck supported findings after the change',
-    summary: 'A recheck can show whether the original issue is still reproduced. Incomplete checks remain inconclusive rather than certifying a fix.',
-    features: ['Detector-aware rechecks where supported', 'Manual task closure stays distinct from verification', 'DNS checks do not prove mail delivery'],
-    metric: 'RECHECK', metricLabel: 'SUPPORTED FIX VERIFICATION' },
-  { idx: '05', name: 'EXPORT', icon: Activity,
-    tagline: 'Prepare dated evidence for the review',
-    summary: 'Share assessment reports. Growth adds Nigerian data-protection questionnaires, incident records and evidence packs for preparation and adviser review.',
-    features: ['Reports with assessment scope and dates', 'Growth evidence packs from frozen snapshots', 'Source labels for observed and customer-supplied evidence'],
-    metric: 'DATED RECORD', metricLabel: 'FOR CUSTOMERS AND ADVISERS' },
+const INSTALL_NOTE = 'Your workspace gives you the full command with a one-time enrollment token.';
+
+const AREAS = [
+  { id: 'outside', idx: '01', name: 'OUTSIDE', plan: 'EVERY PLAN', icon: Globe,
+    headline: 'Check your domains from the outside.',
+    points: [
+      'Prove the domain is yours with a DNS TXT record before any scan',
+      'SPF and DMARC policies, security headers and TLS certificate health',
+      'Open ports on your public addresses and known-CVE template matches',
+      'Verified domains rechecked every day, with a score when coverage supports it',
+    ],
+    limit: 'Matches are reported; a clean run is not proof of absence.' },
+  { id: 'inside', idx: '02', name: 'INSIDE', plan: 'SCALE', icon: Network,
+    headline: 'One command installs a sensor. Each scan maps your network live.',
+    points: [
+      'A customer-controlled sensor on Linux or Windows',
+      'Devices and services mapped as each scan runs',
+      '12 built-in checks, from SMB signing to unauthenticated databases',
+      'Up to 2 sensors on Scale',
+    ],
+    limit: 'Unauthenticated, non-destructive checks only.' },
+  { id: 'cloud', idx: '03', name: 'CLOUD', plan: 'SCALE', icon: Cloud,
+    headline: 'Run read-only checks on your AWS and Microsoft 365 accounts.',
+    points: [
+      '11 AWS checks, including root and IAM MFA, public S3 buckets, encryption and CloudTrail',
+      '7 Microsoft 365 checks, including admin MFA, legacy authentication, guest invites and audit logging',
+      'No write access and no static AWS keys',
+      'Up to 5 accounts on Scale',
+    ],
+    limit: 'Configuration only: never your files, rows or emails.' },
+  { id: 'compliance', idx: '04', name: 'COMPLIANCE', plan: 'GROWTH', icon: ClipboardCheck,
+    headline: 'Track your NDPA readiness and share it with your DPO.',
+    points: [
+      'NDPA questionnaires with owners and expiry reminders',
+      'Incident records, document drafts and approval history',
+      'Dated NDPA readiness packs from frozen assessment snapshots',
+      'Time-limited reviewer access for your DPO or a DPCO',
+    ],
+    limit: 'Supports preparation; not legal advice.' },
 ];
 
-const CHECKS = [
-  {
-    check: 'DNS & email authentication',
-    detail: 'Published SPF and DMARC records checked; monitoring and enforcement policies explained. Actual mail delivery is not tested',
-  },
-  {
-    check: 'TLS certificates',
-    detail: 'Expiry and validity issues surfaced before they break trust',
-  },
-  {
-    check: 'Exposed ports & services',
-    detail: 'Open TCP ports on your public addresses (top 100 ports), as an inventory',
-  },
-  {
-    check: 'Web security headers',
-    detail: 'HSTS, CSP and X-Frame-Options checked against clickjacking and downgrade attacks',
-  },
-  {
-    check: 'Known vulnerabilities',
-    detail: 'Nuclei templates check your web apps for publicly known CVEs. Matches are reported; a clean run is not proof of absence',
-  },
-  {
-    check: 'Exposure hygiene',
-    detail: 'Server banners, stack disclosures and robots.txt leaks flagged as findings',
-  },
+const FIX_STEPS = [
+  { name: 'Find', detail: 'Plain-English findings with what was observed and why it matters.' },
+  { name: 'Assign an owner', detail: 'Turn a finding into a task with one owner. Team roles on Growth.' },
+  { name: 'Follow the guide', detail: 'Step-by-step remediation guidance for the fix.' },
+  { name: 'Recheck', detail: 'Rerun the check where supported to see whether the issue is still there.' },
 ];
 
 type PreviewTab = 'outside' | 'inside' | 'cloud' | 'compliance';
@@ -95,7 +88,6 @@ const READINESS_SAMPLE = [
 
 export default function Landing() {
   const nav = useNavigate();
-  const [activeLayer, setActiveLayer] = useState(0);
   const [previewTab, setPreviewTab] = useState<PreviewTab>('outside');
 
   const motionRef = usePageMotion<HTMLElement>();
@@ -303,8 +295,8 @@ export default function Landing() {
             <div className="stat-matrix-lbl">TRIAL · NO CARD REQUIRED</div>
           </div>
           <div className="stat-matrix-cell">
-            <div className="stat-matrix-val">READ-ONLY</div>
-            <div className="stat-matrix-lbl">CLOUD CHECKS · NO WRITE ACCESS</div>
+            <div className="stat-matrix-val">0</div>
+            <div className="stat-matrix-lbl">WRITE ACCESS TO YOUR CLOUD ACCOUNTS</div>
           </div>
           <div className="stat-matrix-cell">
             <div className="stat-matrix-val">0–100</div>
@@ -312,128 +304,76 @@ export default function Landing() {
           </div>
         </section>
 
-        {/* The 6 Strata Defense Layers */}
-        <section id="layers" className="py-16" data-reveal>
+        {/* The four areas, in the advert's order. */}
+        <section id="areas" className="py-16" data-reveal>
           <div className="sec-head">
-            <p className="eyebrow">FROM ASSESSMENT TO EVIDENCE</p>
-            <h2>One workflow your team can finish.</h2>
+            <p className="eyebrow">END TO END</p>
+            <h2>Four areas, one workspace.</h2>
             <p className="sec-note">
-              Find a weakness, understand it, assign the work, recheck supported fixes,
-              and export supporting evidence. Choose a step to see the detail.
+              Your public domains, your office network, your cloud accounts and your NDPA
+              readiness: each area shows what was checked, what was found and what to do next.
             </p>
           </div>
 
-          <div className="layer-nav-tabs">
-            {STEPS.map((layer, i) => (
-              <button
-                key={layer.idx}
-                type="button"
-                className={`layer-tab-btn ${activeLayer === i ? 'active' : ''}`}
-                aria-pressed={activeLayer === i}
-                onClick={() => setActiveLayer(i)}
-              >
-                <layer.icon size={13} className="inline mr-1.5" />
-                STEP {layer.idx} · {layer.name}
-              </button>
+          <div className="areas-grid">
+            {AREAS.map(area => (
+              <article key={area.id} id={area.id} className="panel p-6 md:p-8">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <span className="eyebrow flex items-center gap-2">
+                    <area.icon size={14} className="text-accent" aria-hidden="true" />
+                    {area.idx} {area.name}
+                  </span>
+                  <span className={`tag ${area.plan === 'EVERY PLAN' ? '' : 'acc'}`}>{area.plan}</span>
+                </div>
+                <h3 className="font-display text-2xl font-medium mb-4">{area.headline}</h3>
+                <ul className="space-y-2.5 mb-5">
+                  {area.points.map(point => (
+                    <li key={point} className="flex items-start gap-2.5 text-xs mono">
+                      <Check size={14} className="text-ok flex-none mt-0.5" aria-hidden="true" />
+                      <span>{point}</span>
+                    </li>
+                  ))}
+                </ul>
+                {area.id === 'inside' && (
+                  <div className="mb-4">
+                    <code className="block p-3 bg-inset border border-line rounded mono text-xs [overflow-wrap:anywhere]">
+                      curl -fsSL https://cyphward.com/install-sensor.sh | sudo sh
+                    </code>
+                    <p className="text-[11px] mono text-soft mt-2">{INSTALL_NOTE}</p>
+                  </div>
+                )}
+                <p className="text-[11px] mono text-soft">{area.limit}</p>
+              </article>
             ))}
           </div>
-
-          <div className="panel p-8">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-              <div className="lg:col-span-7">
-                <div className="flex items-center gap-3 mb-2">
-                  <span className="tag">STEP {STEPS[activeLayer].idx}</span>
-                  <span className="eyebrow">{STEPS[activeLayer].name}</span>
-                </div>
-                <h3 className="font-display text-3xl font-medium mb-3">
-                  {STEPS[activeLayer].tagline}
-                </h3>
-                <p className="text-soft text-sm leading-relaxed mb-6">
-                  {STEPS[activeLayer].summary}
-                </p>
-
-                <div className="space-y-2.5 mb-6">
-                  {STEPS[activeLayer].features.map((feat, fi) => (
-                    <div key={fi} className="flex items-start gap-2.5 text-xs mono">
-                      <Check size={14} className="text-ok flex-none mt-0.5" />
-                      <span>{feat}</span>
-                    </div>
-                  ))}
-                </div>
-
-                <button className="btn btn-solid btn-mini" onClick={handleGetStarted}>
-                  START YOUR TRIAL <ArrowRight size={12} />
-                </button>
-              </div>
-
-              <div className="lg:col-span-5 p-6 bg-inset border border-line rounded flex flex-col items-center justify-center text-center">
-                <p className="eyebrow">{STEPS[activeLayer].metricLabel}</p>
-                <p className="font-display text-4xl font-medium my-3 text-accent">
-                  {STEPS[activeLayer].metric}
-                </p>
-                <p className="text-xs mono text-soft max-w-xs leading-relaxed">
-                  Only verified domains. Scope, limits and incomplete checks stay visible.
-                </p>
-              </div>
-            </div>
-          </div>
         </section>
 
-        {/* What a scan checks: honest capability table */}
-        <section id="checks" className="py-16" data-reveal>
+        {/* Fixing findings: the loop every area feeds. */}
+        <section id="fix" className="py-16" data-reveal>
           <div className="sec-head">
-            <p className="eyebrow">WHAT WE CHECK</p>
-            <h2>Everything a scan puts in front of you.</h2>
-            <p className="sec-note">
-              Cyphward focuses on what you actually own — your public-facing domains, DNS,
-              certificates and web apps — checked automatically on every run.
+            <p className="eyebrow">EVERY PLAN · TEAM ROLES ON GROWTH</p>
+            <h2>Then fix what you find.</h2>
+          </div>
+          <ol className="fix-steps">
+            {FIX_STEPS.map((step, index) => (
+              <li key={step.name} className="panel p-5">
+                <span className="tag mb-3">0{index + 1}</span>
+                <h3 className="font-display text-xl font-medium mb-2">{step.name}</h3>
+                <p className="text-xs mono text-soft leading-relaxed">{step.detail}</p>
+              </li>
+            ))}
+          </ol>
+          <p className="text-xs mono text-soft mt-4">
+            Incomplete checks stay inconclusive; closing a task by hand is kept separate from a verified recheck.
+          </p>
+
+          <div className="panel p-5 mt-8 text-sm text-soft leading-relaxed">
+            <p>
+              Requirement references are pending professional review. Readiness packs support preparation;
+              they are not legal advice, a compliance determination or a Compliance Audit Return. Ask a
+              qualified adviser about applicability and filing.
             </p>
-          </div>
-
-          <div className="ledger-wrap panel">
-            <table className="ledger">
-              <thead>
-                <tr>
-                  <th style={{ width: '34%' }}>CHECK</th>
-                  <th>WHAT YOU GET</th>
-                </tr>
-              </thead>
-              <tbody>
-                {CHECKS.map((row, i) => (
-                  <tr key={i}>
-                    <td className="font-medium">{row.check}</td>
-                    <td className="text-soft mono text-xs">
-                      <Check size={13} className="inline mr-1 text-ok" />
-                      {row.detail}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="ledger-hint">SWIPE THE TABLE FOR THE FULL COLUMN →</p>
-        </section>
-
-        <section id="compliance" className="py-16" data-reveal>
-          <div className="calc-panel">
-            <div className="sec-head mb-6">
-              <p className="eyebrow">NIGERIAN DATA-PROTECTION PREPARATION · GROWTH</p>
-              <h2 className="text-2xl">Keep the evidence behind your answers.</h2>
-              <p className="sec-note">Bring technical observations and your team's records together for a customer review or a conversation with your adviser.</p>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <ul className="space-y-3 text-sm text-soft">
-                <li>Questionnaires with evidence owners and expiry dates.</li>
-                <li>Incident records and reminders.</li>
-                <li>Document drafts with customer approval history.</li>
-                <li>Dated evidence packs from frozen assessment snapshots.</li>
-              </ul>
-              <div className="panel p-5 text-sm text-soft leading-relaxed">
-                <p>Tool observations, customer answers and reviewer notes keep their own source labels.</p>
-                <p className="mt-3">Requirement references are pending professional review. Evidence packs support preparation; they are not legal advice, a compliance determination or a Compliance Audit Return. Ask a qualified adviser about applicability and filing.</p>
-                <Link className="btn btn-solid mt-5" to="/pricing">SEE GROWTH <ArrowRight size={14} /></Link>
-              </div>
-            </div>
+            <Link className="stat-link tap-row text-xs mt-3" to="/pricing">SEE PLANS <ArrowRight size={12} aria-hidden="true" /></Link>
           </div>
         </section>
 
@@ -518,10 +458,10 @@ export default function Landing() {
         <section className="my-20 text-center py-16 panel bg-inset border-line-strong" data-reveal>
           <p className="eyebrow mb-3">30-DAY TRIAL · NO CARD REQUIRED</p>
           <h2 className="font-display text-4xl font-medium mb-4 max-w-xl mx-auto">
-            Prepare for your next customer review.
+            Start with one domain. Add your office and cloud when you're ready.
           </h2>
           <p className="text-sm mono text-soft max-w-lg mx-auto mb-8">
-            Create a workspace, verify a domain you own, and work through your first assessment. Choose Starter, Growth, or Scale (with read-only AWS &amp; Microsoft 365 Cloud Security); included quotas apply during the trial. We confirm payment manually before paid continuation.
+            Create a workspace and verify a domain you own. Choose Starter, Growth or Scale; Internal Security and Cloud Security are on Scale, and included quotas apply during the trial. We confirm payment manually before paid continuation.
           </p>
           <div className="flex justify-center gap-4 flex-wrap">
             <Link to="/signup" className="btn btn-solid py-3 px-8 text-sm">

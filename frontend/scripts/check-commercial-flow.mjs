@@ -52,6 +52,9 @@ try {
     assert.match(home, /FOR NIGERIAN BUSINESSES/);
     assert.match(home, /Internal Security and Cloud Security are on Scale/);
     assert.match(home, /30-DAY TRIAL/);
+    assert.ok(!/evidence/i.test(home), 'home must not say evidence');
+    assert.match(home, /Four areas, one workspace\./);
+    assert.match(home, /Then fix what you find\./);
     for (const old of ['African networks', '6 Layers of Strata', 'APPLIES TO YOU', '₦450M', 'p=quarantine; pct=100', 'Show the evidence', 'Nigerian software teams', 'Find the weakness']) assert.ok(!home.includes(old), `retired claim: ${old}`);
     await noOverflow(`home ${width}`);
     const previewButton = label => [...document.querySelectorAll('.preview-tabs button')].find(b => b.textContent.trim() === label);
