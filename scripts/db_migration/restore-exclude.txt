@@ -1,0 +1,5 @@
+# TOC entries left out of the restore by copy_database.sh: one fixed string per line, matched against
+# `pg_restore --list` lines. Every entry here must have a matching ruling in the migration ledger.
+# Ruling (Task 5): with an explicit --schema=public, pg_dump 18 emits CREATE SCHEMA public, which every target
+# already has (owned by pg_database_owner, as on Supabase). The schema's comment and grants are still restored.
+SCHEMA - public pg_database_owner
