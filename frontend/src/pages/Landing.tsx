@@ -64,10 +64,39 @@ const CHECKS = [
   },
 ];
 
+type PreviewTab = 'outside' | 'inside' | 'cloud' | 'compliance';
+
+const PREVIEW_TABS: { id: PreviewTab; label: string }[] = [
+  { id: 'outside', label: 'OUTSIDE' },
+  { id: 'inside', label: 'INSIDE' },
+  { id: 'cloud', label: 'CLOUD' },
+  { id: 'compliance', label: 'COMPLIANCE' },
+];
+
+const INSIDE_SAMPLE = [
+  { ip: '192.168.0.21', device: 'printer', service: '21/ftp', finding: 'Cleartext or Anonymous FTP' },
+  { ip: '192.168.0.5', device: 'file server', service: '445/smb', finding: 'SMB Signing Not Required' },
+  { ip: '192.168.0.40', device: 'dev box', service: '6379/redis', finding: 'Unauthenticated Redis' },
+];
+
+const CLOUD_SAMPLE: { title: string; state: 'PASS' | 'REVIEW' }[] = [
+  { title: 'AWS root account MFA enabled', state: 'PASS' },
+  { title: 'No publicly accessible S3 buckets', state: 'PASS' },
+  { title: 'Legacy authentication protocols blocked in Entra ID', state: 'REVIEW' },
+  { title: 'All Microsoft 365 administrators have MFA registered', state: 'PASS' },
+];
+
+const READINESS_SAMPLE = [
+  { area: 'Lawful basis & consent', done: 3, total: 4 },
+  { area: 'Security measures', done: 5, total: 6 },
+  { area: 'Data protection officer', done: 2, total: 3 },
+  { area: 'Breach response (72h)', done: 1, total: 3 },
+];
+
 export default function Landing() {
   const nav = useNavigate();
   const [activeLayer, setActiveLayer] = useState(0);
-  const [previewTab, setPreviewTab] = useState<'telemetry' | 'findings' | 'fixes'>('telemetry');
+  const [previewTab, setPreviewTab] = useState<PreviewTab>('outside');
 
   const motionRef = usePageMotion<HTMLElement>();
 
@@ -88,30 +117,30 @@ export default function Landing() {
         <section className="hero-sec">
           <div className="inline-block rise-in">
             <div className="telemetry-pill">
-              <span>FOR NIGERIAN SOFTWARE TEAMS · SECURITY & EVIDENCE</span>
+              <span>FOR NIGERIAN BUSINESSES · SECURITY &amp; COMPLIANCE</span>
             </div>
           </div>
 
           <h1 className="hero-h1 max-w-4xl rise-in rise-in-2">
-            Find the weakness. Verify the fix. <em>Show the evidence.</em>
+            End-to-end security and compliance, <em>inside and out.</em>
           </h1>
 
           <p className="hero-desc rise-in rise-in-3">
-            Cyphward helps Nigerian software teams assess external security weaknesses,
-            coordinate fixes and prepare supporting evidence for customer security and
-            data-protection reviews. Start with a domain you own.
+            Cyphward checks your domains from the outside, maps your office network from the
+            inside, runs read-only checks on your AWS and Microsoft 365 accounts, and tracks your
+            NDPA readiness, all in one workspace.
           </p>
 
           <div className="hero-ctas rise-in rise-in-4">
             <button className="btn btn-solid text-sm py-3.5 px-6 hover-lift" onClick={handleGetStarted}>
               START YOUR 30-DAY TRIAL <ArrowRight size={14} />
             </button>
-            <a href="#layers" className="btn-mini py-3 text-xs">
+            <a href="#areas" className="btn-mini py-3 text-xs">
               SEE HOW IT WORKS ↓
             </a>
           </div>
 
-          <p className="text-xs mono text-soft mt-4">No card required. Plan limits apply. Paid continuation is arranged manually.</p>
+          <p className="text-xs mono text-soft mt-4">No card required. Plan limits apply. Internal Security and Cloud Security are on Scale. Paid continuation is arranged manually.</p>
 
           {/* Interactive example, clearly marked as synthetic. */}
           <div className="preview-card mt-12 hover-lift rise-in rise-in-5">
@@ -120,38 +149,25 @@ export default function Landing() {
                 <span className="w-2.5 h-2.5 rounded-full bg-accent" />
                 <span>EXAMPLE WORKSPACE · SAMPLE DATA</span>
               </div>
-              <div className="preview-tabs flex gap-2">
-                <button
-                  type="button"
-                  aria-pressed={previewTab === 'telemetry'}
-                  className={`chip text-[10px] py-0.5 px-2 ${previewTab === 'telemetry' ? 'on' : ''}`}
-                  onClick={() => setPreviewTab('telemetry')}
-                >
-                  SCORE
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={previewTab === 'findings'}
-                  className={`chip text-[10px] py-0.5 px-2 ${previewTab === 'findings' ? 'on' : ''}`}
-                  onClick={() => setPreviewTab('findings')}
-                >
-                  FINDINGS
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={previewTab === 'fixes'}
-                  className={`chip text-[10px] py-0.5 px-2 ${previewTab === 'fixes' ? 'on' : ''}`}
-                  onClick={() => setPreviewTab('fixes')}
-                >
-                  FIX GUIDES
-                </button>
+              <div className="preview-tabs flex flex-wrap gap-2">
+                {PREVIEW_TABS.map(tab => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={previewTab === tab.id}
+                    className={`chip text-[10px] py-0.5 px-2 ${previewTab === tab.id ? 'on' : ''}`}
+                    onClick={() => setPreviewTab(tab.id)}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
             </div>
 
             <div className="p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 bg-raised items-center">
-              {previewTab === 'telemetry' && (
+              {previewTab === 'outside' && (
                 <>
-                  <div className="lg:col-span-5 flex flex-col items-center justify-center py-2 border-b lg:border-b-0 lg:border-r border-line pr-0 lg:pr-6">
+                  <div data-preview="outside" className="lg:col-span-5 flex flex-col items-center justify-center py-2 border-b lg:border-b-0 lg:border-r border-line pr-0 lg:pr-6">
                     <ScoreRing score={79} max={100} size={200} trend={1} />
                     <p className="ring-note mt-3">SCORE OUT OF 100 · 4 AREAS</p>
                   </div>
@@ -188,50 +204,78 @@ export default function Landing() {
                 </>
               )}
 
-              {previewTab === 'findings' && (
-                <div className="col-span-12 py-3">
-                  <div className="flex justify-between items-center mb-4">
+              {previewTab === 'inside' && (
+                <div data-preview="inside" className="col-span-12 py-3">
+                  <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
                     <div>
-                      <h4 className="font-display text-lg font-medium">Findings from your latest scan</h4>
-                      <p className="text-xs mono text-soft">Example observations, with their evidence and limitations</p>
+                      <h4 className="font-display text-lg font-medium">Internal Security</h4>
+                      <p className="text-xs mono text-soft">Office sensor · 14 devices · 3 issues</p>
                     </div>
-                    <span className="tag acc">SAMPLE FINDINGS</span>
+                    <span className="tag acc">SAMPLE NETWORK</span>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                    <div className="p-3 bg-inset border border-line rounded">
-                      <div className="text-[10px] mono text-soft">DNS &amp; EMAIL SECURITY</div>
-                      <div className="text-sm font-medium mt-1">Permissive Email DMARC Policy (p=none)</div>
-                      <p className="text-[11px] mono text-accent mt-2">Monitoring mode: review reports before enforcement</p>
-                    </div>
-                    <div className="p-3 bg-inset border border-line rounded">
-                      <div className="text-[10px] mono text-soft">HTTP HEADERS</div>
-                      <div className="text-sm font-medium mt-1">Strict-Transport-Security (HSTS) Header Missing</div>
-                      <p className="text-[11px] mono text-soft mt-2">Browsers can be downgraded to plain HTTP</p>
-                    </div>
-                    <div className="p-3 bg-inset border border-line rounded">
-                      <div className="text-[10px] mono text-soft">TLS CERTIFICATES</div>
-                      <div className="text-sm font-medium mt-1">SSL/TLS Certificate Expiring within 22 Days</div>
-                      <p className="text-[11px] mono text-soft mt-2">Renew before visitors see trust warnings</p>
-                    </div>
-                  </div>
+                  <ul className="space-y-2">
+                    {INSIDE_SAMPLE.map(row => (
+                      <li key={row.ip} className="p-3 bg-inset border border-line rounded grid grid-cols-1 md:grid-cols-12 gap-1 md:gap-3 items-center">
+                        <span className="md:col-span-3 text-xs mono text-ink">{row.ip}</span>
+                        <span className="md:col-span-3 text-[11px] mono text-soft">{row.device} · {row.service}</span>
+                        <span className="md:col-span-6 text-sm font-medium break-words">{row.finding}</span>
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
 
-              {previewTab === 'fixes' && (
-                <div className="col-span-12 py-3">
-                  <div className="flex justify-between items-center mb-4">
+              {previewTab === 'cloud' && (
+                <div data-preview="cloud" className="col-span-12 py-3">
+                  <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
                     <div>
-                      <h4 className="font-display text-lg font-medium">Fix guide: roll out DMARC safely</h4>
-                      <p className="text-xs mono text-soft">Check your legitimate mail senders before changing enforcement</p>
+                      <h4 className="font-display text-lg font-medium">Cloud Security</h4>
+                      <p className="text-xs mono text-soft">Read-only checks on connected accounts</p>
                     </div>
-                    <span className="tag ok">STEP-BY-STEP</span>
+                    <span className="tag acc">SAMPLE ACCOUNTS</span>
                   </div>
-                  <div className="p-4 bg-inset border border-line font-mono text-xs leading-relaxed overflow-x-auto">
-                    <div className="text-soft">// STEP 1 — Configure SPF/DKIM for every legitimate sender</div>
-                    <div className="text-ink mt-1">Start with a monitoring policy: v=DMARC1; p=none</div>
-                    <div className="text-soft mt-3">// STEP 2 — Configure reporting, then review normal sending cycles</div>
-                    <div className="text-ink mt-1">Fix alignment failures before gradually increasing enforcement</div>
-                    <div className="text-ok mt-3">// DNS rechecks confirm records, not successful mail delivery</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
+                    {['AWS', 'Microsoft 365'].map(name => (
+                      <div key={name} className="p-3 bg-inset border border-line rounded">
+                        <div className="text-sm font-medium">{name}</div>
+                        <div className="text-[11px] mono text-soft">Read-only</div>
+                      </div>
+                    ))}
+                  </div>
+                  <ul className="space-y-2">
+                    {CLOUD_SAMPLE.map(row => (
+                      <li key={row.title} className="p-3 bg-inset border border-line rounded flex items-center justify-between gap-3">
+                        <span className="text-sm break-words min-w-0">{row.title}</span>
+                        <span className={`st ${row.state === 'PASS' ? 'ok' : 'warn'}`}><i />{row.state}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {previewTab === 'compliance' && (
+                <div data-preview="compliance" className="col-span-12 py-3">
+                  <div className="flex flex-wrap justify-between items-start gap-3 mb-4">
+                    <div>
+                      <h4 className="font-display text-lg font-medium">NDPA readiness</h4>
+                      <p className="text-xs mono text-soft">Four areas, tracked and shared with your DPO</p>
+                    </div>
+                    <span className="tag acc">SAMPLE</span>
+                  </div>
+                  <div className="space-y-3">
+                    {READINESS_SAMPLE.map(row => (
+                      <div key={row.area}>
+                        <div className="flex justify-between gap-3 text-sm mb-1">
+                          <span className="min-w-0 break-words">{row.area}</span>
+                          <span className="mono text-xs text-soft">{row.done}/{row.total}</span>
+                        </div>
+                        <Meter pct={Math.round((row.done / row.total) * 100)} variant={row.done / row.total >= 0.75 ? 'ok' : 'warn'} />
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-4 p-3 bg-inset border border-line rounded flex items-center justify-between gap-3">
+                    <span className="text-sm">NDPA readiness pack · PDF</span>
+                    <span className="tag">PDF</span>
                   </div>
                 </div>
               )}
@@ -239,7 +283,7 @@ export default function Landing() {
 
             <div className="px-6 py-3 border-t border-line bg-inset flex items-center justify-between">
               <span className="text-xs mono text-soft flex items-center gap-2">
-                <Terminal size={13} className="text-accent" /> SAMPLE DATA · YOUR WORKSPACE SHOWS YOUR OWN SCANS
+                <Terminal size={13} className="text-accent" /> SAMPLE DATA · YOUR WORKSPACE SHOWS YOUR OWN RESULTS
               </span>
               <button type="button" className="stat-link tap-row text-xs" onClick={handleGetStarted}>
                 GET STARTED <ArrowRight size={12} aria-hidden="true" />
@@ -251,20 +295,20 @@ export default function Landing() {
         {/* Product scope and trial terms. */}
         <section className="stat-matrix" data-reveal>
           <div className="stat-matrix-cell">
-            <div className="stat-matrix-val text-accent">0–100</div>
-            <div className="stat-matrix-lbl">SCORE WHEN COVERAGE SUPPORTS IT</div>
+            <div className="stat-matrix-val text-accent">4 AREAS</div>
+            <div className="stat-matrix-lbl">OUTSIDE · INSIDE · CLOUD · COMPLIANCE</div>
           </div>
           <div className="stat-matrix-cell">
             <div className="stat-matrix-val text-ok">30 DAYS</div>
             <div className="stat-matrix-lbl">TRIAL · NO CARD REQUIRED</div>
           </div>
           <div className="stat-matrix-cell">
-            <div className="stat-matrix-val">SCOPE</div>
-            <div className="stat-matrix-lbl">SEE WHAT WAS AND WAS NOT ASSESSED</div>
+            <div className="stat-matrix-val">READ-ONLY</div>
+            <div className="stat-matrix-lbl">CLOUD CHECKS · NO WRITE ACCESS</div>
           </div>
           <div className="stat-matrix-cell">
-            <div className="stat-matrix-val">5</div>
-            <div className="stat-matrix-lbl">CHECK FAMILIES: DNS, PORTS, TLS, WEB, EMAIL</div>
+            <div className="stat-matrix-val">0–100</div>
+            <div className="stat-matrix-lbl">SCORE WHEN COVERAGE SUPPORTS IT</div>
           </div>
         </section>
 
