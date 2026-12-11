@@ -15,6 +15,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -23,25 +24,32 @@ _KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _LINE_KEY = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=")
 
 
-def _check(key: str, value: str) -> None:
+def _unsafe(value: str) -> bool:
+    """Control characters (tab excepted) and Unicode line/paragraph separators: docker's env-file parser splits
+    only on newline, so anything else that looks like a line break would be kept, or split, inconsistently."""
+    return any(c != "\t" and unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in value)
+
+
+def _check(key: str, value: str, where: str) -> None:
+    # Messages never quote text that failed validation: a mangled line can be a connection string.
     if not _KEY.match(key):
-        raise ValueError(f"{key!r} is not an upper-case setting name.")
+        raise ValueError(f"{where}: not an upper-case KEY=VALUE setting.")
     if key in FORBIDDEN:
         raise ValueError(f"{key} must never be stored in the API env file.")
-    if "\n" in value or "\r" in value or "\0" in value:
-        raise ValueError(f"{key}: the value contains a line break or NUL.")
+    if _unsafe(value):
+        raise ValueError(f"{key}: the value contains a line break or control character.")
 
 
 def parse_overrides(blob: str) -> Dict[str, str]:
     overrides: Dict[str, str] = {}
-    for number, line in enumerate(blob.splitlines(), start=1):
+    for number, line in enumerate(blob.split("\n"), start=1):  # newline only, as docker reads env files
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         key, sep, value = line.partition("=")
         if not sep:
-            raise ValueError(f"line {number} is not KEY=VALUE.")
+            raise ValueError(f"line {number}: not an upper-case KEY=VALUE setting.")
         key = key.strip()
-        _check(key, value)
+        _check(key, value, f"line {number}")
         if key in overrides:
             raise ValueError(f"{key} appears twice.")
         overrides[key] = value
@@ -50,11 +58,12 @@ def parse_overrides(blob: str) -> Dict[str, str]:
 
 def merge_env(text: str, overrides: Mapping[str, str]) -> Tuple[str, List[str]]:
     for key, value in overrides.items():
-        _check(key, value)
+        _check(key, value, "an override")
     old: Dict[str, str] = {}
     placed = set()
     lines: List[str] = []
-    for line in text.splitlines(keepends=True):
+    parts = text.split("\n")  # newline only, as docker reads env files
+    for line in [part + "\n" for part in parts[:-1]] + ([parts[-1]] if parts[-1] else []):
         match = _LINE_KEY.match(line)
         key = match.group(1) if match else None
         if key in overrides:

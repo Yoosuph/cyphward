@@ -105,3 +105,49 @@ def test_cli_refuses_a_bad_parameter_without_echoing_it(tmp_path, capsys):
     out = capsys.readouterr()
     assert "s3cr3t-value" not in out.out + out.err
     assert env.read_text() == BASE and list(tmp_path.glob("env.bak-*")) == []
+
+
+SENTINEL = "s3cr3t-SENTINEL"
+
+
+@pytest.mark.parametrize("blob", [
+    f"postgresql://cyphward_app:{SENTINEL}@db.example/cyphward?sslmode=verify-full\n",  # no KEY= at all
+    f"DATABASE_URL postgresql://cyphward_app:{SENTINEL}@db.example/cyphward\n",  # space instead of =
+    f"DATABASE_URL=postgresql://u:pw\x0b{SENTINEL}@h/db?sslmode=require\n",  # vertical tab: splitlines() would split here
+    f"DATABASE_URL=postgresql://u:pw {SENTINEL}@h/db?sslmode=require\n",  # Unicode line separator
+    f"DATABASE_URL=postgresql://u:pw\x85{SENTINEL}@h/db?sslmode=require\n",  # NEL
+    f"DATABASE_URL=postgresql://u:pw\x1e{SENTINEL}@h/db?sslmode=require\n",  # record separator
+    f"DATABASE_URL=postgresql://u:pw\x00{SENTINEL}@h/db?sslmode=require\n",
+    f"DATABASE_URL=postgresql://u:pw\r{SENTINEL}@h/db?sslmode=require\n",
+])
+def test_cli_refusals_never_echo_secret_text_and_write_nothing(tmp_path, capsys, blob):
+    from backend.app.ops.env_overrides import main
+
+    env = tmp_path / "env"
+    env.write_text(BASE)
+    assert main(["--parameter", "p", "--base", str(env), "--out", str(env)], ssm=_StubSSM(blob)) == 1
+    out = capsys.readouterr()
+    assert SENTINEL not in out.out + out.err
+    assert env.read_text() == BASE and sorted(p.name for p in tmp_path.iterdir()) == ["env"]
+
+
+def test_merge_refusal_never_echoes_a_malformed_key():
+    from backend.app.ops.env_overrides import merge_env
+
+    with pytest.raises(ValueError) as raised:
+        merge_env(BASE, {f"postgresql://u:{SENTINEL}@h/db?x": "1"})
+    assert SENTINEL not in str(raised.value)
+
+
+def test_tabs_inside_values_are_kept():
+    from backend.app.ops.env_overrides import parse_overrides
+
+    assert parse_overrides("NOTE=a\tb\n") == {"NOTE": "a\tb"}
+
+
+def test_merge_reads_the_base_file_as_docker_does():
+    # docker splits env files on newline only: "A=1<VT>B=2" is one setting A, so B is new and gets appended.
+    from backend.app.ops.env_overrides import merge_env
+
+    text, changed = merge_env("A=1\x0bB=2\nC=3\n", {"B": "9"})
+    assert text == "A=1\x0bB=2\nC=3\nB=9\n" and changed == ["B"]
