@@ -3,3 +3,9 @@
 # Ruling (Task 5): with an explicit --schema=public, pg_dump 18 emits CREATE SCHEMA public, which every target
 # already has (owned by pg_database_owner, as on Supabase). The schema's comment and grants are still restored.
 SCHEMA - public pg_database_owner
+# Ruling (Task 8): default privileges FOR ROLE supabase_admin cannot be restored by RDS's master user (not a
+# member of supabase_admin) and only govern objects that Supabase's internal role would create in the future,
+# which never happens on RDS. postgres's own default privileges are restored and compared by db_snapshot.py.
+DEFAULT ACL public DEFAULT PRIVILEGES FOR SEQUENCES supabase_admin
+DEFAULT ACL public DEFAULT PRIVILEGES FOR FUNCTIONS supabase_admin
+DEFAULT ACL public DEFAULT PRIVILEGES FOR TABLES supabase_admin

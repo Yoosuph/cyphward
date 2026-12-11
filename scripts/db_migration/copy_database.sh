@@ -44,7 +44,7 @@ unset PGPASSWORD PGDATABASE PGHOST PGHOSTADDR PGPORT PGUSER PGSERVICE
 DUMP="$WORKDIR/cyphward.pgdump"
 [[ ! -e $DUMP ]] || die "$DUMP already exists; move it away first"
 t0=$(date +%s)
-pg_dump --format=custom --no-owner --schema=public --schema=supabase_migrations --file="$DUMP" --dbname="service=source"
+pg_dump --format=custom --no-owner --no-statistics --schema=public --schema=supabase_migrations --file="$DUMP" --dbname="service=source"
 t1=$(date +%s)
 pg_restore --list "$DUMP" > "$WORKDIR/toc.list"
 grep -vE '^\s*(#|$)' "$EXCLUDE" > "$WORKDIR/exclude.patterns" || true

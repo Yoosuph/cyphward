@@ -8,11 +8,15 @@ read-only, in one repeatable-read snapshot each. Prints IDENTICAL and exits 0, o
 and exits 1. --structure-only skips row counts and sequence positions, for comparing while the source still
 takes writes; the cutover always runs the full comparison.
 
-Covered: row counts, sequences, row-level security flags, policies, cyphward_app's privileges (tables, columns,
-sequences, functions, schemas), postgres's default privileges, the four required extensions and their schemas,
-functions, triggers, indexes, constraints, columns, and the database/role search_path settings.
+Covered: row counts, sequences, row-level security flags, policies, cyphward_app's granted privileges (tables,
+columns, sequences, functions, schemas) and its effective privileges however they arrive (role membership,
+predefined roles), its attributes (login excepted: the cutover fences Supabase with NOLOGIN) and memberships,
+postgres's default privileges in the copied schemas, the four required extensions and their schemas, functions,
+triggers, indexes, constraints, columns, and the database/role settings for postgres and cyphward_app (values
+other than search_path compared by hash, never printed; Supabase's own app.settings.* are ignored).
 """
 import argparse
+import hashlib
 import os
 import sys
 from typing import Any, Dict, List
@@ -23,6 +27,8 @@ from psycopg import sql
 SCHEMAS = ("public", "supabase_migrations")
 APP_ROLE = "cyphward_app"
 EXTENSIONS = ("citext", "pg_trgm", "pgcrypto", "uuid-ossp")
+ADMIN_ROLE = "postgres"
+TABLE_PRIVILEGES = ("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "MAINTAIN")
 DATA_SECTIONS = ("row_counts", "sequences")
 
 Snapshot = Dict[str, Dict[str, Any]]
@@ -140,7 +146,8 @@ def snapshot(conn: psycopg.Connection) -> Snapshot:
                || CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END, a.privilege_type
         FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
         CROSS JOIN LATERAL aclexplode(d.defaclacl) a
-        WHERE pg_get_userbyid(d.defaclrole) = 'postgres'"""):
+        WHERE pg_get_userbyid(d.defaclrole) = 'postgres' AND (d.defaclnamespace = 0 OR n.nspname = ANY(%s))""",
+        (schemas,)):
         acl.setdefault(key, []).append(privilege)
     snap["default_acl"] = {k: ",".join(sorted(v)) for k, v in acl.items()}
 
@@ -182,12 +189,71 @@ def snapshot(conn: psycopg.Connection) -> Snapshot:
         WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped""",
         (schemas,))}
 
-    snap["search_path"] = {label: value for label, value in _rows(conn, """
-        SELECT CASE WHEN s.setrole = 0 THEN 'database' ELSE 'role ' || pg_get_userbyid(s.setrole) END,
-               coalesce((SELECT x FROM unnest(s.setconfig) x WHERE x LIKE 'search\\_path=%%'), '-')
-        FROM pg_db_role_setting s
-        WHERE s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
-          AND (s.setrole = 0 OR pg_get_userbyid(s.setrole) = %s)""", (APP_ROLE,))}
+    snap["settings"] = {}
+    for scope, entry in _rows(conn, """
+        SELECT CASE WHEN s.setrole = 0 THEN 'database'
+                    WHEN s.setdatabase = 0 THEN 'role ' || pg_get_userbyid(s.setrole)
+                    ELSE 'role ' || pg_get_userbyid(s.setrole) || ' in database' END, x
+        FROM pg_db_role_setting s CROSS JOIN LATERAL unnest(s.setconfig) x
+        WHERE (s.setrole = 0 AND s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()))
+           OR (pg_get_userbyid(s.setrole) IN (%s, %s)
+               AND s.setdatabase IN (0, (SELECT oid FROM pg_database WHERE datname = current_database())))""",
+                              (ADMIN_ROLE, APP_ROLE)):
+        name, _, value = entry.partition("=")
+        if name.startswith("app.settings."):  # Supabase's API gateway settings; nothing here reads them
+            continue
+        shown = value if name == "search_path" else "md5:" + hashlib.md5(value.encode()).hexdigest()
+        snap["settings"][f"{scope} {name}"] = shown
+
+    attributes = conn.execute("""
+        SELECT format('super=%%s inherit=%%s createrole=%%s createdb=%%s replication=%%s bypassrls=%%s connlimit=%%s '
+                      'valid_until=%%s', rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolreplication,
+                      rolbypassrls, rolconnlimit, coalesce(rolvaliduntil::text, '-'))
+        FROM pg_roles WHERE rolname = %s""", (APP_ROLE,)).fetchone()
+    snap["app_role"] = {
+        "attributes": attributes[0] if attributes else "(no such role)",
+        "member_of": conn.execute("""
+            SELECT coalesce(string_agg(rolname, ',' ORDER BY rolname), '-') FROM pg_roles
+            WHERE rolname <> %s AND pg_has_role(%s, oid, 'MEMBER')""", (APP_ROLE, APP_ROLE)).fetchone()[0],
+        "owns": conn.execute("""
+            SELECT coalesce(string_agg(n.nspname || '.' || c.relname, ',' ORDER BY 1), '-')
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = ANY(%s) AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = %s)""",
+                             (schemas, APP_ROLE)).fetchone()[0],
+    } if attributes else {"attributes": "(no such role)"}
+
+    effective: Dict[str, str] = {}
+    if attributes:
+        params = {"role": APP_ROLE, "schemas": schemas, "table_privs": list(TABLE_PRIVILEGES)}
+        for key, privileges in _rows(conn, """
+            SELECT 'table ' || n.nspname || '.' || c.relname, string_agg(p, ',' ORDER BY p)
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace CROSS JOIN unnest(%(table_privs)s::text[]) p
+            WHERE n.nspname = ANY(%(schemas)s) AND c.relkind IN ('r', 'p', 'v', 'm')
+              AND has_table_privilege(%(role)s, c.oid, p)
+            GROUP BY 1
+            UNION ALL
+            SELECT 'sequence ' || n.nspname || '.' || c.relname, string_agg(p, ',' ORDER BY p)
+            FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            CROSS JOIN unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) p
+            WHERE n.nspname = ANY(%(schemas)s) AND c.relkind = 'S' AND has_sequence_privilege(%(role)s, c.oid, p)
+            GROUP BY 1
+            UNION ALL
+            SELECT 'function ' || n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')',
+                   'EXECUTE'
+            FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = ANY(%(schemas)s) AND has_function_privilege(%(role)s, p.oid, 'EXECUTE')
+              AND """ + _NOT_EXTENSION.format(cat="'pg_proc'", oid="p.oid") + """
+            UNION ALL
+            SELECT 'schema ' || n.nspname, string_agg(p, ',' ORDER BY p)
+            FROM pg_namespace n CROSS JOIN unnest(ARRAY['USAGE', 'CREATE']) p
+            WHERE (n.nspname = ANY(%(schemas)s) OR n.nspname = 'extensions') AND has_schema_privilege(%(role)s, n.oid, p)
+            GROUP BY 1
+            UNION ALL
+            SELECT 'database', string_agg(p, ',' ORDER BY p)
+            FROM unnest(ARRAY['CONNECT', 'TEMP', 'CREATE']) p
+            WHERE has_database_privilege(%(role)s, current_database(), p)""", params):
+            effective[key] = privileges or "-"
+    snap["app_effective"] = effective
     return snap
 
 
