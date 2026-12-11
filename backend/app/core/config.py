@@ -36,6 +36,9 @@ REFRESH_TOKEN_TTL_SECONDS = int(os.getenv("REFRESH_TOKEN_TTL_SECONDS", "2592000"
 DB_POOL_MIN = int(os.getenv("DB_POOL_MIN", "1"))
 DB_POOL_MAX = int(os.getenv("DB_POOL_MAX", "20"))
 DB_POOL_TIMEOUT_SECONDS = float(os.getenv("DB_POOL_TIMEOUT_SECONDS", "5.0"))
+# A pooled connection returned less than this many seconds ago is handed out without a liveness check
+# (one network round trip saved per query); older ones are still checked. 0 checks every checkout.
+DB_POOL_CHECK_AFTER_IDLE_SECONDS = float(os.getenv("DB_POOL_CHECK_AFTER_IDLE_SECONDS", "30"))
 # Where password-reset / OAuth links send the browser back to.
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
 

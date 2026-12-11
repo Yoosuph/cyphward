@@ -7,6 +7,7 @@ connects. These tests pin the fix: one bounded pool, wait-then-503, and no
 path that connects outside the pool.
 """
 import inspect
+from types import SimpleNamespace
 
 import psycopg_pool
 import pytest
@@ -15,8 +16,8 @@ import backend.app.core.database as database
 
 
 class _FakePool:
-    def __init__(self, conn=object()):
-        self.conn = conn
+    def __init__(self, conn=None):
+        self.conn = conn if conn is not None else SimpleNamespace()
         self.got = 0
         self.returned = []
         self.getconn_timeout = None
@@ -151,3 +152,69 @@ def test_pool_timeout_handler_returns_503_with_retry_after():
     body = json.loads(resp.body)
     assert body["status"] == 503
     assert "database capacity" in body["detail"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT 1",
+        "  select * from findings where org_id = %s",
+        "-- the caller's organisation\nSELECT o.* FROM organizations o",
+        "/* dashboard */ SELECT count(*) FROM scans",
+        "(SELECT 1) UNION (SELECT 2)",
+        "WITH recent AS (SELECT * FROM scans) SELECT * FROM recent",
+        "SELECT updated_at, deleted_at, inserted_by FROM findings",
+    ],
+)
+def test_plain_reads_run_as_one_statement(sql):
+    assert database._is_plain_read(sql) is True
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO rate_limits (bucket_key) VALUES (%s)",
+        "UPDATE profiles SET full_name = %s",
+        "DELETE FROM auth_sessions WHERE id = %s",
+        "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DO NOTHING",
+        "WITH gone AS (DELETE FROM t RETURNING id) SELECT count(*) FROM gone",
+        "WITH moved AS (UPDATE t SET v = 1 RETURNING id) SELECT * FROM moved",
+        "SELECT * FROM scans WHERE id = %s FOR UPDATE",
+        "SELECT * FROM scans WHERE id = %s FOR NO KEY UPDATE SKIP LOCKED",
+        "SELECT * FROM scans WHERE id = %s FOR SHARE",
+        "SELECT * FROM scans WHERE id = %s FOR KEY SHARE",
+        "SELECT * INTO scans_copy FROM scans",
+        "SELECT nextval('invoice_numbers')",
+        "SELECT setval('invoice_numbers', 10)",
+        "SELECT set_config('app.org', %s, false)",
+        "SELECT pg_advisory_lock(42)",
+        "SELECT pg_notify('scans', 'done')",
+        "VALUES (1)",
+        "TRUNCATE rate_limits",
+        "",
+    ],
+)
+def test_writes_locks_and_anything_else_keep_the_transaction(sql):
+    assert database._is_plain_read(sql) is False
+
+
+def test_non_text_sql_keeps_the_transaction():
+    from psycopg import sql as pgsql
+
+    assert database._is_plain_read(pgsql.SQL("SELECT 1")) is False
+    assert database._is_plain_read(b"SELECT 1") is False
+
+
+def test_checkout_failure_never_leaves_the_skip_flag_on(monkeypatch):
+    """A failed retryable checkout must not let later direct get_db() calls skip the check."""
+
+    class _BrokenPool(_FakePool):
+        def getconn(self, timeout=None):
+            raise RuntimeError("pool closed")
+
+    monkeypatch.setattr(database, "_pool", _BrokenPool())
+
+    with pytest.raises(RuntimeError, match="pool closed"):
+        database.execute_one("SELECT 1")
+
+    assert database._may_skip_check.get() is False
