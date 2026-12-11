@@ -23,6 +23,7 @@ const PROFILES = [
   { label: 'X', href: 'https://x.com/cyphward' },
   { label: 'INSTAGRAM', href: 'https://www.instagram.com/cyphward_/' },
   { label: 'LINKEDIN', href: 'https://www.linkedin.com/company/cyphward/' },
+  { label: 'YOUTUBE', href: 'https://www.youtube.com/@Cyphward' },
 ];
 
 export default function Contact() {

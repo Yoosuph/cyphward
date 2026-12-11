@@ -1,4 +1,4 @@
-import { Twitter, Instagram, Linkedin } from 'lucide-react';
+import { Twitter, Instagram, Linkedin, Youtube } from 'lucide-react';
 
 /**
  * Fixed side column of social links, stacked on every public page.
@@ -36,6 +36,16 @@ export default function SocialFloat() {
         className="social-float-btn"
       >
         <Linkedin size={14} />
+      </a>
+      <a
+        href="https://www.youtube.com/@Cyphward"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Cyphward on YouTube"
+        title="Cyphward on YouTube"
+        className="social-float-btn"
+      >
+        <Youtube size={14} />
       </a>
     </div>
   );

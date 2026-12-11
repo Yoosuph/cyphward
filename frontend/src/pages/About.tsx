@@ -19,6 +19,7 @@ const PROFILES = [
   { label: 'X', href: 'https://x.com/cyphward' },
   { label: 'INSTAGRAM', href: 'https://www.instagram.com/cyphward_/' },
   { label: 'LINKEDIN', href: 'https://www.linkedin.com/company/cyphward/' },
+  { label: 'YOUTUBE', href: 'https://www.youtube.com/@Cyphward' },
 ];
 
 export default function About() {
@@ -45,7 +46,7 @@ export default function About() {
           <p>
             Our founder is Yusuf Lawan Nuhu. Contact us at{' '}
             <a href="mailto:info@cyphward.com" className="text-accent underline">info@cyphward.com</a>.
-            Our official LinkedIn, X and Instagram profiles are linked below.
+            Our official LinkedIn, X, Instagram and YouTube profiles are linked below.
           </p>
         </section>
         <section className="space-y-3 about-section" data-reveal>
