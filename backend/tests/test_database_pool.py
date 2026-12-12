@@ -131,22 +131,157 @@ def test_concurrent_first_use_builds_exactly_one_pool(monkeypatch):
             return None
 
     monkeypatch.setattr(psycopg_pool, "ConnectionPool", _SlowPool)
-    barrier = threading.Barrier(8)
+    barrier = threading.Barrier(8, timeout=5)
     handed_out = []
 
     def first_query():
         barrier.wait()
         handed_out.append(database.get_pool())
 
-    threads = [threading.Thread(target=first_query) for _ in range(8)]
+    # Daemon threads with timeouts: a future deadlock in get_pool fails this test instead of hanging CI.
+    threads = [threading.Thread(target=first_query, daemon=True) for _ in range(8)]
     for thread in threads:
         thread.start()
+    deadline = time.monotonic() + 5
     for thread in threads:
-        thread.join()
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    assert not any(thread.is_alive() for thread in threads), "get_pool() did not return: deadlock?"
 
     assert len(built) == 1
     assert all(pool is built[0] for pool in handed_out) and len(handed_out) == 8
     assert database._pool is built[0]
+
+
+def test_pool_that_fails_to_open_is_closed_not_abandoned(monkeypatch):
+    """open() can fail after starting worker threads; an abandoned pool would be garbage-collected on one of
+    them ("cannot join current thread"). It is closed, the error still propagates, and the next call retries."""
+    monkeypatch.setattr(database, "DATABASE_URL", "postgresql://probe/db")
+    monkeypatch.setattr(database, "_pool", None)
+    built = []
+
+    class _OpenFailsOnce:
+        def __init__(self, *args, **kwargs):
+            self.closed_with = None
+            built.append(self)
+
+        def open(self):
+            if len(built) == 1:
+                raise RuntimeError("workers started, then failed")
+
+        def close(self, timeout=None):
+            self.closed_with = timeout
+
+        @staticmethod
+        def check_connection(*args, **kwargs):
+            return None
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", _OpenFailsOnce)
+
+    with pytest.raises(RuntimeError, match="workers started, then failed"):
+        database.get_pool()
+    assert built[0].closed_with == 0
+    assert database._pool is None
+
+    assert database.get_pool() is built[1]
+    assert built[1].closed_with is None
+
+
+def test_pool_open_failure_is_not_masked_by_a_failing_close(monkeypatch):
+    monkeypatch.setattr(database, "DATABASE_URL", "postgresql://probe/db")
+    monkeypatch.setattr(database, "_pool", None)
+
+    class _OpenAndCloseFail:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def open(self):
+            raise RuntimeError("open failed")
+
+        def close(self, timeout=None):
+            raise OSError("close failed too")
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", _OpenAndCloseFail)
+
+    with pytest.raises(RuntimeError, match="open failed"):
+        database.get_pool()
+    assert database._pool is None
+
+
+class _QuietPool:
+    def __init__(self, *args, **kwargs):
+        self.closed = False
+
+    def open(self):
+        pass
+
+    def close(self, timeout=None):
+        self.closed = True
+
+    @staticmethod
+    def check_connection(*args, **kwargs):
+        return None
+
+
+def test_get_pool_never_returns_none_while_exit_cleanup_runs(monkeypatch):
+    """The fast path read the global twice (check, then return): exit cleanup clearing it in between made
+    get_pool() return None. Under a tiny switch interval the old code did so a few times per 200k calls."""
+    import sys
+    import threading
+
+    monkeypatch.setattr(database, "DATABASE_URL", "postgresql://probe/db")
+    monkeypatch.setattr(database, "_pool", None)
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", _QuietPool)
+    stop = threading.Event()
+
+    def exit_cleanup_in_a_loop():
+        while not stop.is_set():
+            database._cleanup_pool()
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    cleaner = threading.Thread(target=exit_cleanup_in_a_loop, daemon=True)
+    cleaner.start()
+    try:
+        nones = sum(database.get_pool() is None for _ in range(200_000))
+    finally:
+        stop.set()
+        cleaner.join(timeout=5)
+        sys.setswitchinterval(interval)
+    assert nones == 0
+
+
+def test_exit_cleanup_waits_for_a_pool_being_built_and_closes_it(monkeypatch):
+    """Cleanup that ran while another thread was building the pool saw no pool and returned; the new pool
+    was then stored and never closed. Cleanup now takes the same lock."""
+    import threading
+
+    monkeypatch.setattr(database, "DATABASE_URL", "postgresql://probe/db")
+    monkeypatch.setattr(database, "_pool", None)
+    building, release = threading.Event(), threading.Event()
+    built = []
+
+    class _BlockedPool(_QuietPool):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            built.append(self)
+            building.set()
+            assert release.wait(timeout=5)
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", _BlockedPool)
+    builder = threading.Thread(target=database.get_pool, daemon=True)
+    builder.start()
+    assert building.wait(timeout=5)
+    cleanup = threading.Thread(target=database._cleanup_pool, daemon=True)
+    cleanup.start()
+    cleanup.join(timeout=0.3)
+    still_waiting = cleanup.is_alive()
+    release.set()
+    builder.join(timeout=5)
+    cleanup.join(timeout=5)
+
+    assert still_waiting, "cleanup did not wait for the pool being built"
+    assert not builder.is_alive() and not cleanup.is_alive()
+    assert built[0].closed and database._pool is None
 
 
 def test_get_db_has_no_direct_connection_path():
