@@ -24,6 +24,7 @@ retry, fenced executions and direct get_db() callers are always checked.
 import logging
 import atexit
 import re
+import threading
 import time
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -41,6 +42,8 @@ from backend.app.core.config import (
 logger = logging.getLogger("cyphward.db")
 
 _pool = None
+# Startup tasks make their first queries on separate threads: without this, each built its own pool.
+_pool_lock = threading.Lock()
 
 
 def _cleanup_pool():
@@ -118,30 +121,33 @@ def get_pool():
     direct connections.
     """
     global _pool
-    if _pool is None:
-        if not DATABASE_URL:
-            raise RuntimeError(
-                "DATABASE_URL is not set. Configure it in backend/.env or the process environment."
-            )
-        from psycopg_pool import ConnectionPool
+    if _pool is not None:
+        return _pool
+    with _pool_lock:
+        if _pool is None:
+            if not DATABASE_URL:
+                raise RuntimeError(
+                    "DATABASE_URL is not set. Configure it in backend/.env or the process environment."
+                )
+            from psycopg_pool import ConnectionPool
 
-        pool = ConnectionPool(
-            DATABASE_URL,
-            min_size=DB_POOL_MIN,
-            max_size=DB_POOL_MAX,
-            timeout=DB_POOL_TIMEOUT_SECONDS,
-            max_idle=30.0,
-            reconnect_timeout=3.0,
-            check=_check_unless_recent,
-            open=False,
-            kwargs={"row_factory": dict_row, "prepare_threshold": None}
-        )
-        pool.open()
-        _pool = pool
-        logger.info(
-            "Cyphward PostgreSQL connection pool established (min=%s max=%s timeout=%ss).",
-            DB_POOL_MIN, DB_POOL_MAX, DB_POOL_TIMEOUT_SECONDS,
-        )
+            pool = ConnectionPool(
+                DATABASE_URL,
+                min_size=DB_POOL_MIN,
+                max_size=DB_POOL_MAX,
+                timeout=DB_POOL_TIMEOUT_SECONDS,
+                max_idle=30.0,
+                reconnect_timeout=3.0,
+                check=_check_unless_recent,
+                open=False,
+                kwargs={"row_factory": dict_row, "prepare_threshold": None}
+            )
+            pool.open()
+            _pool = pool
+            logger.info(
+                "Cyphward PostgreSQL connection pool established (min=%s max=%s timeout=%ss).",
+                DB_POOL_MIN, DB_POOL_MAX, DB_POOL_TIMEOUT_SECONDS,
+            )
     return _pool
 
 
