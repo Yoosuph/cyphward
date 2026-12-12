@@ -48,12 +48,13 @@ _pool_lock = threading.Lock()
 
 def _cleanup_pool():
     global _pool
-    if _pool is not None:
-        try:
-            _pool.close(timeout=1.0)
-        except Exception:
-            pass
-        _pool = None
+    with _pool_lock:  # never between another thread's build and its store (pool.open() does not block)
+        if _pool is not None:
+            try:
+                _pool.close(timeout=1.0)
+            except Exception:
+                pass
+            _pool = None
 
 
 atexit.register(_cleanup_pool)
@@ -121,10 +122,12 @@ def get_pool():
     direct connections.
     """
     global _pool
-    if _pool is not None:
-        return _pool
+    pool = _pool  # read once: exit cleanup may clear the global at any moment
+    if pool is not None:
+        return pool
     with _pool_lock:
-        if _pool is None:
+        pool = _pool
+        if pool is None:
             if not DATABASE_URL:
                 raise RuntimeError(
                     "DATABASE_URL is not set. Configure it in backend/.env or the process environment."
@@ -142,13 +145,22 @@ def get_pool():
                 open=False,
                 kwargs={"row_factory": dict_row, "prepare_threshold": None}
             )
-            pool.open()
+            try:
+                pool.open()
+            except BaseException:
+                # open() may have started worker threads: close the pool rather than abandon it, and keep
+                # the original error.
+                try:
+                    pool.close(timeout=0)
+                except Exception:
+                    pass
+                raise
             _pool = pool
             logger.info(
                 "Cyphward PostgreSQL connection pool established (min=%s max=%s timeout=%ss).",
                 DB_POOL_MIN, DB_POOL_MAX, DB_POOL_TIMEOUT_SECONDS,
             )
-    return _pool
+    return pool
 
 
 @contextmanager
