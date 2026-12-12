@@ -222,32 +222,29 @@ class _QuietPool:
         return None
 
 
-def test_get_pool_never_returns_none_while_exit_cleanup_runs(monkeypatch):
-    """The fast path read the global twice (check, then return): exit cleanup clearing it in between made
-    get_pool() return None. Under a tiny switch interval the old code did so a few times per 200k calls."""
-    import sys
+def test_get_pool_never_returns_none_when_exit_cleanup_clears_it_after_the_lock(monkeypatch):
+    """Exit cleanup can clear the global the moment the lock is released. get_pool() used to re-read the
+    global after the lock (`return _pool`) and could hand back None; it now returns the pool it built or
+    found. (The single read on the fast path is defensive: on a free-threaded build that is a race too.)"""
     import threading
 
     monkeypatch.setattr(database, "DATABASE_URL", "postgresql://probe/db")
     monkeypatch.setattr(database, "_pool", None)
     monkeypatch.setattr(psycopg_pool, "ConnectionPool", _QuietPool)
-    stop = threading.Event()
+    real_lock = threading.Lock()
 
-    def exit_cleanup_in_a_loop():
-        while not stop.is_set():
-            database._cleanup_pool()
+    class _ReleaseThenCleanupWins:
+        def __enter__(self):
+            real_lock.acquire()
+            return self
 
-    interval = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
-    cleaner = threading.Thread(target=exit_cleanup_in_a_loop, daemon=True)
-    cleaner.start()
-    try:
-        nones = sum(database.get_pool() is None for _ in range(200_000))
-    finally:
-        stop.set()
-        cleaner.join(timeout=5)
-        sys.setswitchinterval(interval)
-    assert nones == 0
+        def __exit__(self, *exc):
+            real_lock.release()
+            database._pool = None  # exit cleanup runs right after the release
+            return False
+
+    monkeypatch.setattr(database, "_pool_lock", _ReleaseThenCleanupWins())
+    assert isinstance(database.get_pool(), _QuietPool)
 
 
 def test_exit_cleanup_waits_for_a_pool_being_built_and_closes_it(monkeypatch):
