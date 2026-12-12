@@ -107,6 +107,48 @@ def test_pool_construction_failure_leaves_pool_unset_and_retries(monkeypatch):
     assert built[0]["timeout"] == database.DB_POOL_TIMEOUT_SECONDS
 
 
+def test_concurrent_first_use_builds_exactly_one_pool(monkeypatch):
+    """At startup the recovery loop, scheduler and reminders make their first queries on separate threads.
+    Each used to see no pool and build its own; the losers were garbage-collected on their own worker thread
+    ("ConnectionPool.__del__ ... cannot join current thread") and left a connection behind."""
+    import threading
+    import time
+
+    monkeypatch.setattr(database, "DATABASE_URL", "postgresql://probe/db")
+    monkeypatch.setattr(database, "_pool", None)
+    built = []
+
+    class _SlowPool:
+        def __init__(self, *args, **kwargs):
+            time.sleep(0.05)  # widen the window the way a real open() does
+            built.append(self)
+
+        def open(self):
+            pass
+
+        @staticmethod
+        def check_connection(*args, **kwargs):
+            return None
+
+    monkeypatch.setattr(psycopg_pool, "ConnectionPool", _SlowPool)
+    barrier = threading.Barrier(8)
+    handed_out = []
+
+    def first_query():
+        barrier.wait()
+        handed_out.append(database.get_pool())
+
+    threads = [threading.Thread(target=first_query) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(built) == 1
+    assert all(pool is built[0] for pool in handed_out) and len(handed_out) == 8
+    assert database._pool is built[0]
+
+
 def test_get_db_has_no_direct_connection_path():
     """Static regression guard: the unpooled fallback code must not exist."""
     src = inspect.getsource(database.get_db)
