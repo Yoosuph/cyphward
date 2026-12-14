@@ -63,6 +63,9 @@ jobs:
       - name: Internal security summary tests
         run: npm run test:internal-security-summary
 
+      - name: Overview model tests
+        run: npm run test:overview-model
+
   postgres-races:
     name: PostgreSQL admission and execution races
     runs-on: ubuntu-latest
