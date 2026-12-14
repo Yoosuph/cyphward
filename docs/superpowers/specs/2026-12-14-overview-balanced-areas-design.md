@@ -31,7 +31,8 @@ External security dominated the Overview: the score and the issue tiles all came
 - **External items:** `overview.factors` (negative factors). The backend adds `severity` and `finding_id` to each factor (additive). The frontend falls back to deriving severity from the impact weight (60/20/5/1).
 - **Cloud items:** `posture.checks` where `status === 'fail'`.
 - **Internal items:** `GET /network-scanner/findings?status=open&limit=5`, fetched only when the network module is entitled. The server already sorts it by severity.
-- **Compliance items:** unlocked `compliance.groups` where `counts.with_evidence < counts.applicable`, ordered by the lowest evidence ratio.
+- **Compliance items:** `with_evidence = present + gap` (backend `compliance/mapping.py`), so it is not good news. Rows are unlocked groups with `counts.gap > 0` (GAP, worst ratio first), then, ranked last, groups with only questions to answer (TO DO). The card shows `present` of applicable, a GAPS pill when any gap is recorded, and "Not a legal verdict".
+- **Headline totals:** the headline and "Showing 5 of N" count from each area's full counts (`overview.counts`, `network.summary`, failing cloud checks, compliance rows), because score factors are capped at 6 and internal findings are fetched 5 at a time.
 - **Loading:** cache the main overview payload under `overview:data`. With a cached copy the page renders at once and refreshes quietly in the background, with no skeleton and no fade. The skeleton still shows when no cached copy exists, for example on the first visit or after any write request clears the cache.
 
 ## Non-goals
