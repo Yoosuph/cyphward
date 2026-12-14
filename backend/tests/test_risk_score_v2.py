@@ -105,3 +105,10 @@ def test_resolving_finding_updates_live_score_without_another_scan(client, store
     assert after["score"] == 100
     assert after["counts"]["total_findings"] == 0
     assert after["assessment"]["scan_id"] == before["assessment"]["scan_id"]
+
+
+def test_factors_carry_severity_and_finding_id_for_the_overview_list():
+    result = score([finding("critical", id="f-1"), finding("medium")])
+    top, second = result["factors"][0], result["factors"][1]
+    assert top["severity"] == "critical" and top["finding_id"] == "f-1"
+    assert second["severity"] == "medium" and "finding_id" not in second

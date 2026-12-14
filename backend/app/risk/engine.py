@@ -200,7 +200,10 @@ def compute_risk_score(
             "impact": f"{weight} risk pts",
             "type": "negative",
             "label": finding.get("title", "Security issue"),
+            "severity": (finding.get("severity") or "medium").lower(),
         }
+        if finding.get("id"):
+            factor["finding_id"] = str(finding["id"])
         # Do not attribute an older finding to the latest scan of another domain.
         if finding.get("scan_id"):
             factor["scan_id"] = str(finding["scan_id"])

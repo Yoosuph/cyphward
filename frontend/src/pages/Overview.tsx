@@ -11,12 +11,14 @@ import {
   getComplianceOverview,
   getDomains,
   getExecutiveSummary,
+  listNetworkFindings,
   getNetworkScannerOverview,
   getOverview,
   getPostureOverview,
   launchScan,
   listReviewerGrants,
   type ComplianceOverview,
+  type NetworkFinding,
   type NetworkScannerOverview,
   type PostureOverview,
   type ReviewerGrant,
@@ -29,8 +31,14 @@ import { readPageCache, useRequestGuard, writePageCache } from '../lib/pageCache
 import { isGrowthGate } from './compliance/shared';
 import type { Domain, ExecutiveSummary, OverviewData } from '../types';
 import {
+  attentionHeadline,
+  buildActivity,
+  buildAreaCards,
+  buildAttentionItems,
   computeNextStep,
+  formatRelativeAge,
   hasFullComplianceAccess,
+  nextStepKey,
   normalizePlan,
   parseComplianceOverview,
   parseNetworkScannerOverview,
@@ -40,10 +48,10 @@ import {
   resolveEffectivePlan,
 } from './overview/overviewModel';
 import {
-  ExecutiveKpiGrid,
+  AreaCardGrid,
+  NeedsAttentionCard,
   NextStepStrip,
-  ProductPillarGrid,
-  RecentScansCard,
+  RecentActivityCard,
 } from './overview/OverviewSections';
 import './overview/overview.css';
 
@@ -52,9 +60,11 @@ const FOCUS_REVALIDATE_THROTTLE_MS = 30_000;
 const COLD_SECONDARY_WAIT_CAP_MS = 350;
 
 export default function Overview() {
-  // Always load external overview fresh on revisit so active scan progress stays current.
-  const [data, setData] = useState<OverviewData | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Paint the last-seen overview at once on revisit (no skeleton, no fade), then refresh it in place
+  // so active scan progress stays current.
+  const [paintedFromCache] = useState(() => readPageCache('overview:data') !== undefined);
+  const [data, setData] = useState<OverviewData | null>(() => readPageCache<OverviewData>('overview:data') ?? null);
+  const [loading, setLoading] = useState(() => !paintedFromCache);
   const [refreshFailed, setRefreshFailed] = useState(false);
 
   const primaryRequestId = useRef(0);
@@ -85,8 +95,13 @@ export default function Overview() {
     () => readPageCache<PostureOverview>('overview:posture') ?? null,
   );
   const [postureGated, setPostureGated] = useState(false);
+  // True once a round of area reads has finished: an area still missing then failed, rather than loading.
+  const [secondarySettled, setSecondarySettled] = useState(false);
   const [grants, setGrants] = useState<ReviewerGrant[] | null>(
     () => readPageCache<ReviewerGrant[]>('overview:grants') ?? null,
+  );
+  const [internalFindings, setInternalFindings] = useState<NetworkFinding[] | null>(
+    () => readPageCache<NetworkFinding[]>('overview:internal-findings') ?? null,
   );
 
   const [launching, setLaunching] = useState(false);
@@ -94,7 +109,6 @@ export default function Overview() {
   const [summaryModalOpen, setSummaryModalOpen] = useState(false);
   const [execSummary, setExecSummary] = useState<ExecutiveSummary | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
-  const [greeting, setGreeting] = useState<string | null>(null);
 
   const { user, primaryDomain, organization: activeOrganization } = useAuth();
   const suspended = useOrgSuspended();
@@ -105,24 +119,6 @@ export default function Overview() {
   const isOwner = role === 'owner';
   const canManageDomains = role === 'owner' || role === 'admin';
 
-  // One friendly, time-aware greeting per browser session.
-  useEffect(() => {
-    if (!user) return;
-    try {
-      if (sessionStorage.getItem('cyphward-greeted') === '1') return;
-      const first =
-        String(user.full_name || '').trim().split(' ')[0] ||
-        (user.email || '').split('@')[0] ||
-        '';
-      if (!first) return;
-      const hour = new Date().getHours();
-      const part = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
-      setGreeting(`${part}, ${first}.`);
-      sessionStorage.setItem('cyphward-greeted', '1');
-    } catch {
-      /* greeting is best-effort */
-    }
-  }, [user]);
 
   // First-run tour: only for a workspace that has never completed a scan, once per user.
   const tourChecked = useRef(false);
@@ -142,6 +138,44 @@ export default function Overview() {
 
   const beginPrimaryLoad = useRequestGuard();
   const beginSecondaryLoad = useRequestGuard();
+  const beginInternalLoad = useRequestGuard();
+
+  // The worst open internal findings, for Needs attention. Only asked for when the plan includes them.
+  const networkEntitled = Boolean(network?.entitled);
+  const networkOpen = network?.summary.open_findings ?? 0;
+  const networkLatestRun = network?.recent_runs?.[0]?.id ?? null;
+  useEffect(() => {
+    if (!networkEntitled || networkGated) return;
+    const { ticket, isCurrent } = beginInternalLoad();
+    listNetworkFindings({ status: 'open', limit: 5 })
+      .then(res => {
+        if (!isCurrent() || !Array.isArray(res?.findings)) return;
+        setInternalFindings(res.findings);
+        writePageCache('overview:internal-findings', res.findings, ticket);
+      })
+      .catch(() => { /* fail-soft: the internal card still shows its counts */ });
+  }, [networkEntitled, networkOpen, networkLatestRun, networkGated, beginInternalLoad]);
+
+  // A dismissed next step stays hidden, per user and organisation, until the step itself changes.
+  const dismissStorageKey =
+    user?.id && activeOrganization?.id ? `cyphward.overview.dismissedStep.${user.id}.${activeOrganization.id}` : null;
+  const readDismissed = (key: string | null) => {
+    if (!key) return null;
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  };
+  const [dismissedStep, setDismissedStep] = useState<string | null>(() => readDismissed(dismissStorageKey));
+  useEffect(() => {
+    if (!dismissStorageKey) return;
+    try {
+      setDismissedStep(localStorage.getItem(dismissStorageKey));
+    } catch {
+      setDismissedStep(null);
+    }
+  }, [dismissStorageKey]);
 
   const loadSecondary = useCallback(
     async (planHint: string | null | undefined, recordHintPlan?: string | null) => {
@@ -322,6 +356,7 @@ export default function Overview() {
       } finally {
         if (secId === secondaryRequestId.current) {
           secondaryInFlight.current = false;
+          if (isCurrent()) setSecondarySettled(true);
         }
       }
     },
@@ -369,6 +404,7 @@ export default function Overview() {
         let resolvedPlan = activeOrganization?.plan;
         if (overviewRes.status === 'fulfilled' && overviewRes.value) {
           setData(overviewRes.value);
+          writePageCache('overview:data', overviewRes.value, ticket);
           setRefreshFailed(false);
           hasLoadedOnce.current = true;
           resolvedPlan = overviewRes.value.organization?.plan ?? resolvedPlan;
@@ -524,6 +560,38 @@ export default function Overview() {
     grants,
   ]);
 
+  const nowMs = Date.now();
+  // Before the area reads return (e.g. a cached revisit), a plan without Scale shows its locked cards straight away.
+  const scaleUnknownLocked = !planIncludesScaleModules(lastEffectivePlan.current ?? activeOrganization?.plan);
+  const networkLocked = networkGated || (!network && scaleUnknownLocked);
+  const postureLocked = postureGated || (!posture && scaleUnknownLocked);
+  const internalShown = networkLocked ? null : internalFindings;
+  const fullCompliance = hasFullComplianceAccess(
+    resolveEffectivePlan(lastEffectivePlan.current ?? activeOrganization?.plan, compliance),
+    compliance,
+  );
+  const attention = data
+    ? buildAttentionItems({
+        overview: data,
+        network: networkLocked ? null : network,
+        posture: postureLocked ? null : posture,
+        internalFindings: internalShown,
+        compliance,
+        fullCompliance,
+      })
+    : null;
+  const stepVisible = nextStep && nextStepKey(nextStep) !== dismissedStep ? nextStep : null;
+  const dismissStep = () => {
+    if (!nextStep) return;
+    const key = nextStepKey(nextStep);
+    setDismissedStep(key);
+    try {
+      if (dismissStorageKey) localStorage.setItem(dismissStorageKey, key);
+    } catch {
+      /* private mode: the dismissal lasts for this visit only */
+    }
+  };
+
   if (loading && !data) {
     return <OverviewSkeleton />;
   }
@@ -546,12 +614,22 @@ export default function Overview() {
   }
 
   const verifiedCount = data.organization.verified_domains_count ?? verifiedDomains.length;
+  const lastScanAt = data.assessment?.completed_at ?? data.recent_scans.find(s => s.status === 'completed')?.completed_at ?? null;
+  const headMeta = [
+    `${verifiedCount} verified ${verifiedCount === 1 ? 'domain' : 'domains'}`,
+    lastScanAt ? `last scan ${formatRelativeAge(lastScanAt, nowMs).toLowerCase()}` : null,
+  ].filter(Boolean).join(' · ');
 
   return (
-    <div className="ov-page content-fade-in space-y-5">
+    <div className={`ov-page space-y-4${paintedFromCache ? '' : ' content-fade-in'}`}>
       <PageHead
         title={data.organization.name}
-        note={greeting || 'Your security & NDPA posture.'}
+        note={
+          <>
+            <span className="block">{attentionHeadline(attention?.urgent ?? 0, attention?.total ?? 0)}</span>
+            <span className="block">{headMeta}</span>
+          </>
+        }
         actions={
           <>
             <button
@@ -616,35 +694,39 @@ export default function Overview() {
       )}
 
       <NextStepStrip
-        step={nextStep}
+        step={stepVisible}
         onOpenScanModal={() => setScanModalOpen(true)}
         onStartTour={startTour}
+        onDismiss={dismissStep}
       />
 
-      <ExecutiveKpiGrid
+      <AreaCardGrid
         data={data}
-        compliance={compliance}
-        verifiedCount={verifiedCount}
+        cards={buildAreaCards({
+          overview: data,
+          network,
+          networkGated: networkLocked,
+          posture,
+          postureGated: postureLocked,
+          compliance,
+          grants: isOwner ? grants : null,
+          nowMs,
+          fullCompliance,
+          settled: secondarySettled,
+        })}
       />
 
-      <ProductPillarGrid
-        data={data}
-        compliance={compliance}
-        network={network}
-        networkGated={networkGated}
-        posture={posture}
-        postureGated={postureGated}
-        grants={grants}
-        isOwner={isOwner}
-      />
-
-      <RecentScansCard
-        scans={data.recent_scans}
-        totalAssets={data.counts.total_assets}
-        domainsCount={data.organization.domains_count ?? domains.length}
-        canStartScan={canManageDomains && verifiedCount > 0}
-        onInspectScan={scanId => navigate('/scans', { state: { scanId } })}
-      />
+      <div className="ov-columns">
+        <NeedsAttentionCard items={attention?.items ?? []} total={attention?.total ?? 0} />
+        <RecentActivityCard
+          items={buildActivity({
+            scans: data.recent_scans,
+            posture: postureLocked ? null : posture,
+            network: networkLocked ? null : network,
+          })}
+          nowMs={nowMs}
+        />
+      </div>
 
       {/* Launch Scan Modal */}
       <Modal
