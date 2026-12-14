@@ -1,0 +1,569 @@
+import type {
+  ComplianceOverview,
+  NetworkScannerOverview,
+  PostureOverview,
+  ReviewerGrant,
+  ReviewerGrantList,
+} from '../../lib/api';
+import type { Domain, OverviewData } from '../../types';
+
+export type PlanTier = 'starter' | 'growth' | 'scale' | 'enterprise';
+
+const LEGACY_GROWTH_PLANS = new Set([
+  'growth',
+  'sovereign',
+  'enterprise defense',
+  'enterprise_defense',
+  'professional',
+  'pro',
+  'business',
+]);
+
+export function normalizePlan(plan?: string | null): PlanTier {
+  const p = String(plan || '').trim().toLowerCase();
+  if (p === 'enterprise') return 'enterprise';
+  if (p === 'scale') return 'scale';
+  if (LEGACY_GROWTH_PLANS.has(p)) return 'growth';
+  return 'starter';
+}
+
+export function planIncludesFullCompliance(plan?: string | null): boolean {
+  return normalizePlan(plan) !== 'starter';
+}
+
+export function planIncludesScaleModules(plan?: string | null): boolean {
+  const tier = normalizePlan(plan);
+  return tier === 'scale' || tier === 'enterprise';
+}
+
+/**
+ * Resolves the effective plan tier, preferring the subscription-backed plan from
+ * `/compliance/overview` over the raw `organizations.plan` field when available.
+ */
+export function resolveEffectivePlan(
+  orgPlan?: string | null,
+  compliance?: ComplianceOverview | null,
+): PlanTier {
+  if (compliance && typeof compliance.plan === 'string' && compliance.plan.trim()) {
+    return normalizePlan(compliance.plan);
+  }
+  return normalizePlan(orgPlan);
+}
+
+export function hasFullComplianceAccess(
+  effectivePlan: PlanTier,
+  compliance?: ComplianceOverview | null,
+): boolean {
+  if (compliance && Array.isArray(compliance.groups) && compliance.groups.length > 0) {
+    return !compliance.groups.some(g => Boolean(g.locked));
+  }
+  return planIncludesFullCompliance(effectivePlan);
+}
+
+/**
+ * Defensive runtime guards for secondary Overview endpoints.
+ * Mock harnesses or degraded gateways may return unexpected shapes (e.g. a wildcard
+ * `/overview` handler returning the external overview payload for `/posture/overview`).
+ */
+export function parseComplianceOverview(raw: unknown): ComplianceOverview | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<ComplianceOverview>;
+  if (
+    !obj.readiness ||
+    typeof obj.readiness !== 'object' ||
+    typeof obj.readiness.applicable !== 'number' ||
+    typeof obj.readiness.with_evidence !== 'number' ||
+    typeof obj.readiness.present !== 'number' ||
+    typeof obj.readiness.gap !== 'number' ||
+    !Array.isArray(obj.groups)
+  ) {
+    return null;
+  }
+  return obj as ComplianceOverview;
+}
+
+export function parseNetworkScannerOverview(raw: unknown): NetworkScannerOverview | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<NetworkScannerOverview>;
+  if (
+    typeof obj.entitled !== 'boolean' ||
+    !obj.summary ||
+    typeof obj.summary !== 'object' ||
+    typeof obj.summary.sensors_total !== 'number' ||
+    typeof obj.summary.sensors_online !== 'number' ||
+    typeof obj.summary.open_findings !== 'number' ||
+    typeof obj.summary.critical_findings !== 'number' ||
+    !Array.isArray(obj.sensors) ||
+    !Array.isArray(obj.recent_runs)
+  ) {
+    return null;
+  }
+  return obj as NetworkScannerOverview;
+}
+
+export function parsePostureOverview(raw: unknown): PostureOverview | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<PostureOverview>;
+  if (
+    !obj.summary ||
+    typeof obj.summary !== 'object' ||
+    typeof obj.summary.pass !== 'number' ||
+    typeof obj.summary.fail !== 'number' ||
+    typeof obj.summary.total !== 'number' ||
+    typeof obj.summary.active_connections !== 'number' ||
+    !Array.isArray(obj.connections)
+  ) {
+    return null;
+  }
+  return obj as PostureOverview;
+}
+
+export function parseReviewerGrantList(raw: unknown): ReviewerGrantList | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Partial<ReviewerGrantList>;
+  if (!Array.isArray(obj.grants)) return null;
+  return obj as ReviewerGrantList;
+}
+
+export interface NextStepAction {
+  mode: 'onboarding' | 'priority';
+  eyebrow: string;
+  title: string;
+  detail: string;
+  ctaLabel?: string;
+  ctaKind?: 'navigate' | 'open_scan_modal';
+  ctaTo?: string;
+  adminOnlyNote?: boolean;
+  progressDone?: number;
+  progressTotal?: number;
+}
+
+export interface NextStepInput {
+  overview: OverviewData;
+  domains: Domain[];
+  domainsLoaded: boolean;
+  primaryDomainId?: string | null;
+  canManage: boolean;
+  isOwner: boolean;
+  compliance: ComplianceOverview | null;
+  network: NetworkScannerOverview | null;
+  posture: PostureOverview | null;
+  grants: ReviewerGrant[] | null;
+  nowMs?: number;
+}
+
+export function computeNextStep(input: NextStepInput): NextStepAction | null {
+  const {
+    overview,
+    domains,
+    domainsLoaded,
+    primaryDomainId,
+    canManage,
+    isOwner,
+    compliance,
+    network,
+    posture,
+    grants,
+    nowMs = Date.now(),
+  } = input;
+
+  const verifiedDomains = domains.filter(d => d.verification_status === 'verified');
+  const pendingDomain = domains.find(d => d.verification_status === 'pending' || d.verification_status === 'failed');
+  const hasAnyScan = overview.recent_scans.length > 0;
+  // Rely on `overview.assessed` as well as `recent_scans` (capped at 5) so an established org whose
+  // latest 5 scans failed/cancelled never falls back to first-run onboarding.
+  const hasCompletedScan =
+    Boolean(overview.assessed) || overview.recent_scans.some(s => s.status === 'completed');
+  const hasActiveScan = overview.recent_scans.some(s => s.status === 'queued' || s.status === 'running');
+
+  // 1. First-run onboarding progression until the workspace has its first completed scan.
+  if (domainsLoaded && !hasCompletedScan) {
+    const stepsDone =
+      1 + // workspace created
+      (domains.length > 0 ? 1 : 0) +
+      (verifiedDomains.length > 0 ? 1 : 0) +
+      (hasAnyScan ? 1 : 0);
+
+    if (domains.length === 0) {
+      return {
+        mode: 'onboarding',
+        eyebrow: `GETTING STARTED · ${stepsDone} OF 5 DONE`,
+        title: 'Get your first security score',
+        detail: 'Add your primary domain (for example, example.com) to begin.',
+        ctaLabel: canManage ? 'ADD DOMAIN' : undefined,
+        ctaKind: 'navigate',
+        ctaTo: '/onboarding/add-domain',
+        adminOnlyNote: !canManage,
+        progressDone: stepsDone,
+        progressTotal: 5,
+      };
+    }
+
+    if (verifiedDomains.length === 0) {
+      const verifyTarget =
+        pendingDomain && primaryDomainId === pendingDomain.id ? '/onboarding/verify-domain' : '/domains';
+      return {
+        mode: 'onboarding',
+        eyebrow: `GETTING STARTED · ${stepsDone} OF 5 DONE`,
+        title: 'Get your first security score',
+        detail: pendingDomain
+          ? `Add one DNS TXT record for ${pendingDomain.domain}. Nothing is scanned before that.`
+          : 'Add one DNS TXT record to verify your domain. Nothing is scanned before that.',
+        ctaLabel: canManage ? 'VERIFY DOMAIN' : undefined,
+        ctaKind: 'navigate',
+        ctaTo: verifyTarget,
+        adminOnlyNote: !canManage,
+        progressDone: stepsDone,
+        progressTotal: 5,
+      };
+    }
+
+    if (!hasAnyScan) {
+      return {
+        mode: 'onboarding',
+        eyebrow: `GETTING STARTED · ${stepsDone} OF 5 DONE`,
+        title: 'Get your first security score',
+        detail: 'Run your first scan. Usually takes 30–45 minutes; you can leave this page while it runs.',
+        ctaLabel: canManage ? 'START SCAN' : undefined,
+        ctaKind: 'open_scan_modal',
+        adminOnlyNote: !canManage,
+        progressDone: stepsDone,
+        progressTotal: 5,
+      };
+    }
+
+    return {
+      mode: 'onboarding',
+      eyebrow: `GETTING STARTED · ${stepsDone} OF 5 DONE`,
+      title: 'Get your first security score',
+      detail: hasActiveScan
+        ? 'Your first scan is running. Results appear here when it finishes.'
+        : 'Open your scans to check progress and review what was checked.',
+      ctaLabel: 'OPEN SCANS',
+      ctaKind: 'navigate',
+      ctaTo: '/scans',
+      progressDone: stepsDone,
+      progressTotal: 5,
+    };
+  }
+
+  // 2. Active workspace priority action: pick the single most impactful next step.
+  const criticalExternal = overview.counts?.critical ?? 0;
+  if (criticalExternal > 0) {
+    const noun = criticalExternal === 1 ? 'issue' : 'issues';
+    const topNegative = overview.factors.find(f => f.type !== 'positive')?.label;
+    return {
+      mode: 'priority',
+      eyebrow: 'NEXT STEP · PRIORITY ACTION',
+      title: `Fix ${criticalExternal} critical external ${noun}`,
+      detail: topNegative
+        ? `${topNegative}. Fixing critical findings first has the largest impact on your posture.`
+        : 'Review and remediate critical external findings before your next review.',
+      ctaLabel: 'Review critical issues',
+      ctaKind: 'navigate',
+      ctaTo: '/findings?severity=critical',
+    };
+  }
+
+  const criticalInternal = network?.entitled ? network.summary.critical_findings : 0;
+  if (criticalInternal > 0) {
+    const noun = criticalInternal === 1 ? 'finding' : 'findings';
+    return {
+      mode: 'priority',
+      eyebrow: 'NEXT STEP · INTERNAL SECURITY',
+      title: `Review ${criticalInternal} critical internal network ${noun}`,
+      detail: 'Your internal network sensor flagged high-impact exposure inside your LAN.',
+      ctaLabel: 'Open internal security',
+      ctaKind: 'navigate',
+      ctaTo: '/internal-security',
+    };
+  }
+
+  if (domainsLoaded && pendingDomain && canManage) {
+    return {
+      mode: 'priority',
+      eyebrow: 'NEXT STEP · DOMAIN COVERAGE',
+      title: `Verify ${pendingDomain.domain} to include it in your score`,
+      detail: 'Add one DNS TXT record so Cyphward can assess every domain in your workspace.',
+      ctaLabel: 'Verify domain',
+      ctaKind: 'navigate',
+      ctaTo: '/domains',
+    };
+  }
+
+  const cloudFailing = posture?.summary?.fail ?? 0;
+  if (cloudFailing > 0) {
+    const noun = cloudFailing === 1 ? 'check' : 'checks';
+    return {
+      mode: 'priority',
+      eyebrow: 'NEXT STEP · CLOUD SECURITY',
+      title: `Review ${cloudFailing} failing cloud security ${noun}`,
+      detail: 'Connected AWS or Microsoft 365 checks recorded configuration gaps to address.',
+      ctaLabel: 'Open cloud security',
+      ctaKind: 'navigate',
+      ctaTo: '/cloud-security',
+    };
+  }
+
+  const complianceGaps = compliance?.readiness?.gap ?? 0;
+  if (complianceGaps > 0) {
+    const noun = complianceGaps === 1 ? 'requirement' : 'requirements';
+    return {
+      mode: 'priority',
+      eyebrow: 'NEXT STEP · NDPA READINESS',
+      title: `Address ${complianceGaps} NDPA ${noun} with recorded gaps`,
+      detail: 'Open findings or missing controls are linked to your NDPA readiness register.',
+      ctaLabel: 'Review gaps',
+      ctaKind: 'navigate',
+      ctaTo: '/comply',
+    };
+  }
+
+  const effectivePlan = resolveEffectivePlan(overview.organization?.plan, compliance);
+  const fullCompliance = hasFullComplianceAccess(effectivePlan, compliance);
+  const awaitingInput = compliance?.readiness?.awaiting_input ?? 0;
+  if (fullCompliance && awaitingInput > 0) {
+    const noun = awaitingInput === 1 ? 'requirement' : 'requirements';
+    return {
+      mode: 'priority',
+      eyebrow: 'NEXT STEP · NDPA READINESS',
+      title: `Complete your NDPA questions (${awaitingInput} ${noun} awaiting input)`,
+      detail: 'Record your governance practices and assign evidence owners to build your review pack.',
+      ctaLabel: 'Answer questions',
+      ctaKind: 'navigate',
+      ctaTo: '/comply?section=questions',
+    };
+  }
+
+  if (fullCompliance && isOwner && grants !== null) {
+    const activeGrant = summarizeReviewerGrant(grants, nowMs);
+    if (!activeGrant && (compliance?.readiness?.with_evidence ?? 0) > 0) {
+      return {
+        mode: 'priority',
+        eyebrow: 'NEXT STEP · PRACTITIONER REVIEW',
+        title: 'Invite your DPCO or outsourced DPO to review your evidence',
+        detail: 'Grant time-limited, read-only access to your NDPA readiness register when ready.',
+        ctaLabel: 'Manage reviewer access',
+        ctaKind: 'navigate',
+        ctaTo: '/comply?section=reviewers',
+      };
+    }
+  }
+
+  return null;
+}
+
+export interface ComplianceGroupRow {
+  key: string;
+  title: string;
+  present: number;
+  gap: number;
+  notAssessed: number;
+  awaitingInput: number;
+  withEvidence: number;
+  applicable: number;
+  locked: boolean;
+}
+
+/**
+ * Selects up to `limit` high-signal compliance groups for the Overview card,
+ * prioritizing unlocked groups with recorded gaps or evidence while keeping stable register order.
+ */
+export function summarizeComplianceGroups(
+  compliance: ComplianceOverview | null,
+  limit = 5,
+): { rows: ComplianceGroupRow[]; hiddenCount: number; lockedCount: number } {
+  if (!compliance || !Array.isArray(compliance.groups) || compliance.groups.length === 0) {
+    return { rows: [], hiddenCount: 0, lockedCount: 0 };
+  }
+
+  const mapped: ComplianceGroupRow[] = compliance.groups.map(g => {
+    const present = g.counts?.present ?? 0;
+    const gap = g.counts?.gap ?? 0;
+    const notAssessed = g.counts?.not_assessed ?? 0;
+    const awaitingInput = g.counts?.awaiting_input ?? 0;
+    const withEvidence = Math.max(
+      typeof g.counts?.with_evidence === 'number' ? g.counts.with_evidence : 0,
+      present + gap,
+    );
+    const applicable =
+      typeof g.counts?.applicable === 'number' && g.counts.applicable >= 0
+        ? g.counts.applicable
+        : g.requirement_count ?? present + gap + notAssessed + awaitingInput;
+    return {
+      key: g.key,
+      title: g.title,
+      present,
+      gap,
+      notAssessed,
+      awaitingInput,
+      withEvidence,
+      applicable,
+      locked: Boolean(g.locked),
+    };
+  });
+
+  const unlocked = mapped.filter(g => !g.locked);
+  const locked = mapped.filter(g => g.locked);
+
+  if (unlocked.length === 0 && locked.length > 0) {
+    return { rows: [], hiddenCount: 0, lockedCount: locked.length };
+  }
+
+  if (unlocked.length > 0 && locked.length > 0) {
+    const shown = unlocked.slice(0, limit);
+    return {
+      rows: shown,
+      hiddenCount: Math.max(0, unlocked.length - shown.length),
+      lockedCount: locked.length,
+    };
+  }
+
+  // On Growth/Scale/Enterprise, pick the top `limit` groups by signal (gaps first, then evidence,
+  // then register order), then restore natural register order for clean visual scanning.
+  const ranked = unlocked
+    .map((row, idx) => ({ row, idx }))
+    .sort((a, b) => {
+      const scoreA = (a.row.gap > 0 ? 1000 : 0) + (a.row.withEvidence > 0 ? 100 : 0) + a.row.applicable;
+      const scoreB = (b.row.gap > 0 ? 1000 : 0) + (b.row.withEvidence > 0 ? 100 : 0) + b.row.applicable;
+      if (scoreB !== scoreA) return scoreB - scoreA;
+      return a.idx - b.idx;
+    })
+    .slice(0, limit)
+    .sort((a, b) => a.idx - b.idx)
+    .map(item => item.row);
+
+  return {
+    rows: ranked,
+    hiddenCount: Math.max(0, unlocked.length - ranked.length),
+    lockedCount: 0,
+  };
+}
+
+export interface ReviewerGrantSummary {
+  state: 'active' | 'pending';
+  label: string;
+  firmOrName: string;
+}
+
+export function summarizeReviewerGrant(
+  grants: ReviewerGrant[] | null | undefined,
+  nowMs = Date.now(),
+): ReviewerGrantSummary | null {
+  if (!Array.isArray(grants) || grants.length === 0) return null;
+
+  const active = grants
+    .filter(g => g.status === 'active' && g.expires_at)
+    .map(g => ({ g, exp: Date.parse(g.expires_at) }))
+    .filter(x => Number.isFinite(x.exp) && x.exp > nowMs)
+    .sort((a, b) => a.exp - b.exp);
+
+  if (active.length > 0) {
+    const soonest = active[0];
+    const diffMs = soonest.exp - nowMs;
+    const daysLeft =
+      typeof soonest.g.days_left === 'number'
+        ? Math.max(0, soonest.g.days_left)
+        : Math.max(0, Math.ceil(diffMs / 86_400_000));
+    const who = soonest.g.firm_name || soonest.g.reviewer_email;
+    const endsText =
+      daysLeft <= 0
+        ? 'ends today'
+        : daysLeft === 1
+        ? 'ends in 1 day'
+        : `ends in ${daysLeft} days`;
+    return {
+      state: 'active',
+      label: `DPCO reviewer access · ${endsText}`,
+      firmOrName: who,
+    };
+  }
+
+  const pending = grants.find(g => g.status === 'pending');
+  if (pending) {
+    return {
+      state: 'pending',
+      label: 'DPCO reviewer invitation pending',
+      firmOrName: pending.firm_name || pending.reviewer_email,
+    };
+  }
+
+  return null;
+}
+
+export function latestCloudCheckTime(posture: PostureOverview | null): string | null {
+  if (!posture) return null;
+  let latestMs = -1;
+  let latestIso: string | null = null;
+  for (const conn of posture.connections || []) {
+    const candidate = conn.last_collected_at || conn.last_tested_at;
+    if (!candidate) continue;
+    const ms = Date.parse(candidate);
+    if (Number.isFinite(ms) && ms > latestMs) {
+      latestMs = ms;
+      latestIso = candidate;
+    }
+  }
+  if (!latestIso) {
+    for (const chk of posture.checks || []) {
+      const candidate = chk.observed_at || chk.created_at;
+      if (!candidate) continue;
+      const ms = Date.parse(candidate);
+      if (Number.isFinite(ms) && ms > latestMs) {
+        latestMs = ms;
+        latestIso = candidate;
+      }
+    }
+  }
+  return latestIso;
+}
+
+export interface InternalScanSummary {
+  completedAt: string | null;
+  hasCompleted: boolean;
+  liveHosts: number;
+  running: boolean;
+  latestNonCompletedStatus: 'failed' | 'cancelled' | null;
+}
+
+export function latestInternalScan(network: NetworkScannerOverview | null): InternalScanSummary {
+  if (!network || !Array.isArray(network.recent_runs) || network.recent_runs.length === 0) {
+    return {
+      completedAt: null,
+      hasCompleted: false,
+      liveHosts: 0,
+      running: false,
+      latestNonCompletedStatus: null,
+    };
+  }
+  const running = network.recent_runs.some(r => r.status === 'running' || r.status === 'queued');
+  const latestCompleted = network.recent_runs.find(r => r.status === 'completed') || null;
+  const newest = network.recent_runs[0];
+  const latestNonCompletedStatus =
+    newest && (newest.status === 'failed' || newest.status === 'cancelled')
+      ? newest.status
+      : null;
+
+  return {
+    completedAt: latestCompleted?.completed_at || latestCompleted?.started_at || null,
+    hasCompleted: Boolean(latestCompleted),
+    liveHosts: latestCompleted?.hosts_discovered ?? 0,
+    running,
+    latestNonCompletedStatus,
+  };
+}
+
+export function formatRelativeAge(iso: string | null | undefined, nowMs = Date.now()): string {
+  if (!iso) return 'Not run yet';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return 'Not run yet';
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (diffSec < 60) return 'Just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 14) return `${diffDays}d ago`;
+  return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}

@@ -1,0 +1,922 @@
+/* ============ CYPHWARD OVERVIEW DASHBOARD (Strata Light & Dark) ============ */
+
+.ov-page {
+  --ov-radius: 10px;
+  max-width: 80rem;
+  margin-inline: auto;
+  padding-bottom: 3rem;
+}
+
+.ov-page .page-head-title {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+.ov-page .page-head-note {
+  text-wrap: pretty;
+}
+
+.ov-page h2,
+.ov-page h3 {
+  text-wrap: balance;
+}
+
+.ov-page p {
+  text-wrap: pretty;
+}
+
+/* ── Priority "Next Step" Action Strip ─────────────────────────────────── */
+.ov-next-strip {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px 20px;
+  padding: 16px 20px 16px 22px;
+  border-radius: var(--ov-radius);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  background: linear-gradient(90deg, var(--accent-soft), var(--raised) 36%);
+  min-block-size: 82px;
+}
+
+.ov-next-copy {
+  flex: 1 1 280px;
+  min-inline-size: 0;
+}
+
+.ov-next-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--soft);
+  margin: 0;
+}
+
+.ov-next-title {
+  font-family: var(--font-body);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink);
+  margin: 4px 0 0;
+}
+
+.ov-next-detail {
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--soft);
+  margin: 3px 0 0;
+  overflow-wrap: break-word;
+}
+
+.ov-next-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ov-next-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 14px;
+  min-block-size: 38px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color var(--motion-fast) var(--motion-ease), background var(--motion-fast) var(--motion-ease);
+}
+
+.ov-next-btn:hover {
+  border-color: var(--ink);
+  background: var(--inset);
+}
+
+.ov-next-btn--primary {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.ov-next-btn--primary:hover {
+  border-color: var(--accent-fill-hover);
+  background: var(--accent-fill-hover);
+  color: var(--on-accent);
+}
+
+.ov-next-progress {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--inset);
+  overflow: hidden;
+  margin-top: 10px;
+}
+
+.ov-next-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.35s var(--motion-ease-out);
+}
+
+/* ── 4-Card Executive Headline Row (2x2 on mobile) ─────────────────────── */
+.ov-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1024px) {
+  .ov-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
+
+@media (max-width: 380px) {
+  .ov-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ov-kpi-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 18px 20px;
+  border-radius: var(--ov-radius);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  min-block-size: 162px;
+  min-inline-size: 0;
+  transition: border-color var(--motion-fast) var(--motion-ease);
+}
+
+.ov-kpi-card--interactive {
+  text-decoration: none;
+  color: inherit;
+}
+
+.ov-kpi-card--interactive:hover {
+  border-color: var(--line-strong);
+}
+
+.ov-kpi-card--critical:hover {
+  border-color: var(--accent);
+}
+
+.ov-kpi-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+}
+
+.ov-kpi-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--soft);
+  margin: 0;
+}
+
+.ov-kpi-label--accent {
+  color: var(--accent-ink);
+}
+
+.ov-kpi-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-inline-size: 0;
+}
+
+.ov-kpi-num {
+  font-family: var(--font-display);
+  font-size: clamp(1.75rem, 2.6vw, 2.15rem);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-kpi-num--accent {
+  color: var(--accent-ink);
+}
+
+.ov-kpi-unit {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--soft);
+  margin-left: 3px;
+}
+
+.ov-kpi-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ov-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.ov-chip--wrap {
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.3;
+}
+
+.ov-chip--ok {
+  border-color: rgba(var(--ok-rgb), 0.35);
+  background: rgba(var(--ok-rgb), 0.12);
+  color: var(--ok);
+}
+
+.ov-chip--warn {
+  border-color: rgba(var(--warn-rgb), 0.4);
+  background: var(--raised);
+  color: var(--warn);
+}
+
+.ov-chip--bad {
+  border-color: rgba(var(--accent-rgb), 0.35);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.ov-kpi-foot {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--soft);
+  margin: 0;
+}
+
+.ov-kpi-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.ov-kpi-link--accent {
+  color: var(--accent-ink);
+}
+
+/* Compact circular score ring inside Security Score KPI card */
+.ov-mini-ring {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.ov-mini-ring svg {
+  display: block;
+}
+
+@media (forced-colors: active) {
+  .ov-mini-ring svg circle:first-child {
+    stroke: CanvasText;
+    opacity: 0.35;
+  }
+  .ov-mini-ring svg circle:nth-child(2) {
+    stroke: Highlight;
+  }
+}
+
+/* Segmented proportional bars (Severity + NDPA Readiness) */
+.ov-seg-track {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  width: 100%;
+  padding: 1px;
+  border-radius: 999px;
+  background: var(--inset);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.ov-seg {
+  height: 100%;
+  border-radius: 999px;
+  min-width: 0;
+  transition: width 0.3s var(--motion-ease-out);
+}
+
+.ov-seg--ok { background: var(--ok); }
+.ov-seg--accent { background: var(--accent); }
+.ov-seg--warn { background: var(--warn); }
+.ov-seg--med { background: #9A6B12; }
+.ov-seg--low { background: var(--line-strong); }
+.ov-seg--muted { background: var(--line); }
+
+[data-theme="dark"] .ov-seg--med { background: #D9A036; }
+
+@media (forced-colors: active) {
+  .ov-seg,
+  .ov-next-progress > span {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .ov-seg--accent { background: Mark; }
+  .ov-seg--low,
+  .ov-seg--muted { background: GrayText; }
+  progress.ov-progress {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  progress.ov-progress::-webkit-progress-value { background: Highlight; }
+  progress.ov-progress::-moz-progress-bar { background: Highlight; }
+}
+
+/* ── 3-Column Unified Product Pillars ──────────────────────────────────── */
+.ov-pillars-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+  align-items: stretch;
+}
+
+@media (max-width: 1024px) {
+  .ov-pillars-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+}
+
+.ov-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 20px;
+  border-radius: var(--ov-radius);
+  border: 1px solid var(--line);
+  background: var(--raised);
+  min-inline-size: 0;
+}
+
+.ov-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.ov-card-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink);
+  margin: 0;
+}
+
+.ov-head-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent-ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ov-head-link:hover {
+  text-decoration: underline;
+}
+
+/* Native <progress> linear meters (Modern Web Guidance) */
+.ov-meter-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ov-meter-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.ov-meter-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  min-inline-size: 0;
+  overflow-wrap: break-word;
+}
+
+.ov-meter-val {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--soft);
+  white-space: nowrap;
+}
+
+.ov-meter-val strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+progress.ov-progress {
+  grid-column: 1 / -1;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 7px;
+  border: 0 solid transparent;
+  border-radius: 999px;
+  background: var(--inset);
+  overflow: clip;
+  --ov-bar-fill: var(--ok);
+}
+
+progress.ov-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.ov-progress::-webkit-progress-value {
+  background: var(--ov-bar-fill);
+  border-radius: 999px;
+  transition: inline-size 0.3s var(--motion-ease-out);
+}
+
+progress.ov-progress::-moz-progress-bar {
+  background: var(--ov-bar-fill);
+  border-radius: 999px;
+  transition: inline-size 0.3s var(--motion-ease-out);
+}
+
+progress.ov-progress--ok { --ov-bar-fill: var(--ok); }
+progress.ov-progress--warn { --ov-bar-fill: var(--warn); }
+progress.ov-progress--bad { --ov-bar-fill: var(--accent); }
+
+/* Factors sub-list inside External Security */
+.ov-sub-divider {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.ov-sub-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--soft);
+  margin: 0 0 10px;
+}
+
+.ov-factor-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ov-factor-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.ov-impact-badge {
+  flex: none;
+  min-width: 34px;
+  text-align: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-impact-badge--pos {
+  background: rgba(var(--ok-rgb), 0.12);
+  color: var(--ok);
+  border: 1px solid rgba(var(--ok-rgb), 0.3);
+}
+
+.ov-impact-badge--neg {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid rgba(var(--accent-rgb), 0.3);
+}
+
+/* Compliance group rows with 3-part semantic bar (present/gap/awaiting) */
+.ov-group-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.ov-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 5px;
+}
+
+.ov-group-bar {
+  display: flex;
+  gap: 2px;
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--inset);
+  overflow: hidden;
+}
+
+.ov-inset-strip {
+  margin-top: 16px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--inset);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.ov-inset-link {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent-ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ov-inset-link:hover {
+  text-decoration: underline;
+}
+
+/* Internal & Cloud Security split module card */
+.ov-module-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  flex: 1;
+}
+
+.ov-module-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ov-module-block + .ov-module-block {
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.ov-module-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ov-module-name {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--soft);
+  margin: 0;
+}
+
+.ov-module-stat {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  margin: 0;
+}
+
+.ov-module-meta {
+  font-size: 12px;
+  color: var(--soft);
+  margin: 0;
+}
+
+.ov-module-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink);
+  text-decoration: none;
+  width: fit-content;
+}
+
+.ov-module-link:hover {
+  color: var(--accent-ink);
+}
+
+.ov-plan-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  border: 1px dashed var(--line-strong);
+  background: var(--inset);
+  font-size: 12px;
+  color: var(--soft);
+}
+
+.ov-plan-note a {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent-ink);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ov-plan-note a:hover {
+  text-decoration: underline;
+}
+
+/* ── Recent Scans Responsive Table Container ───────────────────────────── */
+.ov-scans-wrap {
+  container-type: inline-size;
+  overflow-x: auto;
+  max-inline-size: 100%;
+}
+
+.ov-scans-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.ov-scans-table thead th {
+  padding: 0 8px 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--soft);
+}
+
+.ov-scans-table tbody tr {
+  border-bottom: 1px solid var(--line);
+  transition: background var(--motion-fast) var(--motion-ease);
+}
+
+.ov-scans-table tbody tr:last-child {
+  border-bottom: 0;
+}
+
+.ov-scans-table tbody tr:hover {
+  background: var(--inset);
+}
+
+.ov-scans-table tbody th,
+.ov-scans-table tbody td {
+  padding: 12px 10px 12px 0;
+  vertical-align: middle;
+  font-weight: 400;
+}
+
+.ov-scans-table tbody th {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.ov-scans-table th:last-child,
+.ov-scans-table td:last-child {
+  padding-right: 0;
+  text-align: right;
+}
+
+.ov-inspect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
+  min-block-size: 32px;
+  border-radius: 5px;
+  border: 1px solid var(--line-strong);
+  background: var(--raised);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color var(--motion-fast) var(--motion-ease), background var(--motion-fast) var(--motion-ease);
+}
+
+.ov-inspect-btn:hover {
+  border-color: var(--ink);
+  background: var(--inset);
+}
+
+/* Container-responsive stacked scan cards for phones and narrow panels */
+@container (width < 600px) {
+  .ov-scans-table,
+  .ov-scans-table tbody,
+  .ov-scans-table tr,
+  .ov-scans-table th,
+  .ov-scans-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .ov-scans-table thead {
+    display: none;
+  }
+
+  .ov-scans-table tbody {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .ov-scans-table tbody tr {
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+  }
+
+  .ov-scans-table tbody tr:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .ov-scans-table tbody th {
+    padding: 0 0 8px 0;
+    font-size: 13px;
+  }
+
+  .ov-scans-table tbody td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 4px 0;
+    text-align: right;
+  }
+
+  .ov-scans-table tbody td[data-label]::before {
+    content: attr(data-label);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--soft);
+    text-align: left;
+    flex-shrink: 0;
+  }
+
+  .ov-scans-table tbody td:last-child {
+    padding-top: 10px;
+    justify-content: flex-end;
+  }
+
+  .ov-scans-table tbody td:last-child::before {
+    display: none;
+  }
+
+  .ov-inspect-btn {
+    width: 100%;
+    min-block-size: 44px;
+  }
+}
+
+/* ── Mobile & Touch Refinements (<= 640px & coarse pointers) ───────────── */
+@media (max-width: 639px) {
+  .ov-page {
+    padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  .ov-next-strip {
+    padding: 14px 16px;
+  }
+
+  .ov-next-actions {
+    width: 100%;
+  }
+
+  .ov-next-btn {
+    flex: 1 1 auto;
+    min-block-size: 44px;
+  }
+
+  .ov-kpi-card {
+    padding: 14px;
+    min-block-size: 144px;
+  }
+
+  .ov-card {
+    padding: 16px;
+  }
+}
+
+@media (max-width: 900px), (pointer: coarse) {
+  .ov-next-btn,
+  .ov-inspect-btn {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+
+  .ov-head-link,
+  .ov-module-link,
+  .ov-inset-link,
+  .ov-plan-note a {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .ov-head-link,
+  .ov-inset-link,
+  .ov-plan-note a {
+    justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ov-next-progress > span,
+  .ov-seg,
+  progress.ov-progress::-webkit-progress-value,
+  progress.ov-progress::-moz-progress-bar {
+    transition: none;
+  }
+}

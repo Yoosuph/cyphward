@@ -12,6 +12,7 @@ import { useAuth } from '../../lib/auth';
 import { SkBlock, SkCard, SkControl, SkField, SkKpi, SkLine, SkListItem, SkTableRows, SkeletonRegion, Skeleton } from '../ui/Skeleton';
 import '../../pages/Scans.css';
 import '../../pages/compliance/compliance.css';
+import '../../pages/overview/overview.css';
 
 /* ── Pieces ─────────────────────────────────────────────────────────────── */
 
@@ -82,34 +83,81 @@ export function FindingCardSk() {
 export function OverviewSkeleton() {
   const { organization } = useAuth();
   return (
-    <SkeletonRegion label="your overview" className="space-y-6 max-w-7xl mx-auto pb-12">
-      <PageHead title={organization?.name || 'Overview'} note="Your score, open issues and latest scans."
-                actions={<><SkControl width={null} className="w-[125px] sm:w-[40px]" height={38} /><SkActions widths={[203, 120]} /></>} />
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-4 p-6 rounded-lg border border-line bg-raised/70 flex flex-col items-center text-center">
-          <div className="w-full flex items-center justify-between gap-2"><SkLine width={110} size={11} /><Skeleton width={71} height={24} /></div>
-          <div className="my-3"><Skeleton width={176} height={176} variant="circle" /></div>
-          <Skeleton width={70} height={24} rounded="full" />
-          <div className="mt-2 w-full flex justify-center"><SkLine width="70%" size={13.5} /></div>
-          <div className="score-details"><div className="sk-summary flex items-center justify-center"><Skeleton width={150} height={11} /></div></div>
+    <SkeletonRegion label="your overview" className="ov-page space-y-5">
+      <PageHead
+        title={organization?.name || 'Overview'}
+        note="Your security & NDPA posture."
+        actions={<><SkControl width={null} className="w-[125px] sm:w-[40px]" height={38} /><SkActions widths={[203, 120]} /></>}
+      />
+      <section className="ov-next-strip">
+        <div className="ov-next-copy space-y-1.5">
+          <SkLine width={150} size={11} />
+          <SkLine width="46%" size={15} />
+          <SkLine width="68%" size={12} />
         </div>
-        <div className="lg:col-span-8 grid grid-cols-2 md:grid-cols-4 gap-4 content-start">
-          {[0, 1, 2, 3].map(i => <SkKpi key={i} className={i < 2 ? '!min-h-[155px]' : '!min-h-[137px] md:!min-h-[155px]'} />)}
-          <div className="col-span-2 md:col-span-4 p-4 rounded-lg border border-line bg-inset/50 space-y-3 min-h-[127px] md:min-h-[101px]">
-            <div className="flex justify-between"><SkLine width={140} size={11} /><SkLine width={90} size={11} /></div>
-            <Skeleton height={12} rounded="full" />
-            <div className="flex flex-wrap gap-x-6 gap-y-2">{[0, 1, 2, 3, 4].map(i => <Skeleton key={i} width={80} height={12} />)}</div>
-          </div>
+        <div className="ov-next-actions">
+          <SkControl width={168} height={38} />
         </div>
+      </section>
+      <ul className="ov-kpi-grid list-none m-0 p-0">
+        <li className="list-none">
+          <article className="ov-kpi-card h-full">
+            <div className="flex items-center justify-between gap-2">
+              <SkLine width={96} size={11} />
+              <Skeleton width={64} height={18} />
+            </div>
+            <div className="flex items-center justify-between gap-3 my-1">
+              <SkLine width={86} size={28} />
+              <Skeleton width={54} height={54} variant="circle" />
+            </div>
+            <div className="space-y-2">
+              <div className="flex gap-1.5"><Skeleton width={92} height={18} /><Skeleton width={80} height={18} /></div>
+              <SkLine width="64%" size={11} />
+              <div className="score-details !mt-2.5 !pt-2"><SkLine width={132} size={11} /></div>
+            </div>
+          </article>
+        </li>
+        {[1, 2, 3].map(i => (
+          <li key={i} className="ov-kpi-card list-none">
+            <div className="flex items-center justify-between gap-2">
+              <SkLine width={96} size={11} />
+              <Skeleton width={18} height={18} />
+            </div>
+            <div className="my-1">
+              <SkLine width={64} size={28} />
+            </div>
+            <div className="space-y-2">
+              {i >= 2 && <Skeleton height={8} rounded="full" />}
+              <SkLine width="78%" size={11} />
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="ov-pillars-grid">
+        {[0, 1, 2].map(i => (
+          <section key={i} className="ov-card space-y-4 min-h-[240px]">
+            <div className="ov-card-head">
+              <SkLine width={120} size={11} />
+              <SkLine width={72} size={11} />
+            </div>
+            <div className="space-y-3">
+              <SkLine width="88%" size={12} />
+              <Skeleton height={7} rounded="full" />
+              <SkLine width="76%" size={12} />
+              <Skeleton height={7} rounded="full" />
+              <SkLine width="82%" size={12} />
+              <Skeleton height={7} rounded="full" />
+            </div>
+          </section>
+        ))}
       </div>
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-7 p-5 rounded-lg border border-line bg-raised space-y-4 min-h-[183px] lg:min-h-[167px]"><SkLine width="40%" size={13} /><SkLine width="90%" size={12} /><SkLine width="70%" size={12} /></div>
-        <div className="lg:col-span-5 p-5 rounded-lg border border-line bg-raised space-y-4 min-h-[236px] lg:min-h-[184px]"><SkLine width="50%" size={13} /><SkLine width="85%" size={12} /><SkLine width="60%" size={12} /></div>
-      </div>
-      <div className="p-5 rounded-lg border border-line bg-raised">
-        <div className="flex items-center justify-between mb-4"><SkLine width={120} size={13} /><SkLine width={90} size={11} /></div>
+      <section className="ov-card">
+        <div className="ov-card-head">
+          <SkLine width={120} size={11} />
+          <SkLine width={88} size={11} />
+        </div>
         <SkTableRows columns={['Domain', 'Status', 'Progress', 'Score', 'Started', 'Action']} rows={3} framed={false} />
-      </div>
+      </section>
     </SkeletonRegion>
   );
 }
