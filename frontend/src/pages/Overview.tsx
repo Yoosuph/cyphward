@@ -95,6 +95,8 @@ export default function Overview() {
     () => readPageCache<PostureOverview>('overview:posture') ?? null,
   );
   const [postureGated, setPostureGated] = useState(false);
+  // True once a round of area reads has finished: an area still missing then failed, rather than loading.
+  const [secondarySettled, setSecondarySettled] = useState(false);
   const [grants, setGrants] = useState<ReviewerGrant[] | null>(
     () => readPageCache<ReviewerGrant[]>('overview:grants') ?? null,
   );
@@ -139,8 +141,11 @@ export default function Overview() {
   const beginInternalLoad = useRequestGuard();
 
   // The worst open internal findings, for Needs attention. Only asked for when the plan includes them.
+  const networkEntitled = Boolean(network?.entitled);
+  const networkOpen = network?.summary.open_findings ?? 0;
+  const networkLatestRun = network?.recent_runs?.[0]?.id ?? null;
   useEffect(() => {
-    if (!network || networkGated) return;
+    if (!networkEntitled || networkGated) return;
     const { ticket, isCurrent } = beginInternalLoad();
     listNetworkFindings({ status: 'open', limit: 5 })
       .then(res => {
@@ -149,12 +154,20 @@ export default function Overview() {
         writePageCache('overview:internal-findings', res.findings, ticket);
       })
       .catch(() => { /* fail-soft: the internal card still shows its counts */ });
-  }, [network, networkGated, beginInternalLoad]);
+  }, [networkEntitled, networkOpen, networkLatestRun, networkGated, beginInternalLoad]);
 
   // A dismissed next step stays hidden, per user and organisation, until the step itself changes.
   const dismissStorageKey =
     user?.id && activeOrganization?.id ? `cyphward.overview.dismissedStep.${user.id}.${activeOrganization.id}` : null;
-  const [dismissedStep, setDismissedStep] = useState<string | null>(null);
+  const readDismissed = (key: string | null) => {
+    if (!key) return null;
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  };
+  const [dismissedStep, setDismissedStep] = useState<string | null>(() => readDismissed(dismissStorageKey));
   useEffect(() => {
     if (!dismissStorageKey) return;
     try {
@@ -343,6 +356,7 @@ export default function Overview() {
       } finally {
         if (secId === secondaryRequestId.current) {
           secondaryInFlight.current = false;
+          if (isCurrent()) setSecondarySettled(true);
         }
       }
     },
@@ -547,9 +561,19 @@ export default function Overview() {
   ]);
 
   const nowMs = Date.now();
-  const internalShown = networkGated ? null : internalFindings;
+  // Before the area reads return (e.g. a cached revisit), a plan without Scale shows its locked cards straight away.
+  const scaleUnknownLocked = !planIncludesScaleModules(lastEffectivePlan.current ?? activeOrganization?.plan);
+  const networkLocked = networkGated || (!network && scaleUnknownLocked);
+  const postureLocked = postureGated || (!posture && scaleUnknownLocked);
+  const internalShown = networkLocked ? null : internalFindings;
   const attention = data
-    ? buildAttentionItems({ overview: data, posture: postureGated ? null : posture, internalFindings: internalShown, compliance })
+    ? buildAttentionItems({
+        overview: data,
+        network: networkLocked ? null : network,
+        posture: postureLocked ? null : posture,
+        internalFindings: internalShown,
+        compliance,
+      })
     : null;
   const stepVisible = nextStep && nextStepKey(nextStep) !== dismissedStep ? nextStep : null;
   const dismissStep = () => {
@@ -676,12 +700,13 @@ export default function Overview() {
         cards={buildAreaCards({
           overview: data,
           network,
-          networkGated,
+          networkGated: networkLocked,
           posture,
-          postureGated,
+          postureGated: postureLocked,
           compliance,
           grants: isOwner ? grants : null,
           nowMs,
+          settled: secondarySettled,
         })}
       />
 
@@ -690,8 +715,8 @@ export default function Overview() {
         <RecentActivityCard
           items={buildActivity({
             scans: data.recent_scans,
-            posture: postureGated ? null : posture,
-            network: networkGated ? null : network,
+            posture: postureLocked ? null : posture,
+            network: networkLocked ? null : network,
           })}
           nowMs={nowMs}
         />

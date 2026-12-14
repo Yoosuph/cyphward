@@ -249,7 +249,7 @@
 .ov-area-context { margin: auto 0 0; font-size: 12.5px; line-height: 1.4; color: var(--soft); overflow-wrap: anywhere; }
 .ov-area--locked { background: var(--bg); box-shadow: none; border-style: dashed; }
 .ov-area--locked .ov-figure, .ov-area--locked .ov-eyebrow { color: var(--soft); }
-.ov-area--loading .ov-figure { color: var(--line-strong); }
+.ov-area--loading .ov-figure, .ov-area--unavailable .ov-figure { color: var(--line-strong); }
 
 .ov-meter { display: flex; gap: 2px; block-size: 6px; }
 .ov-meter i { flex: 1; border-radius: 1px; background: var(--inset); box-shadow: inset 0 1px 1px rgba(var(--ink-rgb), 0.06); }

@@ -19,6 +19,7 @@ const SEVERITY_PILL: Record<AttentionSeverity, { text: string; tone: string }> =
   gap: { text: 'GAP', tone: 'neutral' },
   medium: { text: 'MED', tone: 'neutral' },
   low: { text: 'LOW', tone: 'neutral' },
+  todo: { text: 'TO DO', tone: 'neutral' },
 };
 
 export function NextStepStrip({
@@ -128,14 +129,15 @@ export function AreaCardGrid({ cards, data }: { cards: AreaCard[]; data: Overvie
           <li key={card.area}>
             <article
               className={`ov-area ov-area--${card.state}`}
+              aria-labelledby={id}
               aria-busy={card.state === 'loading' || undefined}
               data-tour={card.area === 'external' ? 'score' : undefined}
             >
-              <Link to={card.to} className="ov-area-body" aria-labelledby={id} aria-describedby={`${id}-ctx`}>
-                <span className="ov-area-top">
+              <Link to={card.to} className="ov-area-body">
+                <div className="ov-area-top">
                   <h2 id={id} className="ov-eyebrow">{card.label}</h2>
                   {card.badge ? <span className="ov-chip">{card.badge}</span> : <ArrowUpRight size={14} aria-hidden="true" />}
-                </span>
+                </div>
                 <span className="ov-area-figure">
                   <span className={`ov-figure${card.scoreFigure ? ' ring-num' : ''}`}>{card.figure}</span>
                   {card.unit && <span className="ov-unit">{card.unit}</span>}
@@ -151,7 +153,7 @@ export function AreaCardGrid({ cards, data }: { cards: AreaCard[]; data: Overvie
                 {card.notes?.map(note => (
                   <span key={note} className="ov-area-note">{note}</span>
                 ))}
-                <span id={`${id}-ctx`} className="ov-area-context">{card.context}</span>
+                <span className="ov-area-context">{card.context}</span>
               </Link>
               {card.area === 'external' && <ScoreCoverageDetails data={data} />}
             </article>

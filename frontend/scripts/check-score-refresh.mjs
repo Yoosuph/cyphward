@@ -42,6 +42,9 @@ try {
       scoring: { status: 'completed', scope: 'organization' },
     },
   };
+  // An old per-domain score from before the organisation model: the Scans page must tag it.
+  const legacyScan = { id: 'old-zero-score', domain: 'example.test', status: 'completed', score: 0,
+    created_at: '2026-10-01T00:00:00Z', completed_at: '2026-10-01T00:10:00Z', current_stage: 'completed', stage_progress: {} };
   let delayed;
   await page.setRequestInterception(true);
   page.on('request', request => {
@@ -51,7 +54,7 @@ try {
       let status = 200;
       if (url.pathname.endsWith('/auth/bootstrap')) body = { user, email_verified: true, memberships: [{ org, role, domains: [domain] }] };
       else if (url.pathname.endsWith('/domains')) body = [domain];
-      else if (url.pathname.endsWith('/scans')) body = [partialScan];
+      else if (url.pathname.endsWith('/scans')) body = [partialScan, legacyScan];
       else if (url.pathname.endsWith('/scans/partial-scan')) body = {
         scan: partialScan, raw_results: [{ stage: 'nuclei', raw_data: {
           attempted_hosts: ['example.test', 'www.example.test'],
@@ -144,6 +147,7 @@ try {
   await page.goto(`${origin}/scans`);
   await page.waitForFunction(() => document.body.textContent.includes('Completed with limited coverage'));
   await page.waitForFunction(() => document.body.textContent.includes('1 of 2 tool runs completed'));
+  assert.ok(await page.evaluate(() => document.body.textContent.includes('Legacy score')), 'Scans page tags the legacy per-domain score');
   await page.evaluate(() => [...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Review coverage').click());
   await page.waitForFunction(() => document.querySelector('.scan-checks-panel')?.open);
   assert.ok(await page.evaluate(() => document.body.textContent.includes('Failed') && document.body.textContent.includes('Skipped')));

@@ -573,7 +573,7 @@ export function formatRelativeAge(iso: string | null | undefined, nowMs = Date.n
 // ---- Balanced Overview (2026-12-14): every area weighted equally; urgency decides what stands out ----
 
 export type AreaKey = 'external' | 'internal' | 'cloud' | 'compliance';
-export type AttentionSeverity = 'critical' | 'high' | 'medium' | 'low' | 'gap';
+export type AttentionSeverity = 'critical' | 'high' | 'medium' | 'low' | 'gap' | 'todo';
 
 export interface AttentionItem {
   key: string;
@@ -584,7 +584,7 @@ export interface AttentionItem {
   to: string;
 }
 
-const ATTENTION_RANK: Record<AttentionSeverity, number> = { critical: 0, high: 1, gap: 2, medium: 3, low: 4 };
+const ATTENTION_RANK: Record<AttentionSeverity, number> = { critical: 0, high: 1, gap: 2, medium: 3, low: 4, todo: 5 };
 const AREA_RANK: Record<AreaKey, number> = { external: 0, cloud: 1, internal: 2, compliance: 3 };
 const ATTENTION_LIMIT = 5;
 
@@ -611,6 +611,7 @@ function toAttentionSeverity(raw: string | null | undefined): AttentionSeverity 
 
 export function buildAttentionItems(input: {
   overview: OverviewData;
+  network: NetworkScannerOverview | null;
   posture: PostureOverview | null;
   internalFindings: NetworkFinding[] | null;
   compliance: ComplianceOverview | null;
@@ -619,7 +620,8 @@ export function buildAttentionItems(input: {
 
   (input.overview.factors || []).forEach((f, i) => {
     if (f.type !== 'negative') return;
-    const severity = toAttentionSeverity(f.severity) ?? (f.severity ? null : severityFromImpact(f.impact));
+    const named = toAttentionSeverity(f.severity);
+    const severity = named ?? ((f.severity || '').toLowerCase() === 'info' ? null : severityFromImpact(f.impact));
     if (!severity) return;
     const pts = Math.abs(parseFloat(String(f.impact).replace(/[^0-9.\-]/g, '')) || 0);
     all.push({
@@ -648,18 +650,33 @@ export function buildAttentionItems(input: {
     all.push({ key: `internal:${f.id}`, area: 'internal', severity, title: f.title, detail: f.port ? `${host}:${f.port}` : host, to: '/internal-security' });
   }
 
-  const gaps = (input.compliance?.groups || [])
-    .filter(g => !g.locked && g.counts.applicable > 0 && g.counts.with_evidence < g.counts.applicable)
-    .map((g, i) => ({ g, i, ratio: g.counts.with_evidence / g.counts.applicable }))
-    .sort((a, b) => a.ratio - b.ratio || a.i - b.i);
-  for (const { g } of gaps) {
+  // with_evidence = present + gap (compliance/mapping.py): a recorded gap is evidence of a problem, so gaps
+  // come from `gap`, and groups with only questions left come after the security items.
+  const groups = (input.compliance?.groups || []).filter(g => !g.locked && g.counts.applicable > 0);
+  const gapGroups = groups
+    .filter(g => g.counts.gap > 0)
+    .map((g, i) => ({ g, i }))
+    .sort((a, b) => b.g.counts.gap / b.g.counts.applicable - a.g.counts.gap / a.g.counts.applicable || b.g.counts.gap - a.g.counts.gap || a.i - b.i);
+  for (const { g } of gapGroups) {
     all.push({
       key: `compliance:${g.key}`,
       area: 'compliance',
       severity: 'gap',
       title: g.title,
-      detail: `${g.counts.with_evidence} of ${g.counts.applicable} ${g.counts.applicable === 1 ? 'requirement has' : 'requirements have'} evidence`,
+      detail: `${g.counts.gap} ${g.counts.gap === 1 ? 'gap' : 'gaps'} recorded · ${g.counts.present} of ${g.counts.applicable} present`,
       to: '/comply',
+    });
+  }
+  for (const g of groups) {
+    if (g.counts.gap > 0 || !g.counts.awaiting_input) continue;
+    const n = g.counts.awaiting_input;
+    all.push({
+      key: `compliance-input:${g.key}`,
+      area: 'compliance',
+      severity: 'todo',
+      title: g.title,
+      detail: `${n} ${n === 1 ? 'question' : 'questions'} to answer`,
+      to: '/comply?section=questions',
     });
   }
 
@@ -671,10 +688,26 @@ export function buildAttentionItems(input: {
       a.i - b.i)
     .map(x => x.item);
 
+  // The lists behind the rows are shortened (score factors are capped, internal findings are the top few), so the
+  // headline and "Showing N of M" count from each area's full counts.
+  const c = input.overview.counts;
+  const net = input.network?.summary;
+  const cloudFails = (input.posture?.checks || []).filter(ch => ch.status === 'fail');
+  const cloudUrgent = cloudFails.filter(ch => ch.severity === 'critical' || ch.severity === 'high').length;
+  const internalList = input.internalFindings || [];
+  const internalUrgent = net
+    ? (net.critical_findings || 0) + (net.high_findings || 0)
+    : internalList.filter(f => f.severity === 'critical' || f.severity === 'high').length;
+  const internalTotal = net ? net.open_findings || 0 : internalList.length;
+  const externalOpen = (c?.critical || 0) + (c?.high || 0) + (c?.medium || 0) + (c?.low || 0);
+  const externalListed = all.filter(i => i.area === 'external').length;
+  const complianceRows = all.filter(i => i.area === 'compliance').length;
+
   return {
     items: ordered.slice(0, ATTENTION_LIMIT),
-    total: ordered.length,
-    urgent: ordered.filter(i => i.severity === 'critical' || i.severity === 'high').length,
+    total: Math.max(externalOpen, externalListed) + Math.max(internalTotal, internalList.length) + cloudFails.length + complianceRows,
+    urgent: Math.max((c?.critical || 0) + (c?.high || 0), all.filter(i => i.area === 'external' && (i.severity === 'critical' || i.severity === 'high')).length)
+      + internalUrgent + cloudUrgent,
   };
 }
 
@@ -759,7 +792,7 @@ export function buildActivity(
     .map(x => x.item);
 }
 
-export type AreaCardState = 'ready' | 'empty' | 'locked' | 'loading';
+export type AreaCardState = 'ready' | 'empty' | 'locked' | 'loading' | 'unavailable';
 export type PillTone = 'ok' | 'warn' | 'bad' | 'neutral';
 
 export interface AreaCard {
@@ -790,8 +823,13 @@ export function buildAreaCards(input: {
   compliance: ComplianceOverview | null;
   grants: ReviewerGrant[] | null;
   nowMs?: number;
+  /** True once the area reads have finished: a still-missing area failed to load rather than loading. */
+  settled?: boolean;
 }): AreaCard[] {
   const nowMs = input.nowMs ?? Date.now();
+  const pending = (area: AreaKey, label: string, to: string): AreaCard => input.settled
+    ? { area, label, state: 'unavailable', figure: '—', context: "Couldn't load right now", to }
+    : { area, label, state: 'loading', figure: '—', context: 'Loading', to };
   const o = input.overview;
   const cards: AreaCard[] = [];
 
@@ -808,12 +846,12 @@ export function buildAreaCards(input: {
     });
   } else {
     const c = o.counts;
-    const open = (c.critical || 0) + (c.high || 0) + (c.medium || 0) + (c.low || 0);
+    const open = c.total_findings ?? (c.critical || 0) + (c.high || 0) + (c.medium || 0) + (c.low || 0);
     const trend = typeof o.trend === 'number' && o.assessed && o.trend !== 0 ? o.trend : null;
     const notes = [`${o.posture_label}${grade && o.scope_label?.trim() ? ' · within declared scope' : ''}`];
     if (!grade && coverageLine) notes.push(coverageLine);
     cards.push({
-      area: 'external', label: 'EXTERNAL', state: 'ready', badge, figure: (o.score as number).toFixed(1), unit: '/100', scoreFigure: true,
+      area: 'external', label: 'EXTERNAL', state: 'ready', badge, figure: (o.score as number).toFixed(1), unit: `/${o.max_score ?? 100}`, scoreFigure: true,
       pill: trend == null ? undefined : { text: `${trend > 0 ? '▲ +' : '▼ '}${trend.toFixed(1)} pts this week`, tone: trend > 0 ? 'ok' : 'bad' },
       notes, context: `${c.critical || 0} critical · ${open} open ${open === 1 ? 'issue' : 'issues'}`, to: '/findings',
     });
@@ -824,7 +862,7 @@ export function buildAreaCards(input: {
   if (input.networkGated) {
     cards.push({ area: 'internal', label: 'INTERNAL', state: 'locked', figure: '—', context: 'On Scale', lockedPlan: 'Scale', to: '/internal-security' });
   } else if (!net) {
-    cards.push({ area: 'internal', label: 'INTERNAL', state: 'loading', figure: '—', context: 'Loading', to: '/internal-security' });
+    cards.push(pending('internal', 'INTERNAL', '/internal-security'));
   } else if (!net.summary.sensors_total) {
     cards.push({ area: 'internal', label: 'INTERNAL', state: 'empty', figure: '—', pill: { text: 'SET UP', tone: 'neutral' }, context: 'No sensor set up yet', to: '/internal-security' });
   } else {
@@ -836,7 +874,7 @@ export function buildAreaCards(input: {
     const last = latestInternalScan(net).completedAt;
     cards.push({
       area: 'internal', label: 'INTERNAL', state: 'ready', figure: String(open), unit: open === 1 ? 'issue' : 'issues', pill,
-      context: `${s.sensors_online} of ${s.sensors_total} ${s.sensors_total === 1 ? 'sensor' : 'sensors'} online · last run ${formatRelativeAge(last, nowMs).toLowerCase()}`,
+      context: `${s.sensors_online} of ${s.sensors_total} ${s.sensors_total === 1 ? 'sensor' : 'sensors'} online · ${last ? `last run ${relativeAgeInline(last, nowMs)}` : 'no completed run yet'}`,
       to: '/internal-security',
     });
   }
@@ -846,7 +884,7 @@ export function buildAreaCards(input: {
   if (input.postureGated) {
     cards.push({ area: 'cloud', label: 'CLOUD', state: 'locked', figure: '—', context: 'On Scale', lockedPlan: 'Scale', to: '/cloud-security' });
   } else if (!posture) {
-    cards.push({ area: 'cloud', label: 'CLOUD', state: 'loading', figure: '—', context: 'Loading', to: '/cloud-security' });
+    cards.push(pending('cloud', 'CLOUD', '/cloud-security'));
   } else if (!posture.summary.active_connections) {
     cards.push({ area: 'cloud', label: 'CLOUD', state: 'empty', figure: '—', pill: { text: 'CONNECT', tone: 'neutral' }, context: 'No cloud account connected', to: '/cloud-security' });
   } else {
@@ -859,7 +897,7 @@ export function buildAreaCards(input: {
     }
     const parts = [...byProvider.entries()].map(([p, e]) => `${providerLabel(p)} ${e.pass}/${e.pass + e.fail}`);
     const { pass, fail } = posture.summary;
-    const age = formatRelativeAge(latestCloudCheckTime(posture), nowMs).toLowerCase();
+    const age = relativeAgeInline(latestCloudCheckTime(posture), nowMs);
     const checked = [...byProvider.values()].reduce((n, e) => n + e.pass + e.fail, 0);
     // Per-provider figures only when the check list is the whole picture the summary counts.
     const context = parts.length && checked === pass + fail ? `${parts.join(' · ')} passing`
@@ -872,21 +910,24 @@ export function buildAreaCards(input: {
     });
   }
 
-  // Compliance
+  // Compliance: `present` is the good news; `gap` counts requirements recorded as gaps (with_evidence includes them).
   const comp = input.compliance;
   if (!comp) {
-    cards.push({ area: 'compliance', label: 'COMPLIANCE', state: 'loading', figure: '—', context: 'Loading', to: '/comply' });
+    cards.push(pending('compliance', 'COMPLIANCE', '/comply'));
   } else if (!comp.readiness.applicable) {
     cards.push({ area: 'compliance', label: 'COMPLIANCE', state: 'empty', figure: '—', pill: { text: 'START', tone: 'neutral' }, context: 'Answer the NDPA questions to begin', to: '/comply?section=questions' });
   } else {
     const r = comp.readiness;
-    const need = Math.max(0, r.applicable - r.with_evidence);
+    const open = (r.awaiting_input || 0) + (r.not_assessed || 0);
     const grant = summarizeReviewerGrant(input.grants, nowMs);
     cards.push({
-      area: 'compliance', label: 'COMPLIANCE', state: 'ready', figure: String(r.with_evidence), unit: `/${r.applicable}`,
-      meter: Math.round((r.with_evidence / r.applicable) * 100),
-      pill: need ? { text: `${need} NEED EVIDENCE`, tone: 'warn' } : { text: 'ALL HAVE EVIDENCE', tone: 'ok' },
-      context: grant ? grant.label : 'Requirements with evidence recorded',
+      area: 'compliance', label: 'COMPLIANCE', state: 'ready', figure: String(r.present), unit: `/${r.applicable} present`,
+      meter: Math.round((r.present / r.applicable) * 100),
+      pill: r.gap ? { text: `${r.gap} ${r.gap === 1 ? 'GAP' : 'GAPS'}`, tone: 'bad' }
+        : open ? { text: `${open} TO ANSWER`, tone: 'neutral' }
+        : { text: 'NO GAPS RECORDED', tone: 'ok' },
+      notes: [`${r.gap && open ? `${open} to answer · ` : ''}Not a legal verdict`],
+      context: grant ? grant.label : 'NDPA readiness from your answers and scans',
       to: '/comply',
     });
   }
@@ -894,7 +935,19 @@ export function buildAreaCards(input: {
   return cards;
 }
 
-/** Stable identity of a next step: dismissing hides it until the step's content changes. */
+/**
+ * Identity of a next step: dismissing hides it until the step's content changes. Stored in localStorage, so it is a
+ * short digest rather than the step text (which can name domains).
+ */
 export function nextStepKey(step: NextStepAction): string {
-  return `${step.mode}|${step.eyebrow}|${step.title}`;
+  const text = `${step.mode}|${step.eyebrow}|${step.title}`;
+  let h = 5381;
+  for (let i = 0; i < text.length; i += 1) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+  return `ns1-${h.toString(36)}`;
+}
+
+/** formatRelativeAge for use mid-sentence: "2h ago", "just now", but dates keep their capitals ("3 Nov"). */
+export function relativeAgeInline(iso: string | null | undefined, nowMs = Date.now()): string {
+  const text = formatRelativeAge(iso, nowMs);
+  return /ago$|^Just now$|^Not run yet$/.test(text) ? text.toLowerCase() : text;
 }

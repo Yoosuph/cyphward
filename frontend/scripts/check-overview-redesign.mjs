@@ -226,6 +226,8 @@ try {
       const widths = await page.$$eval(".ov-area", els => els.map(e => Math.round(e.getBoundingClientRect().width)));
       assert.ok(Math.max(...widths) - Math.min(...widths) <= 2, `Scale ${theme} ${label}: area cards share one width ${widths}`);
       assert.ok(text.includes("72") && text.includes("2 critical · 14 open issues"), `Scale ${theme} ${label}: external card`);
+      const extLink = await page.$eval(".ov-area .ov-area-body", el => ({ labelledby: el.getAttribute("aria-labelledby"), text: el.textContent }));
+      assert.ok(!extLink.labelledby && extLink.text.includes("72.0") && extLink.text.includes("B RATING"), `Scale ${theme} ${label}: card link reads its figures`);
       assert.ok(!text.includes("Network & DNS"), `Scale ${theme} ${label}: score areas moved off the Overview`);
       assert.ok(text.includes("DPCO reviewer access · ends in 12 days"), `Scale ${theme} ${label}: shows DPCO reviewer countdown`);
       assert.ok(text.includes("2 of 2 sensors online"), `Scale ${theme} ${label}: internal card`);
@@ -280,6 +282,21 @@ try {
       assert.equal(await page.$$eval(".ov-area--locked", els => els.length), 2, `Starter ${label}: internal and cloud cards locked`);
       assert.ok(text.includes("On Scale"), `Starter ${label}: locked cards name the plan`);
       assert.equal(starterCalledFindings, false, `Starter ${label}: never asks for internal findings`);
+      if (label === "1440") {
+        await page.click('a[href="/findings"]');
+        await settle(page, 400);
+        await page.evaluate(() => {
+          window.__sawLoadingCard = false;
+          new MutationObserver(() => {
+            if (document.querySelector(".ov-area--loading")) window.__sawLoadingCard = true;
+          }).observe(document.body, { childList: true, subtree: true, attributes: true });
+        });
+        await page.click('a[href="/overview"]');
+        await page.waitForSelector(".ov-area", { timeout: 1500 });
+        await settle(page, 600);
+        assert.equal(await page.evaluate(() => window.__sawLoadingCard), false, "Starter revisit shows locked cards at once, never Loading");
+        assert.equal(await page.$$eval(".ov-area--locked", els => els.length), 2, "Starter revisit keeps cards locked");
+      }
       await checkCardInternalOverflow(page, `starter light ${label}`);
       if (width <= 900) await checkOverviewTouchTargets(page, `starter light ${label}`);
       const r = await audit(page, { mobile: width < 768, tabStops: 0 });
