@@ -205,6 +205,8 @@ export interface ScoreFactorItem {
   label: string;
   scan_id?: string;
   assessed_at?: string;
+  severity?: 'critical' | 'high' | 'medium' | 'low' | 'info';
+  finding_id?: string;
 }
 
 export interface ScoreAssessment {
