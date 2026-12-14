@@ -311,7 +311,7 @@ const complianceB = (groups) => ({
   readiness: { with_evidence: 18, present: 0, gap: 2, awaiting_input: 0, not_assessed: 0, applicable: 30 }, groups, plan: "scale",
 });
 const postureB = (checks, connections = [{ id: "c1", provider: "aws", display_name: "Prod", status: "active", last_collected_at: "2026-12-14T09:00:00Z" }]) => ({
-  connections, summary: { pass: 16, fail: checks.filter(c => c.status === "fail").length, not_evaluated: 0, not_applicable: 0, total: 18, active_connections: connections.length }, checks,
+  connections, summary: { pass: checks.filter(c => c.status === "pass").length, fail: checks.filter(c => c.status === "fail").length, not_evaluated: 0, not_applicable: 0, total: checks.length, active_connections: connections.length }, checks,
 });
 
 test("attention list ranks across areas: critical, high, gap, medium, low; top 5 with full total", () => {
@@ -368,7 +368,7 @@ test("activity merges scans, cloud collection and sensor runs newest first", () 
 
 test("area cards: always four, equal anatomy, locked/empty/loading/ready states", () => {
   const ready = m.buildAreaCards({
-    overview: baseOverview({ counts: { total_assets: 1, total_findings: 14, critical: 2, high: 3, medium: 6, low: 3, info: 0 } }),
+    overview: baseOverview({ scope_label: "Within declared scope", counts: { total_assets: 1, total_findings: 14, critical: 2, high: 3, medium: 6, low: 3, info: 0 } }),
     network: { entitled: true, summary: { sensors_total: 1, sensors_online: 1, open_findings: 2, critical_findings: 0, high_findings: 1 }, sensors: [], recent_runs: [] },
     networkGated: false,
     posture: postureB([cloudCheck("S3 public", "high", "fail"), cloudCheck("Root MFA", "critical", "pass"), cloudCheck("Mail audit", "medium", "pass", "microsoft_365")]),
@@ -379,9 +379,11 @@ test("area cards: always four, equal anatomy, locked/empty/loading/ready states"
   });
   assert.deepEqual(ready.map(c => c.area), ["external", "internal", "cloud", "compliance"]);
   assert.deepEqual(ready.map(c => c.state), ["ready", "ready", "ready", "ready"]);
-  assert.equal(ready[0].figure, "72");
+  assert.equal(ready[0].figure, "72.0");
+  assert.equal(ready[0].badge, "B RATING");
+  assert.deepEqual(ready[0].notes, ["Fair · within declared scope"]);
   assert.equal(ready[0].context, "2 critical · 14 open issues");
-  assert.equal(ready[0].pill.text, "▲ 3 SINCE 5 DEC");
+  assert.equal(ready[0].pill.text, "▲ +3.0 pts this week");
   assert.equal(ready[2].figure, "1");
   assert.match(ready[2].context, /AWS 1\/2 · Microsoft 365 1\/1 passing/);
   assert.equal(ready[3].figure, "18");
@@ -392,6 +394,10 @@ test("area cards: always four, equal anatomy, locked/empty/loading/ready states"
 
   const starter = m.buildAreaCards({ overview: baseOverview({ assessed: false, score: null }), network: null, networkGated: true, posture: null, postureGated: true, compliance: null, grants: null, nowMs: nowB });
   assert.deepEqual(starter.map(c => c.state), ["empty", "locked", "locked", "loading"]);
+  assert.equal(starter[0].context, "Not enough evidence for a score yet.");
+  const firstRun = m.buildAreaCards({ overview: baseOverview({ assessed: false, score: null, grade: null, assessment: null }), network: null, networkGated: true, posture: null, postureGated: true, compliance: null, grants: null, nowMs: nowB });
+  assert.equal(firstRun[0].context, "Run your first scan to get a score.");
+  assert.equal(firstRun[0].badge, "NO RATING");
   assert.equal(starter[1].lockedPlan, "Scale");
 
   const unset = m.buildAreaCards({
@@ -400,6 +406,16 @@ test("area cards: always four, equal anatomy, locked/empty/loading/ready states"
     posture: postureB([], []),
   });
   assert.deepEqual(unset.map(c => c.state), ["ready", "empty", "empty", "ready"]);
+
+  const summaryOnly = m.buildAreaCards({
+    overview: baseOverview(), network: null, networkGated: true, postureGated: false, compliance: null, grants: null, nowMs: nowB,
+    posture: { connections: [{ id: "c1", provider: "aws", status: "active", last_collected_at: "2026-12-14T11:00:00Z" }], checks: [],
+      summary: { pass: 41, fail: 4, not_evaluated: 0, not_applicable: 0, total: 45, active_connections: 1 } },
+  });
+  assert.equal(summaryOnly[2].figure, "4");
+  assert.equal(summaryOnly[2].context, "41 of 45 checks passing · 1h ago");
+  const quiet = m.buildActivity({ scans: [], network: null, posture: { connections: [{ id: "c9", provider: "microsoft_365", last_collected_at: "2026-12-14T11:00:00Z" }], checks: [], summary: {} } });
+  assert.equal(quiet[0].detail, "No checks evaluated yet");
 });
 
 test("next step key changes when the step's content changes", () => {

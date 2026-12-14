@@ -737,7 +737,7 @@ export function buildActivity(
       key: `cloud:${conn.id}:${conn.last_collected_at}`,
       area: 'cloud',
       title: `${providerLabel(conn.provider)} checks collected`,
-      detail: fail ? `${fail} failing · ${pass} passing` : `All ${pass} passing`,
+      detail: fail ? `${fail} failing · ${pass} passing` : pass ? `All ${pass} passing` : 'No checks evaluated yet',
       at: conn.last_collected_at,
       to: '/cloud-security',
     });
@@ -773,12 +773,12 @@ export interface AreaCard {
   to: string;
   meter?: number;
   lockedPlan?: string;
-}
-
-function shortDate(iso: string | null | undefined): string | null {
-  const ms = iso ? Date.parse(iso) : NaN;
-  if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }).toUpperCase();
+  /** Small top-right chip, e.g. the external rating. */
+  badge?: string;
+  /** Extra quiet lines under the figure. */
+  notes?: string[];
+  /** Marks the organisation score figure (`.ring-num`). */
+  scoreFigure?: boolean;
 }
 
 export function buildAreaCards(input: {
@@ -795,25 +795,27 @@ export function buildAreaCards(input: {
   const o = input.overview;
   const cards: AreaCard[] = [];
 
-  // External
-  if (!o.assessed || o.score == null) {
-    cards.push({ area: 'external', label: 'EXTERNAL', state: 'empty', figure: '—', pill: { text: 'NOT SCANNED', tone: 'neutral' }, context: 'No completed scan yet', to: '/scans' });
+  // External: keeps the score's honesty copy (rating only with declared scope, partial wording, one decimal).
+  const hasScore = typeof o.score === 'number' && Number.isFinite(o.score);
+  const grade = o.grade || null;
+  const coverageLine = o.domain_coverage_line?.trim() || null;
+  const badge = grade ? `${grade} RATING` : o.assessment?.coverage?.state === 'partial' ? 'PARTIAL' : 'NO RATING';
+  if (!hasScore) {
+    cards.push({
+      area: 'external', label: 'EXTERNAL', state: 'empty', badge, figure: '—', pill: { text: 'NO SCORE YET', tone: 'neutral' },
+      context: o.assessment ? 'Not enough evidence for a score yet.' : 'Run your first scan to get a score.',
+      notes: coverageLine ? [coverageLine] : undefined, to: '/scans',
+    });
   } else {
     const c = o.counts;
     const open = (c.critical || 0) + (c.high || 0) + (c.medium || 0) + (c.low || 0);
-    let pill: AreaCard['pill'];
-    const since = shortDate(o.trend_baseline_at);
-    if (typeof o.trend === 'number' && since) {
-      const t = Math.abs(o.trend);
-      pill = o.trend > 0 ? { text: `▲ ${t} SINCE ${since}`, tone: 'ok' }
-        : o.trend < 0 ? { text: `▼ ${t} SINCE ${since}`, tone: 'bad' }
-        : { text: `NO CHANGE SINCE ${since}`, tone: 'neutral' };
-    } else if (o.posture_label) {
-      pill = { text: o.posture_label.toUpperCase(), tone: o.status_color === 'ok' ? 'ok' : o.status_color === 'warn' ? 'warn' : o.status_color === 'accent' ? 'bad' : 'neutral' };
-    }
+    const trend = typeof o.trend === 'number' && o.assessed && o.trend !== 0 ? o.trend : null;
+    const notes = [`${o.posture_label}${grade && o.scope_label?.trim() ? ' · within declared scope' : ''}`];
+    if (!grade && coverageLine) notes.push(coverageLine);
     cards.push({
-      area: 'external', label: 'EXTERNAL', state: 'ready', figure: String(Math.round(o.score)), unit: '/100', pill,
-      context: `${c.critical || 0} critical · ${open} open ${open === 1 ? 'issue' : 'issues'}`, to: '/findings',
+      area: 'external', label: 'EXTERNAL', state: 'ready', badge, figure: (o.score as number).toFixed(1), unit: '/100', scoreFigure: true,
+      pill: trend == null ? undefined : { text: `${trend > 0 ? '▲ +' : '▼ '}${trend.toFixed(1)} pts this week`, tone: trend > 0 ? 'ok' : 'bad' },
+      notes, context: `${c.critical || 0} critical · ${open} open ${open === 1 ? 'issue' : 'issues'}`, to: '/findings',
     });
   }
 
@@ -856,12 +858,16 @@ export function buildAreaCards(input: {
       byProvider.set(c.provider, e);
     }
     const parts = [...byProvider.entries()].map(([p, e]) => `${providerLabel(p)} ${e.pass}/${e.pass + e.fail}`);
-    const fail = [...byProvider.values()].reduce((n, e) => n + e.fail, 0);
+    const { pass, fail } = posture.summary;
     const age = formatRelativeAge(latestCloudCheckTime(posture), nowMs).toLowerCase();
+    const checked = [...byProvider.values()].reduce((n, e) => n + e.pass + e.fail, 0);
+    // Per-provider figures only when the check list is the whole picture the summary counts.
+    const context = parts.length && checked === pass + fail ? `${parts.join(' · ')} passing`
+      : pass + fail ? `${pass} of ${pass + fail} checks passing` : 'No checks collected yet';
     cards.push({
       area: 'cloud', label: 'CLOUD', state: 'ready', figure: String(fail), unit: 'failing',
       pill: fail ? { text: 'NEEDS FIXING', tone: 'bad' } : { text: 'ALL PASSING', tone: 'ok' },
-      context: parts.length ? `${parts.join(' · ')} passing · ${age}` : `No checks collected yet`,
+      context: pass + fail ? `${context} · ${age}` : context,
       to: '/cloud-security',
     });
   }

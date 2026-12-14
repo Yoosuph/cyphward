@@ -83,10 +83,10 @@ export function FindingCardSk() {
 export function OverviewSkeleton() {
   const { organization } = useAuth();
   return (
-    <SkeletonRegion label="your overview" className="ov-page space-y-5">
+    <SkeletonRegion label="your overview" className="ov-page space-y-4">
       <PageHead
         title={organization?.name || 'Overview'}
-        note="Your security & NDPA posture."
+        note={<><SkLine width={190} size={13} /><SkLine width={230} size={13} /></>}
         actions={<><SkControl width={null} className="w-[125px] sm:w-[40px]" height={38} /><SkActions widths={[203, 120]} /></>}
       />
       <section className="ov-next-strip">
@@ -99,65 +99,34 @@ export function OverviewSkeleton() {
           <SkControl width={168} height={38} />
         </div>
       </section>
-      <ul className="ov-kpi-grid list-none m-0 p-0">
-        <li className="list-none">
-          <article className="ov-kpi-card h-full">
-            <div className="flex items-center justify-between gap-2">
-              <SkLine width={96} size={11} />
-              <Skeleton width={64} height={18} />
-            </div>
-            <div className="flex items-center justify-between gap-3 my-1">
-              <SkLine width={86} size={28} />
-              <Skeleton width={54} height={54} variant="circle" />
-            </div>
-            <div className="space-y-2">
-              <div className="flex gap-1.5"><Skeleton width={92} height={18} /><Skeleton width={80} height={18} /></div>
-              <SkLine width="64%" size={11} />
-              <div className="score-details !mt-2.5 !pt-2"><SkLine width={132} size={11} /></div>
-            </div>
-          </article>
-        </li>
-        {[1, 2, 3].map(i => (
-          <li key={i} className="ov-kpi-card list-none">
-            <div className="flex items-center justify-between gap-2">
-              <SkLine width={96} size={11} />
-              <Skeleton width={18} height={18} />
-            </div>
-            <div className="my-1">
-              <SkLine width={64} size={28} />
-            </div>
-            <div className="space-y-2">
-              {i >= 2 && <Skeleton height={8} rounded="full" />}
-              <SkLine width="78%" size={11} />
+      <ul className="ov-areas">
+        {[1, 2, 3, 4].map(i => (
+          <li key={i}>
+            <div className="ov-area">
+              <SkLine width={80} size={11} />
+              <SkLine width={64} size={30} />
+              <Skeleton width={96} height={18} />
+              <SkLine width="60%" size={12} />
+              <SkLine width="80%" size={12} />
+              <SkLine width="70%" size={12} />
+              {/* Phones: two-column cards wrap their context lines. */}
+              <SkLine width="50%" size={12} className="sm:hidden" />
             </div>
           </li>
         ))}
       </ul>
-      <div className="ov-pillars-grid">
-        {[0, 1, 2].map(i => (
-          <section key={i} className="ov-card space-y-4 min-h-[240px]">
-            <div className="ov-card-head">
-              <SkLine width={120} size={11} />
-              <SkLine width={72} size={11} />
-            </div>
-            <div className="space-y-3">
-              <SkLine width="88%" size={12} />
-              <Skeleton height={7} rounded="full" />
-              <SkLine width="76%" size={12} />
-              <Skeleton height={7} rounded="full" />
-              <SkLine width="82%" size={12} />
-              <Skeleton height={7} rounded="full" />
+      <div className="ov-columns">
+        {[5, 4].map(rows => (
+          <section key={rows} className="ov-panel">
+            <div className="ov-panel-head"><SkLine width={130} size={14} /></div>
+            <div className="ov-list">
+              {Array.from({ length: rows }, (_, i) => (
+                <div key={i} className="ov-act"><Skeleton width={28} height={28} /><SkLine width="70%" size={13} /><SkLine width={40} size={11} /></div>
+              ))}
             </div>
           </section>
         ))}
       </div>
-      <section className="ov-card">
-        <div className="ov-card-head">
-          <SkLine width={120} size={11} />
-          <SkLine width={88} size={11} />
-        </div>
-        <SkTableRows columns={['Domain', 'Status', 'Progress', 'Score', 'Started', 'Action']} rows={3} framed={false} />
-      </section>
     </SkeletonRegion>
   );
 }

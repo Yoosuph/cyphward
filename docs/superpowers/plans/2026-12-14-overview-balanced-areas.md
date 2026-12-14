@@ -66,7 +66,7 @@
 **Files:** `Overview.tsx`, `overview/OverviewSections.tsx` (replace `ExecutiveKpiGrid`, `ProductPillarGrid` and `RecentScansCard` with `AreaCardGrid`, `NeedsAttentionCard` and `RecentActivityCard`; add `onDismiss` to `NextStepStrip`), `overview/overview.css`, `components/skeletons/RouteSkeleton.tsx` (`OverviewSkeleton` shape).
 - `data` and `loading` start from `readPageCache('overview:data')`, and `writePageCache` runs after a successful load.
 - The root gets `content-fade-in` only when there was no cached copy at mount.
-- Internal findings: call `getNetworkFindings({ status: 'open', limit: 5 })` inside the secondary load, only when `network?.entitled`. Cache it under `overview:internal-findings`.
+- Internal findings: call `listNetworkFindings({ status: 'open', limit: 5 })` inside the secondary load, only when `network?.entitled`. Cache it under `overview:internal-findings`.
 - Dismiss: store in `localStorage` under the key `cyphward.overview.dismissedStep.<userId>.<orgId>`, using `nextStepKey(step)`.
 - [ ] Update `scripts/check-overview-redesign.mjs` to the new structure first:
   - 4 `.ov-area` cards and the `.ov-attention` / `.ov-activity` regions;

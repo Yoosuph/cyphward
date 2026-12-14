@@ -22,7 +22,7 @@ const checkAudit = (label, r) => {
 const checkCardInternalOverflow = async (page, label) => {
   const leaks = await page.evaluate(() => {
     const out = [];
-    for (const card of document.querySelectorAll(".ov-kpi-card, .ov-card")) {
+    for (const card of document.querySelectorAll(".ov-area, .ov-panel")) {
       const cr = card.getBoundingClientRect();
       for (const el of card.querySelectorAll("span, p, h2, h3, a, button, svg")) {
         const r = el.getBoundingClientRect();
@@ -82,7 +82,7 @@ const scaleOverview = {
     { name: "Exposure", score: 55, max: 100, pct: 55, status: "Needs attention" },
   ],
   factors: [
-    { label: "Missing DMARC policy on innovatech.ng", impact: "-15", type: "negative" },
+    { label: "Missing DMARC policy on innovatech.ng", impact: "60 risk pts", type: "negative", severity: "critical", finding_id: "f1" },
     { label: "Exposed admin port on staging host", impact: "-10", type: "negative" },
     { label: "TLS 1.3 & HSTS active on primary domain", impact: "+8", type: "positive" },
   ],
@@ -160,7 +160,16 @@ const scalePosture = {
     { id: "pc2", org_id: "c1-org", provider: "microsoft_365", display_name: "M365 Tenant", status: "active", last_collected_at: hoursAgo(1.2), last_tested_at: hoursAgo(1.2) },
   ],
   summary: { pass: 41, fail: 4, not_evaluated: 0, not_applicable: 2, total: 47, active_connections: 2 },
-  checks: [],
+  checks: [
+    { id: "ck1", connection_id: "pc1", provider: "aws", check_key: "s3_public", title: "S3 bucket allows public read", severity: "high", status: "fail", resources_failing: 2 },
+    { id: "ck2", connection_id: "pc1", provider: "aws", check_key: "root_mfa", title: "Root account MFA", severity: "critical", status: "pass", resources_failing: 0 },
+  ],
+};
+
+const internalFindings = {
+  findings: [{ id: "nf1", title: "SMB signing disabled", severity: "high", status: "open", host_ip: "192.168.1.20", port: 445 }],
+  total: 1,
+  counts: { critical: 0, high: 1, medium: 0, low: 0, info: 0 },
 };
 
 const activeGrants = {
@@ -199,6 +208,7 @@ try {
     if (p.endsWith("/compliance/overview")) return [200, complianceOverview("scale")];
     if (p.endsWith("/compliance/reviewer-grants")) return [200, activeGrants];
     if (p.endsWith("/network-scanner/overview")) return [200, scaleNetwork];
+    if (p.includes("/network-scanner/findings")) return [200, internalFindings];
     if (p.endsWith("/posture/overview")) return [200, scalePosture];
     return undefined;
   };
@@ -212,11 +222,19 @@ try {
       const text = await page.evaluate(() => document.body.innerText);
       assert.ok(text.includes("InnovaTech Ltd"), `Scale ${theme} ${label}: shows org name`);
       assert.ok(text.includes("Fix 2 critical external issues"), `Scale ${theme} ${label}: shows priority next step`);
-      assert.ok(text.includes("72.0"), `Scale ${theme} ${label}: shows score`);
-      assert.ok(text.includes("Network & DNS") && text.includes("Encryption"), `Scale ${theme} ${label}: shows external pillars`);
+      assert.equal(await page.$$eval(".ov-area", els => els.length), 4, `Scale ${theme} ${label}: four equal area cards`);
+      const widths = await page.$$eval(".ov-area", els => els.map(e => Math.round(e.getBoundingClientRect().width)));
+      assert.ok(Math.max(...widths) - Math.min(...widths) <= 2, `Scale ${theme} ${label}: area cards share one width ${widths}`);
+      assert.ok(text.includes("72") && text.includes("2 critical · 14 open issues"), `Scale ${theme} ${label}: external card`);
+      assert.ok(!text.includes("Network & DNS"), `Scale ${theme} ${label}: score areas moved off the Overview`);
       assert.ok(text.includes("DPCO reviewer access · ends in 12 days"), `Scale ${theme} ${label}: shows DPCO reviewer countdown`);
-      assert.ok(text.includes("2 sensors online") && text.includes("18 live hosts"), `Scale ${theme} ${label}: shows internal sensor data`);
-      assert.ok(text.includes("41 passing · 4 failing checks"), `Scale ${theme} ${label}: shows cloud security data`);
+      assert.ok(text.includes("2 of 2 sensors online"), `Scale ${theme} ${label}: internal card`);
+      assert.ok(text.includes("NEEDS FIXING"), `Scale ${theme} ${label}: cloud card`);
+      const attention = await page.$eval(".ov-attention", el => el.innerText);
+      assert.ok(attention.includes("S3 bucket allows public read") && attention.includes("SMB signing disabled") && attention.includes("Missing DMARC policy"),
+        `Scale ${theme} ${label}: needs attention mixes cloud, internal and external`);
+      const activity = await page.$eval(".ov-activity", el => el.innerText);
+      assert.ok(activity.includes("api.innovatech.ng") && activity.includes("AWS checks collected"), `Scale ${theme} ${label}: activity spans areas`);
 
       if (shotsDir && (label === "1440" || label === "390")) {
         await page.screenshot({
@@ -232,6 +250,7 @@ try {
     await close();
   }
 
+  let starterCalledFindings = false;
   // 2. Starter / lapsed subscription: backend returns 403 for network-scanner, posture, and reviewer-grants.
   h.state.route = (p) => {
     if (p.endsWith("/auth/bootstrap")) {
@@ -248,6 +267,7 @@ try {
     if (p.endsWith("/network-scanner/overview")) return [403, { detail: "Scale plan required" }];
     if (p.endsWith("/posture/overview")) return [403, { detail: "Scale plan required" }];
     if (p.endsWith("/compliance/reviewer-grants")) return [403, { detail: "Growth plan required" }];
+    if (p.includes("/network-scanner/findings")) { starterCalledFindings = true; return [403, { detail: "Scale plan required" }]; }
     return undefined;
   };
   {
@@ -257,9 +277,9 @@ try {
       await page.goto(`${h.origin}/overview`, { waitUntil: "domcontentloaded" });
       await settle(page, 600);
       const text = await page.evaluate(() => document.body.innerText);
-      assert.ok(text.includes("Growth plan"), `Starter ${label}: shows Growth plan note`);
-      assert.ok(text.includes("Included on Scale"), `Starter ${label}: shows Scale plan notes`);
-      assert.ok(text.includes("Across 1 domain"), `Starter ${label}: singular domain grammar`);
+      assert.equal(await page.$$eval(".ov-area--locked", els => els.length), 2, `Starter ${label}: internal and cloud cards locked`);
+      assert.ok(text.includes("On Scale"), `Starter ${label}: locked cards name the plan`);
+      assert.equal(starterCalledFindings, false, `Starter ${label}: never asks for internal findings`);
       await checkCardInternalOverflow(page, `starter light ${label}`);
       if (width <= 900) await checkOverviewTouchTargets(page, `starter light ${label}`);
       const r = await audit(page, { mobile: width < 768, tabStops: 0 });
@@ -325,7 +345,7 @@ try {
     await page.setViewport({ width: 1440, height: 900 });
     const t0 = Date.now();
     await page.goto(`${h.origin}/overview`, { waitUntil: "domcontentloaded" });
-    await page.waitForSelector(".ring-num", { timeout: 1400 });
+    await page.waitForSelector(".ov-area", { timeout: 1400 });
     const elapsed = Date.now() - t0;
     assert.ok(elapsed < 1500, `Primary Overview rendered in ${elapsed}ms without waiting 2s for slow secondary`);
     assert.deepEqual(errors, [], "No page errors during slow secondary load");
@@ -359,9 +379,62 @@ try {
     await page.goto(`${h.origin}/overview`, { waitUntil: "domcontentloaded" });
     await settle(page, 700);
     const text = await page.evaluate(() => document.body.innerText);
-    assert.ok(text.includes("2 sensors online") && text.includes("41 passing · 4 failing checks"), "Subscription-upgraded Scale org unlocks Internal & Cloud");
+    assert.ok(text.includes("2 of 2 sensors online") && text.includes("NEEDS FIXING"), "Subscription-upgraded Scale org unlocks Internal & Cloud");
     assert.equal(upgradeNetCalls, 1, "Subscription-upgraded Scale org does not refetch-loop");
     assert.deepEqual(errors, [], "No page errors on plan-mismatch upgrade");
+    await close();
+  }
+
+  // 6. Dismissable next step, and a cached revisit renders with no skeleton and no fade.
+  h.state.route = (p) => {
+    if (p.endsWith("/auth/bootstrap")) {
+      return [200, {
+        user: { id: "u1", email: "yusuf@innovatech.ng", full_name: "Yusuf Lawan" },
+        email_verified: true,
+        memberships: [{ org: scaleOverview.organization, role: "owner", domains: [{ id: "d1", org_id: "c1-org", domain: "innovatech.ng", verification_status: "verified", created_at: hoursAgo(400) }] }],
+      }];
+    }
+    if (p.endsWith("/api/v1/overview")) return [200, scaleOverview];
+    if (p.endsWith("/compliance/overview")) return [200, complianceOverview("scale")];
+    if (p.endsWith("/compliance/reviewer-grants")) return [200, activeGrants];
+    if (p.endsWith("/network-scanner/overview")) return [200, scaleNetwork];
+    if (p.includes("/network-scanner/findings")) return [200, internalFindings];
+    if (p.endsWith("/posture/overview")) return [200, scalePosture];
+    return undefined;
+  };
+  {
+    const { page, errors, close } = await h.newPage({ theme: "light", signedIn: true });
+    await page.setViewport({ width: 1440, height: 900 });
+    await page.goto(`${h.origin}/overview`, { waitUntil: "domcontentloaded" });
+    await settle(page, 700);
+    assert.ok(await page.$(".ov-next-strip"), "Next step shows before dismissal");
+    await page.click('button[aria-label="Dismiss next step"]');
+    await settle(page, 200);
+    assert.equal(await page.$(".ov-next-strip"), null, "Dismissed next step hides");
+
+    // Leave and come back inside the app: the cached copy paints at once.
+    await page.click('a[href="/findings"]');
+    await settle(page, 500);
+    await page.evaluate(() => {
+      window.__sawSkeleton = false;
+      new MutationObserver(() => {
+        if (document.querySelector("main .skeleton, main [aria-busy='true'] .skeleton")) window.__sawSkeleton = true;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    await page.click('a[href="/overview"]');
+    await page.waitForSelector(".ov-area", { timeout: 1500 });
+    const firstPaint = await page.evaluate(() => ({
+      skeleton: window.__sawSkeleton ? 1 : 0,
+      areas: document.querySelectorAll(".ov-area").length,
+      fading: Boolean(document.querySelector(".ov-page.content-fade-in")),
+    }));
+    assert.deepEqual(firstPaint, { skeleton: 0, areas: 4, fading: false }, "Cached revisit paints with no skeleton and no fade");
+    assert.equal(await page.$(".ov-next-strip"), null, "Dismissed next step stays hidden on revisit");
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await settle(page, 700);
+    assert.equal(await page.$(".ov-next-strip"), null, "Dismissed next step stays hidden after reload");
+    assert.deepEqual(errors, [], "No page errors in dismissal and revisit");
     await close();
   }
 

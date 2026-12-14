@@ -82,9 +82,10 @@ try {
   await ringIs('38.5');
   // No comparable history: no weekly change is claimed.
   assert.ok(!await page.evaluate(() => document.body.textContent.includes('pts this week')));
-  assert.ok(await page.evaluate(() => document.body.textContent.includes('0/100')));
-  // Only the legacy-model row is tagged; current organisation scores carry no extra label.
-  assert.equal(await page.evaluate(() => document.body.textContent.split('Legacy score').length - 1), 1);
+  // The Overview no longer lists per-scan scores, so an old domain score (here 0) is never shown beside
+  // the organisation score; the Scans page keeps the legacy tag.
+  assert.ok(!await page.evaluate(() => document.body.textContent.includes('0/100')));
+  assert.equal(await page.evaluate(() => document.body.textContent.split('Legacy score').length - 1), 0);
 
   mode = 'failure';
   await refresh();
