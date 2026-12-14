@@ -304,8 +304,9 @@ const cloudCheck = (title, severity, status, provider = "aws", extra = {}) => ({
 });
 const netFinding = (title, severity, extra = {}) => ({ id: title, title, severity, status: "open", host_ip: "10.0.4.12", port: 445, ...extra });
 // with_evidence = present + gap (backend compliance/mapping.py readiness): a recorded gap is evidence of a problem.
-const group = (key, title, present, gap, applicable, { locked = false, awaiting = 0 } = {}) => ({
-  key, title, locked, requirement_count: applicable, requirements: [],
+const group = (key, title, present, gap, applicable, { locked = false, awaiting = 0, reason = "awaiting_customer_input" } = {}) => ({
+  key, title, locked, requirement_count: applicable,
+  requirements: Array.from({ length: awaiting }, (_, i) => ({ key: `${key}.${i}`, status: "awaiting_input", reason })),
   counts: { with_evidence: present + gap, present, gap, awaiting_input: awaiting, not_assessed: 0, applicable },
 });
 const complianceB = (groups, readiness = { with_evidence: 20, present: 18, gap: 2, awaiting_input: 10, not_assessed: 0, applicable: 30 }) => ({
@@ -336,12 +337,34 @@ test("attention list ranks across areas: critical, high, gap, medium, low, then 
 test("recorded gaps always reach the list; groups with only questions left rank last", () => {
   const { items, total } = m.buildAttentionItems({
     overview: baseOverview({ factors: [], counts: { total_assets: 0, total_findings: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 } }),
-    network: null, posture: null, internalFindings: null,
+    network: null, posture: null, internalFindings: null, fullCompliance: true,
     compliance: complianceB([group("todo", "Records", 0, 0, 4, { awaiting: 4 }), group("all-gaps", "Security measures", 0, 6, 6)]),
   });
   assert.deepEqual(items.map(i => [i.title, i.severity]), [["Security measures", "gap"], ["Records", "todo"]]);
   assert.equal(items[1].detail, "4 questions to answer");
+  assert.equal(items[1].to, "/comply?section=questions");
   assert.equal(total, 2);
+});
+
+test("only customer questions count as 'to answer', and only where the questionnaire is open", () => {
+  const groups = [
+    group("consent", "Cookie consent", 0, 0, 3, { awaiting: 3, reason: "check_not_available_yet" }),
+    group("internal", "Internal cloud and identity controls", 0, 0, 5, { awaiting: 5, reason: "no_internal_connection" }),
+    group("records", "Records", 1, 0, 3, { awaiting: 2 }),
+  ];
+  const readiness = { with_evidence: 1, present: 1, gap: 0, awaiting_input: 10, not_assessed: 1, applicable: 11 };
+  const base = { overview: baseOverview({ factors: [], counts: { total_assets: 0, total_findings: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 } }), network: null, posture: null, internalFindings: null };
+  const growth = m.buildAttentionItems({ ...base, compliance: complianceB(groups, readiness), fullCompliance: true });
+  assert.deepEqual(growth.items.map(i => [i.title, i.detail]), [["Records", "2 questions to answer"]]);
+  const starter = m.buildAttentionItems({ ...base, compliance: complianceB(groups, readiness), fullCompliance: false });
+  assert.equal(starter.items.length, 0);
+
+  const cardArgs = { overview: baseOverview(), network: null, networkGated: true, posture: null, postureGated: true, grants: null, nowMs: nowB, compliance: complianceB(groups, readiness) };
+  const g = m.buildAreaCards({ ...cardArgs, fullCompliance: true })[3];
+  assert.deepEqual(g.pill, { text: "2 TO ANSWER", tone: "neutral" });
+  const st = m.buildAreaCards({ ...cardArgs, fullCompliance: false })[3];
+  assert.deepEqual(st.pill, { text: "11 NOT CHECKED YET", tone: "neutral" });
+  assert.deepEqual(st.notes, ["Not a legal verdict"]);
 });
 
 test("headline totals come from full counts, not the shortened lists", () => {
@@ -354,6 +377,9 @@ test("headline totals come from full counts, not the shortened lists", () => {
     compliance: complianceB([group("g", "Breach response", 0, 2, 2)]),
   });
   assert.equal(r.urgent, 30 + 4 + 6 + 1 + 1);
+  const card = m.buildAreaCards({ overview: baseOverview({ counts: { total_assets: 1, total_findings: 41, critical: 30, high: 4, medium: 5, low: 2, info: 3 } }),
+    network: null, networkGated: true, posture: null, postureGated: true, compliance: null, grants: null, nowMs: nowB })[0];
+  assert.equal(card.context, "30 critical · 41 open issues", "card and headline share one basis: critical to low, no info");
   assert.equal(r.total, 41 + 9 + 2 + 1);
   assert.equal(r.items.length, 5);
 });
@@ -420,7 +446,7 @@ test("area cards: always four, equal anatomy, locked/empty/loading/ready states"
   assert.equal(ready[3].unit, "/30 present");
   assert.equal(ready[3].meter, 60);
   assert.deepEqual(ready[3].pill, { text: "2 GAPS", tone: "bad" });
-  assert.deepEqual(ready[3].notes, ["10 to answer · Not a legal verdict"]);
+  assert.deepEqual(ready[3].notes, ["Not a legal verdict"]);
   for (const c of ready) { checkCopy(`${c.label} ${c.context} ${c.pill?.text ?? ""}`); assert.ok(c.to.startsWith("/")); }
 
   const starter = m.buildAreaCards({ overview: baseOverview({ assessed: false, score: null }), network: null, networkGated: true, posture: null, postureGated: true, compliance: null, grants: null, nowMs: nowB });

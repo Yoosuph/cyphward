@@ -566,6 +566,10 @@ export default function Overview() {
   const networkLocked = networkGated || (!network && scaleUnknownLocked);
   const postureLocked = postureGated || (!posture && scaleUnknownLocked);
   const internalShown = networkLocked ? null : internalFindings;
+  const fullCompliance = hasFullComplianceAccess(
+    resolveEffectivePlan(lastEffectivePlan.current ?? activeOrganization?.plan, compliance),
+    compliance,
+  );
   const attention = data
     ? buildAttentionItems({
         overview: data,
@@ -573,6 +577,7 @@ export default function Overview() {
         posture: postureLocked ? null : posture,
         internalFindings: internalShown,
         compliance,
+        fullCompliance,
       })
     : null;
   const stepVisible = nextStep && nextStepKey(nextStep) !== dismissedStep ? nextStep : null;
@@ -706,6 +711,7 @@ export default function Overview() {
           compliance,
           grants: isOwner ? grants : null,
           nowMs,
+          fullCompliance,
           settled: secondarySettled,
         })}
       />

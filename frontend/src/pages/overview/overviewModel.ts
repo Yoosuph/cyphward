@@ -615,6 +615,8 @@ export function buildAttentionItems(input: {
   posture: PostureOverview | null;
   internalFindings: NetworkFinding[] | null;
   compliance: ComplianceOverview | null;
+  /** The questionnaire is open on this plan (Growth and up): only then are unanswered questions listed. */
+  fullCompliance?: boolean;
 }): { items: AttentionItem[]; total: number; urgent: number } {
   const all: AttentionItem[] = [];
 
@@ -667,9 +669,12 @@ export function buildAttentionItems(input: {
       to: '/comply',
     });
   }
-  for (const g of groups) {
-    if (g.counts.gap > 0 || !g.counts.awaiting_input) continue;
-    const n = g.counts.awaiting_input;
+  // awaiting_input also covers checks not built yet and internal controls with no cloud connection, which are not
+  // questions; only customer-answered requirements send someone to the questionnaire.
+  for (const g of input.fullCompliance ? groups : []) {
+    if (g.counts.gap > 0) continue;
+    const n = questionsToAnswer(g);
+    if (!n) continue;
     all.push({
       key: `compliance-input:${g.key}`,
       area: 'compliance',
@@ -709,6 +714,10 @@ export function buildAttentionItems(input: {
     urgent: Math.max((c?.critical || 0) + (c?.high || 0), all.filter(i => i.area === 'external' && (i.severity === 'critical' || i.severity === 'high')).length)
       + internalUrgent + cloudUrgent,
   };
+}
+
+function questionsToAnswer(group: ComplianceOverview['groups'][number]): number {
+  return (group.requirements || []).filter(r => r.status === 'awaiting_input' && r.reason === 'awaiting_customer_input').length;
 }
 
 export function attentionHeadline(urgent: number, total: number): string {
@@ -823,6 +832,8 @@ export function buildAreaCards(input: {
   compliance: ComplianceOverview | null;
   grants: ReviewerGrant[] | null;
   nowMs?: number;
+  /** The questionnaire is open on this plan (Growth and up). */
+  fullCompliance?: boolean;
   /** True once the area reads have finished: a still-missing area failed to load rather than loading. */
   settled?: boolean;
 }): AreaCard[] {
@@ -846,7 +857,8 @@ export function buildAreaCards(input: {
     });
   } else {
     const c = o.counts;
-    const open = c.total_findings ?? (c.critical || 0) + (c.high || 0) + (c.medium || 0) + (c.low || 0);
+    // Same basis as the headline: critical to low; informational findings are not issues.
+    const open = (c.critical || 0) + (c.high || 0) + (c.medium || 0) + (c.low || 0);
     const trend = typeof o.trend === 'number' && o.assessed && o.trend !== 0 ? o.trend : null;
     const notes = [`${o.posture_label}${grade && o.scope_label?.trim() ? ' · within declared scope' : ''}`];
     if (!grade && coverageLine) notes.push(coverageLine);
@@ -919,14 +931,18 @@ export function buildAreaCards(input: {
   } else {
     const r = comp.readiness;
     const open = (r.awaiting_input || 0) + (r.not_assessed || 0);
+    const questions = input.fullCompliance
+      ? comp.groups.filter(g => !g.locked).reduce((n, g) => n + questionsToAnswer(g), 0)
+      : 0;
     const grant = summarizeReviewerGrant(input.grants, nowMs);
     cards.push({
       area: 'compliance', label: 'COMPLIANCE', state: 'ready', figure: String(r.present), unit: `/${r.applicable} present`,
       meter: Math.round((r.present / r.applicable) * 100),
       pill: r.gap ? { text: `${r.gap} ${r.gap === 1 ? 'GAP' : 'GAPS'}`, tone: 'bad' }
-        : open ? { text: `${open} TO ANSWER`, tone: 'neutral' }
+        : questions ? { text: `${questions} TO ANSWER`, tone: 'neutral' }
+        : open ? { text: `${open} NOT CHECKED YET`, tone: 'neutral' }
         : { text: 'NO GAPS RECORDED', tone: 'ok' },
-      notes: [`${r.gap && open ? `${open} to answer · ` : ''}Not a legal verdict`],
+      notes: [`${r.gap && questions ? `${questions} to answer · ` : ''}Not a legal verdict`],
       context: grant ? grant.label : 'NDPA readiness from your answers and scans',
       to: '/comply',
     });
