@@ -1,11 +1,12 @@
 import type {
   ComplianceOverview,
+  NetworkFinding,
   NetworkScannerOverview,
   PostureOverview,
   ReviewerGrant,
   ReviewerGrantList,
 } from '../../lib/api';
-import type { Domain, OverviewData } from '../../types';
+import type { Domain, OverviewData, Scan } from '../../types';
 
 export type PlanTier = 'starter' | 'growth' | 'scale' | 'enterprise';
 
@@ -566,4 +567,328 @@ export function formatRelativeAge(iso: string | null | undefined, nowMs = Date.n
   const diffDays = Math.floor(diffHours / 24);
   if (diffDays < 14) return `${diffDays}d ago`;
   return new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}
+
+
+// ---- Balanced Overview (2026-12-14): every area weighted equally; urgency decides what stands out ----
+
+export type AreaKey = 'external' | 'internal' | 'cloud' | 'compliance';
+export type AttentionSeverity = 'critical' | 'high' | 'medium' | 'low' | 'gap';
+
+export interface AttentionItem {
+  key: string;
+  area: AreaKey;
+  severity: AttentionSeverity;
+  title: string;
+  detail: string;
+  to: string;
+}
+
+const ATTENTION_RANK: Record<AttentionSeverity, number> = { critical: 0, high: 1, gap: 2, medium: 3, low: 4 };
+const AREA_RANK: Record<AreaKey, number> = { external: 0, cloud: 1, internal: 2, compliance: 3 };
+const ATTENTION_LIMIT = 5;
+
+export const SCAN_STAGES = [
+  'discovery', 'dns', 'http', 'ports', 'tls', 'nuclei', 'security_checks', 'normalization', 'scoring', 'ai_analysis',
+] as const;
+
+const PROVIDER_LABEL: Record<string, string> = { aws: 'AWS', microsoft_365: 'Microsoft 365' };
+const providerLabel = (p: string) => PROVIDER_LABEL[p] ?? p;
+
+/** Severity from a factor's impact text ("60 risk pts"), for payloads from before factors carried severity. */
+export function severityFromImpact(impact: string): 'critical' | 'high' | 'medium' | 'low' {
+  const pts = Math.abs(parseFloat(String(impact).replace(/[^0-9.\-]/g, '')) || 0);
+  if (pts >= 60) return 'critical';
+  if (pts >= 20) return 'high';
+  if (pts >= 5) return 'medium';
+  return 'low';
+}
+
+function toAttentionSeverity(raw: string | null | undefined): AttentionSeverity | null {
+  const v = (raw || '').toLowerCase();
+  return v === 'critical' || v === 'high' || v === 'medium' || v === 'low' ? v : null;
+}
+
+export function buildAttentionItems(input: {
+  overview: OverviewData;
+  posture: PostureOverview | null;
+  internalFindings: NetworkFinding[] | null;
+  compliance: ComplianceOverview | null;
+}): { items: AttentionItem[]; total: number; urgent: number } {
+  const all: AttentionItem[] = [];
+
+  (input.overview.factors || []).forEach((f, i) => {
+    if (f.type !== 'negative') return;
+    const severity = toAttentionSeverity(f.severity) ?? (f.severity ? null : severityFromImpact(f.impact));
+    if (!severity) return;
+    const pts = Math.abs(parseFloat(String(f.impact).replace(/[^0-9.\-]/g, '')) || 0);
+    all.push({
+      key: `external:${f.finding_id ?? i}`,
+      area: 'external',
+      severity,
+      title: f.label,
+      detail: pts ? `${pts} risk points` : 'External scan',
+      to: '/findings',
+    });
+  });
+
+  for (const c of input.posture?.checks || []) {
+    if (c.status !== 'fail') continue;
+    const severity = toAttentionSeverity(c.severity);
+    if (!severity) continue;
+    const resources = c.resources_failing ? ` · ${c.resources_failing} ${c.resources_failing === 1 ? 'resource' : 'resources'}` : '';
+    all.push({ key: `cloud:${c.id}`, area: 'cloud', severity, title: c.title, detail: `${providerLabel(c.provider)}${resources}`, to: '/cloud-security' });
+  }
+
+  for (const f of input.internalFindings || []) {
+    if (f.status && f.status !== 'open') continue;
+    const severity = toAttentionSeverity(f.severity);
+    if (!severity) continue;
+    const host = f.hostname || f.host_ip;
+    all.push({ key: `internal:${f.id}`, area: 'internal', severity, title: f.title, detail: f.port ? `${host}:${f.port}` : host, to: '/internal-security' });
+  }
+
+  const gaps = (input.compliance?.groups || [])
+    .filter(g => !g.locked && g.counts.applicable > 0 && g.counts.with_evidence < g.counts.applicable)
+    .map((g, i) => ({ g, i, ratio: g.counts.with_evidence / g.counts.applicable }))
+    .sort((a, b) => a.ratio - b.ratio || a.i - b.i);
+  for (const { g } of gaps) {
+    all.push({
+      key: `compliance:${g.key}`,
+      area: 'compliance',
+      severity: 'gap',
+      title: g.title,
+      detail: `${g.counts.with_evidence} of ${g.counts.applicable} ${g.counts.applicable === 1 ? 'requirement has' : 'requirements have'} evidence`,
+      to: '/comply',
+    });
+  }
+
+  const ordered = all
+    .map((item, i) => ({ item, i }))
+    .sort((a, b) =>
+      ATTENTION_RANK[a.item.severity] - ATTENTION_RANK[b.item.severity] ||
+      AREA_RANK[a.item.area] - AREA_RANK[b.item.area] ||
+      a.i - b.i)
+    .map(x => x.item);
+
+  return {
+    items: ordered.slice(0, ATTENTION_LIMIT),
+    total: ordered.length,
+    urgent: ordered.filter(i => i.severity === 'critical' || i.severity === 'high').length,
+  };
+}
+
+export function attentionHeadline(urgent: number, total: number): string {
+  if (urgent > 0) return urgent === 1 ? '1 thing needs attention' : `${urgent} things need attention`;
+  if (total > 0) return `Nothing urgent · ${total} open ${total === 1 ? 'item' : 'items'}`;
+  return 'Nothing needs attention right now';
+}
+
+export interface ActivityItem {
+  key: string;
+  area: AreaKey;
+  title: string;
+  detail: string;
+  at: string;
+  progress?: number;
+  to: string;
+}
+
+function scanProgress(scan: Scan): number {
+  const stages = (scan.stage_progress || {}) as unknown as Record<string, { status?: string } | undefined>;
+  const done = SCAN_STAGES.filter(st => stages[st]?.status === 'completed').length;
+  return Math.round((done / SCAN_STAGES.length) * 100);
+}
+
+export function buildActivity(
+  input: { scans: Scan[] | null | undefined; posture: PostureOverview | null; network: NetworkScannerOverview | null },
+  limit = 5,
+): ActivityItem[] {
+  const out: ActivityItem[] = [];
+
+  for (const scan of input.scans || []) {
+    const domain = scan.domain || 'domain';
+    const live = scan.status === 'running' || scan.status === 'queued';
+    const at = live ? scan.started_at || scan.created_at : scan.completed_at || scan.started_at || scan.created_at;
+    if (!at) continue;
+    let title = `Scan completed · ${domain}`;
+    let detail = typeof scan.findings_discovered === 'number'
+      ? `${scan.findings_discovered} ${scan.findings_discovered === 1 ? 'issue' : 'issues'} found`
+      : 'Completed';
+    if (live) {
+      title = `Scan ${scan.status === 'queued' ? 'queued' : 'running'} · ${domain}`;
+      detail = scan.current_stage ? scan.current_stage.replace(/_/g, ' ') : 'Starting';
+    } else if (scan.status === 'failed') {
+      title = `Scan failed · ${domain}`;
+      detail = scan.failure?.message || 'Did not finish';
+    } else if (scan.status === 'cancelled') {
+      title = `Scan cancelled · ${domain}`;
+      detail = 'Stopped before it finished';
+    }
+    out.push({ key: `scan:${scan.id}`, area: 'external', title, detail, at, to: '/scans', ...(live ? { progress: scanProgress(scan) } : {}) });
+  }
+
+  for (const conn of input.posture?.connections || []) {
+    if (!conn.last_collected_at) continue;
+    const checks = (input.posture?.checks || []).filter(c => c.connection_id === conn.id);
+    const fail = checks.filter(c => c.status === 'fail').length;
+    const pass = checks.filter(c => c.status === 'pass').length;
+    out.push({
+      key: `cloud:${conn.id}:${conn.last_collected_at}`,
+      area: 'cloud',
+      title: `${providerLabel(conn.provider)} checks collected`,
+      detail: fail ? `${fail} failing · ${pass} passing` : `All ${pass} passing`,
+      at: conn.last_collected_at,
+      to: '/cloud-security',
+    });
+  }
+
+  for (const run of input.network?.recent_runs || []) {
+    const at = run.completed_at || run.started_at || run.requested_at;
+    if (!at) continue;
+    const detail = run.status === 'completed'
+      ? `${run.hosts_discovered} ${run.hosts_discovered === 1 ? 'host' : 'hosts'} found`
+      : run.status === 'running' || run.status === 'queued' ? 'Running' : run.status === 'failed' ? 'Failed' : 'Cancelled';
+    out.push({ key: `run:${run.id}`, area: 'internal', title: `Internal sensor run · ${run.sensor_name || 'sensor'}`, detail, at, to: '/internal-security' });
+  }
+
+  return out
+    .map((item, i) => ({ item, i, ms: Date.parse(item.at) || 0 }))
+    .sort((a, b) => b.ms - a.ms || a.i - b.i)
+    .slice(0, limit)
+    .map(x => x.item);
+}
+
+export type AreaCardState = 'ready' | 'empty' | 'locked' | 'loading';
+export type PillTone = 'ok' | 'warn' | 'bad' | 'neutral';
+
+export interface AreaCard {
+  area: AreaKey;
+  label: string;
+  state: AreaCardState;
+  figure: string;
+  unit?: string;
+  pill?: { text: string; tone: PillTone };
+  context: string;
+  to: string;
+  meter?: number;
+  lockedPlan?: string;
+}
+
+function shortDate(iso: string | null | undefined): string | null {
+  const ms = iso ? Date.parse(iso) : NaN;
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }).toUpperCase();
+}
+
+export function buildAreaCards(input: {
+  overview: OverviewData;
+  network: NetworkScannerOverview | null;
+  networkGated: boolean;
+  posture: PostureOverview | null;
+  postureGated: boolean;
+  compliance: ComplianceOverview | null;
+  grants: ReviewerGrant[] | null;
+  nowMs?: number;
+}): AreaCard[] {
+  const nowMs = input.nowMs ?? Date.now();
+  const o = input.overview;
+  const cards: AreaCard[] = [];
+
+  // External
+  if (!o.assessed || o.score == null) {
+    cards.push({ area: 'external', label: 'EXTERNAL', state: 'empty', figure: '—', pill: { text: 'NOT SCANNED', tone: 'neutral' }, context: 'No completed scan yet', to: '/scans' });
+  } else {
+    const c = o.counts;
+    const open = (c.critical || 0) + (c.high || 0) + (c.medium || 0) + (c.low || 0);
+    let pill: AreaCard['pill'];
+    const since = shortDate(o.trend_baseline_at);
+    if (typeof o.trend === 'number' && since) {
+      const t = Math.abs(o.trend);
+      pill = o.trend > 0 ? { text: `▲ ${t} SINCE ${since}`, tone: 'ok' }
+        : o.trend < 0 ? { text: `▼ ${t} SINCE ${since}`, tone: 'bad' }
+        : { text: `NO CHANGE SINCE ${since}`, tone: 'neutral' };
+    } else if (o.posture_label) {
+      pill = { text: o.posture_label.toUpperCase(), tone: o.status_color === 'ok' ? 'ok' : o.status_color === 'warn' ? 'warn' : o.status_color === 'accent' ? 'bad' : 'neutral' };
+    }
+    cards.push({
+      area: 'external', label: 'EXTERNAL', state: 'ready', figure: String(Math.round(o.score)), unit: '/100', pill,
+      context: `${c.critical || 0} critical · ${open} open ${open === 1 ? 'issue' : 'issues'}`, to: '/findings',
+    });
+  }
+
+  // Internal
+  const net = input.network;
+  if (input.networkGated) {
+    cards.push({ area: 'internal', label: 'INTERNAL', state: 'locked', figure: '—', context: 'On Scale', lockedPlan: 'Scale', to: '/internal-security' });
+  } else if (!net) {
+    cards.push({ area: 'internal', label: 'INTERNAL', state: 'loading', figure: '—', context: 'Loading', to: '/internal-security' });
+  } else if (!net.summary.sensors_total) {
+    cards.push({ area: 'internal', label: 'INTERNAL', state: 'empty', figure: '—', pill: { text: 'SET UP', tone: 'neutral' }, context: 'No sensor set up yet', to: '/internal-security' });
+  } else {
+    const s = net.summary;
+    const open = s.open_findings || 0;
+    const pill: AreaCard['pill'] = s.critical_findings ? { text: `${s.critical_findings} CRITICAL`, tone: 'bad' }
+      : s.high_findings ? { text: `${s.high_findings} HIGH`, tone: 'warn' }
+      : open ? { text: 'OPEN', tone: 'neutral' } : { text: 'NONE OPEN', tone: 'ok' };
+    const last = latestInternalScan(net).completedAt;
+    cards.push({
+      area: 'internal', label: 'INTERNAL', state: 'ready', figure: String(open), unit: open === 1 ? 'issue' : 'issues', pill,
+      context: `${s.sensors_online} of ${s.sensors_total} ${s.sensors_total === 1 ? 'sensor' : 'sensors'} online · last run ${formatRelativeAge(last, nowMs).toLowerCase()}`,
+      to: '/internal-security',
+    });
+  }
+
+  // Cloud
+  const posture = input.posture;
+  if (input.postureGated) {
+    cards.push({ area: 'cloud', label: 'CLOUD', state: 'locked', figure: '—', context: 'On Scale', lockedPlan: 'Scale', to: '/cloud-security' });
+  } else if (!posture) {
+    cards.push({ area: 'cloud', label: 'CLOUD', state: 'loading', figure: '—', context: 'Loading', to: '/cloud-security' });
+  } else if (!posture.summary.active_connections) {
+    cards.push({ area: 'cloud', label: 'CLOUD', state: 'empty', figure: '—', pill: { text: 'CONNECT', tone: 'neutral' }, context: 'No cloud account connected', to: '/cloud-security' });
+  } else {
+    const byProvider = new Map<string, { pass: number; fail: number }>();
+    for (const c of posture.checks || []) {
+      if (c.status !== 'pass' && c.status !== 'fail') continue;
+      const e = byProvider.get(c.provider) ?? { pass: 0, fail: 0 };
+      e[c.status] += 1;
+      byProvider.set(c.provider, e);
+    }
+    const parts = [...byProvider.entries()].map(([p, e]) => `${providerLabel(p)} ${e.pass}/${e.pass + e.fail}`);
+    const fail = [...byProvider.values()].reduce((n, e) => n + e.fail, 0);
+    const age = formatRelativeAge(latestCloudCheckTime(posture), nowMs).toLowerCase();
+    cards.push({
+      area: 'cloud', label: 'CLOUD', state: 'ready', figure: String(fail), unit: 'failing',
+      pill: fail ? { text: 'NEEDS FIXING', tone: 'bad' } : { text: 'ALL PASSING', tone: 'ok' },
+      context: parts.length ? `${parts.join(' · ')} passing · ${age}` : `No checks collected yet`,
+      to: '/cloud-security',
+    });
+  }
+
+  // Compliance
+  const comp = input.compliance;
+  if (!comp) {
+    cards.push({ area: 'compliance', label: 'COMPLIANCE', state: 'loading', figure: '—', context: 'Loading', to: '/comply' });
+  } else if (!comp.readiness.applicable) {
+    cards.push({ area: 'compliance', label: 'COMPLIANCE', state: 'empty', figure: '—', pill: { text: 'START', tone: 'neutral' }, context: 'Answer the NDPA questions to begin', to: '/comply?section=questions' });
+  } else {
+    const r = comp.readiness;
+    const need = Math.max(0, r.applicable - r.with_evidence);
+    const grant = summarizeReviewerGrant(input.grants, nowMs);
+    cards.push({
+      area: 'compliance', label: 'COMPLIANCE', state: 'ready', figure: String(r.with_evidence), unit: `/${r.applicable}`,
+      meter: Math.round((r.with_evidence / r.applicable) * 100),
+      pill: need ? { text: `${need} NEED EVIDENCE`, tone: 'warn' } : { text: 'ALL HAVE EVIDENCE', tone: 'ok' },
+      context: grant ? grant.label : 'Requirements with evidence recorded',
+      to: '/comply',
+    });
+  }
+
+  return cards;
+}
+
+/** Stable identity of a next step: dismissing hides it until the step's content changes. */
+export function nextStepKey(step: NextStepAction): string {
+  return `${step.mode}|${step.eyebrow}|${step.title}`;
 }

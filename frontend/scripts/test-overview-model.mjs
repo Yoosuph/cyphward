@@ -296,4 +296,117 @@ test("reviewer grant summary, failed internal runs, and relative timestamps", ()
   assert.equal(m.formatRelativeAge(null, now), "Not run yet");
 });
 
+// ---- Balanced Overview (2026-12-14): area cards, unified attention, activity, dismissable next step ----
+const nowB = Date.parse("2026-12-14T12:00:00Z");
+const factor = (label, severity, pts, extra = {}) => ({ label, impact: `${pts} risk pts`, type: "negative", severity, ...extra });
+const cloudCheck = (title, severity, status, provider = "aws", extra = {}) => ({
+  id: title, connection_id: "c1", provider, title, severity, status, resources_failing: 2, check_key: title, ...extra,
+});
+const netFinding = (title, severity, extra = {}) => ({ id: title, title, severity, status: "open", host_ip: "10.0.4.12", port: 445, ...extra });
+const group = (key, title, withEvidence, applicable, locked = false) => ({
+  key, title, locked, requirement_count: applicable, requirements: [],
+  counts: { with_evidence: withEvidence, present: 0, gap: 0, awaiting_input: 0, not_assessed: 0, applicable },
+});
+const complianceB = (groups) => ({
+  readiness: { with_evidence: 18, present: 0, gap: 2, awaiting_input: 0, not_assessed: 0, applicable: 30 }, groups, plan: "scale",
+});
+const postureB = (checks, connections = [{ id: "c1", provider: "aws", display_name: "Prod", status: "active", last_collected_at: "2026-12-14T09:00:00Z" }]) => ({
+  connections, summary: { pass: 16, fail: checks.filter(c => c.status === "fail").length, not_evaluated: 0, not_applicable: 0, total: 18, active_connections: connections.length }, checks,
+});
+
+test("attention list ranks across areas: critical, high, gap, medium, low; top 5 with full total", () => {
+  const { items, total, urgent } = m.buildAttentionItems({
+    overview: baseOverview({ factors: [factor("Admin login page exposed", "critical", 60), factor("Weak header", "medium", 5), { label: "No scored open findings within declared scope.", impact: "0 risk pts", type: "positive" }] }),
+    posture: postureB([cloudCheck("S3 bucket allows public read", "high", "fail"), cloudCheck("MFA on root", "critical", "pass")]),
+    internalFindings: [netFinding("SMB port open", "medium"), netFinding("Telnet open", "low")],
+    compliance: complianceB([group("breach", "Breach response", 0, 2), group("notices", "Notices", 2, 3), group("done", "Security measures", 6, 6), group("locked", "Transfers", 0, 4, true)]),
+  });
+  assert.deepEqual(items.map(i => [i.area, i.severity]), [
+    ["external", "critical"], ["cloud", "high"], ["compliance", "gap"], ["compliance", "gap"], ["external", "medium"],
+  ]);
+  assert.equal(items[2].title, "Breach response");
+  assert.equal(items[2].detail, "0 of 2 requirements have evidence");
+  assert.equal(total, 7);
+  assert.equal(urgent, 2);
+  for (const i of items) { checkCopy(`${i.title} ${i.detail}`); assert.ok(i.to.startsWith("/")); assert.ok(i.key); }
+});
+
+test("external severity falls back to the impact weight when the backend sends none", () => {
+  assert.equal(m.severityFromImpact("60 risk pts"), "critical");
+  assert.equal(m.severityFromImpact("20 risk pts"), "high");
+  assert.equal(m.severityFromImpact("5 risk pts"), "medium");
+  assert.equal(m.severityFromImpact("-15"), "medium");
+  assert.equal(m.severityFromImpact("1 risk pts"), "low");
+  const { items } = m.buildAttentionItems({ overview: baseOverview({ factors: [{ label: "Old", impact: "20 risk pts", type: "negative" }] }), posture: null, internalFindings: null, compliance: null });
+  assert.equal(items[0].severity, "high");
+});
+
+test("empty organisation has no attention items and a calm headline", () => {
+  const r = m.buildAttentionItems({ overview: baseOverview({ factors: [] }), posture: null, internalFindings: null, compliance: null });
+  assert.deepEqual([r.items.length, r.total, r.urgent], [0, 0, 0]);
+  assert.equal(m.attentionHeadline(0, 0), "Nothing needs attention right now");
+  assert.equal(m.attentionHeadline(0, 4), "Nothing urgent · 4 open items");
+  assert.equal(m.attentionHeadline(1, 4), "1 thing needs attention");
+  assert.equal(m.attentionHeadline(3, 9), "3 things need attention");
+});
+
+test("activity merges scans, cloud collection and sensor runs newest first", () => {
+  const scans = [
+    { id: "s2", domain: "example.com.ng", status: "running", created_at: "2026-12-14T11:56:00Z", started_at: "2026-12-14T11:56:00Z", current_stage: "http",
+      stage_progress: { discovery: { status: "completed" }, dns: { status: "completed" }, http: { status: "running" } } },
+    { id: "s1", domain: "mail.example.com.ng", status: "completed", score: 70, created_at: "2026-12-14T08:00:00Z", completed_at: "2026-12-14T08:20:00Z", stage_progress: {} },
+  ];
+  const network = { entitled: true, summary: {}, sensors: [], recent_runs: [{ id: "r1", sensor_name: "Office", status: "completed", hosts_discovered: 3, requested_at: "2026-12-12T10:00:00Z", completed_at: "2026-12-12T10:05:00Z" }] };
+  const items = m.buildActivity({ scans, posture: postureB([cloudCheck("S3 public", "high", "fail")]), network });
+  assert.deepEqual(items.map(i => i.area), ["external", "cloud", "external", "internal"]);
+  assert.equal(items[0].progress, 20);
+  assert.match(items[0].title, /example\.com\.ng/);
+  assert.match(items[1].detail, /1 failing/);
+  assert.equal(m.buildActivity({ scans, posture: null, network }, 2).length, 2);
+  for (const i of items) checkCopy(`${i.title} ${i.detail}`);
+});
+
+test("area cards: always four, equal anatomy, locked/empty/loading/ready states", () => {
+  const ready = m.buildAreaCards({
+    overview: baseOverview({ counts: { total_assets: 1, total_findings: 14, critical: 2, high: 3, medium: 6, low: 3, info: 0 } }),
+    network: { entitled: true, summary: { sensors_total: 1, sensors_online: 1, open_findings: 2, critical_findings: 0, high_findings: 1 }, sensors: [], recent_runs: [] },
+    networkGated: false,
+    posture: postureB([cloudCheck("S3 public", "high", "fail"), cloudCheck("Root MFA", "critical", "pass"), cloudCheck("Mail audit", "medium", "pass", "microsoft_365")]),
+    postureGated: false,
+    compliance: complianceB([]),
+    grants: null,
+    nowMs: nowB,
+  });
+  assert.deepEqual(ready.map(c => c.area), ["external", "internal", "cloud", "compliance"]);
+  assert.deepEqual(ready.map(c => c.state), ["ready", "ready", "ready", "ready"]);
+  assert.equal(ready[0].figure, "72");
+  assert.equal(ready[0].context, "2 critical · 14 open issues");
+  assert.equal(ready[0].pill.text, "▲ 3 SINCE 5 DEC");
+  assert.equal(ready[2].figure, "1");
+  assert.match(ready[2].context, /AWS 1\/2 · Microsoft 365 1\/1 passing/);
+  assert.equal(ready[3].figure, "18");
+  assert.equal(ready[3].unit, "/30");
+  assert.equal(ready[3].meter, 60);
+  assert.equal(ready[3].pill.text, "12 NEED EVIDENCE");
+  for (const c of ready) { checkCopy(`${c.label} ${c.context} ${c.pill?.text ?? ""}`); assert.ok(c.to.startsWith("/")); }
+
+  const starter = m.buildAreaCards({ overview: baseOverview({ assessed: false, score: null }), network: null, networkGated: true, posture: null, postureGated: true, compliance: null, grants: null, nowMs: nowB });
+  assert.deepEqual(starter.map(c => c.state), ["empty", "locked", "locked", "loading"]);
+  assert.equal(starter[1].lockedPlan, "Scale");
+
+  const unset = m.buildAreaCards({
+    overview: baseOverview(), networkGated: false, postureGated: false, compliance: complianceB([]), grants: null, nowMs: nowB,
+    network: { entitled: true, summary: { sensors_total: 0, sensors_online: 0, open_findings: 0, critical_findings: 0 }, sensors: [], recent_runs: [] },
+    posture: postureB([], []),
+  });
+  assert.deepEqual(unset.map(c => c.state), ["ready", "empty", "empty", "ready"]);
+});
+
+test("next step key changes when the step's content changes", () => {
+  const a = { mode: "priority", eyebrow: "NEXT STEP · PRIORITY ACTION", title: "Fix 2 critical external issues", detail: "" };
+  const b = { ...a, title: "Fix 3 critical external issues" };
+  assert.equal(m.nextStepKey(a), m.nextStepKey({ ...a, detail: "changed wording" }));
+  assert.notEqual(m.nextStepKey(a), m.nextStepKey(b));
+});
+
 console.log(`${passed} overview model tests passed`);
