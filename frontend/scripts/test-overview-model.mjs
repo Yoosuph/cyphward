@@ -304,7 +304,7 @@ const cloudCheck = (title, severity, status, provider = "aws", extra = {}) => ({
 });
 const netFinding = (title, severity, extra = {}) => ({ id: title, title, severity, status: "open", host_ip: "10.0.4.12", port: 445, ...extra });
 // with_evidence = present + gap (backend compliance/mapping.py readiness): a recorded gap is evidence of a problem.
-const group = (key, title, present, gap, applicable, { locked = false, awaiting = 0, reason = "awaiting_customer_input" } = {}) => ({
+const group = (key, title, present, gap, applicable, { locked = false, awaiting = 0, reason = "awaiting_answer" } = {}) => ({
   key, title, locked, requirement_count: applicable,
   requirements: Array.from({ length: awaiting }, (_, i) => ({ key: `${key}.${i}`, status: "awaiting_input", reason })),
   counts: { with_evidence: present + gap, present, gap, awaiting_input: awaiting, not_assessed: 0, applicable },
@@ -351,19 +351,20 @@ test("only customer questions count as 'to answer', and only where the questionn
     group("consent", "Cookie consent", 0, 0, 3, { awaiting: 3, reason: "check_not_available_yet" }),
     group("internal", "Internal cloud and identity controls", 0, 0, 5, { awaiting: 5, reason: "no_internal_connection" }),
     group("records", "Records", 1, 0, 3, { awaiting: 2 }),
+    group("renewal", "Breach register", 0, 0, 1, { awaiting: 1, reason: "answer_expired" }),
   ];
-  const readiness = { with_evidence: 1, present: 1, gap: 0, awaiting_input: 10, not_assessed: 1, applicable: 11 };
+  const readiness = { with_evidence: 1, present: 1, gap: 0, awaiting_input: 11, not_assessed: 1, applicable: 12 };
   const base = { overview: baseOverview({ factors: [], counts: { total_assets: 0, total_findings: 0, critical: 0, high: 0, medium: 0, low: 0, info: 0 } }), network: null, posture: null, internalFindings: null };
   const growth = m.buildAttentionItems({ ...base, compliance: complianceB(groups, readiness), fullCompliance: true });
-  assert.deepEqual(growth.items.map(i => [i.title, i.detail]), [["Records", "2 questions to answer"]]);
+  assert.deepEqual(growth.items.map(i => [i.title, i.detail]), [["Records", "2 questions to answer"], ["Breach register", "1 question to answer"]]);
   const starter = m.buildAttentionItems({ ...base, compliance: complianceB(groups, readiness), fullCompliance: false });
   assert.equal(starter.items.length, 0);
 
   const cardArgs = { overview: baseOverview(), network: null, networkGated: true, posture: null, postureGated: true, grants: null, nowMs: nowB, compliance: complianceB(groups, readiness) };
   const g = m.buildAreaCards({ ...cardArgs, fullCompliance: true })[3];
-  assert.deepEqual(g.pill, { text: "2 TO ANSWER", tone: "neutral" });
+  assert.deepEqual(g.pill, { text: "3 TO ANSWER", tone: "neutral" });
   const st = m.buildAreaCards({ ...cardArgs, fullCompliance: false })[3];
-  assert.deepEqual(st.pill, { text: "11 NOT CHECKED YET", tone: "neutral" });
+  assert.deepEqual(st.pill, { text: "12 NOT CHECKED YET", tone: "neutral" });
   assert.deepEqual(st.notes, ["Not a legal verdict"]);
 });
 

@@ -716,8 +716,12 @@ export function buildAttentionItems(input: {
   };
 }
 
+// Reasons a requirement waits on the customer's own answer (backend compliance/attestations.py after the merge;
+// awaiting_customer_input is the pre-merge mapping reason, kept for safety).
+const QUESTION_REASONS = new Set(['awaiting_answer', 'answer_expired', 'answer_not_sure', 'awaiting_customer_input']);
+
 function questionsToAnswer(group: ComplianceOverview['groups'][number]): number {
-  return (group.requirements || []).filter(r => r.status === 'awaiting_input' && r.reason === 'awaiting_customer_input').length;
+  return (group.requirements || []).filter(r => r.status === 'awaiting_input' && QUESTION_REASONS.has(r.reason)).length;
 }
 
 export function attentionHeadline(urgent: number, total: number): string {
