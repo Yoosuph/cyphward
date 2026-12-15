@@ -18,6 +18,7 @@
     "test:internal-security-summary": "node scripts/test-internal-security-summary.mjs",
     "test:overview-model": "node scripts/test-overview-model.mjs",
     "test:overview-ui": "node scripts/check-overview-redesign.mjs",
+    "test:intro-video": "node scripts/test-intro-video.mjs",
     "test:public-copy": "node scripts/check-public-copy.mjs",
     "test:ux-ui": "node scripts/check-ux-screens.mjs",
     "test:reviewer-ui": "node scripts/check-reviewer-ui.mjs",

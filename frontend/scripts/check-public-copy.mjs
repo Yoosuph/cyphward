@@ -62,9 +62,17 @@ const SOURCES = [
   'src/pages/About.tsx',
   'src/components/PublicFooter.tsx',
   'src/lib/publicPlans.ts',
+  'src/components/IntroVideo.tsx',
 ];
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+/** Text a visitor can be read or shown without it being in the page body: aria-label, title and alt values. */
+function attributeText(html) {
+  const values = [];
+  for (const m of html.replace(/<script\b[\s\S]*?<\/script>/gi, ' ').matchAll(/\s(?:aria-label|title|alt)="([^"]*)"/gi)) values.push(m[1]);
+  return visibleText(values.join(' . '));
+}
 
 /** Visible text of a prerendered page: no scripts or styles, tags removed, entities decoded. */
 function visibleText(html) {
@@ -112,6 +120,8 @@ for (const [route, required] of Object.entries(ROUTES)) {
   const reasons = [];
   const hits = forbiddenHits(text);
   if (hits.length) reasons.push(`forbidden: ${hits.join(', ')}`);
+  const attrHits = forbiddenHits(attributeText(html));
+  if (attrHits.length) reasons.push(`forbidden in aria-label/title/alt: ${attrHits.join(', ')}`);
   const missingText = [FOOTER_CAVEAT, ...required.text].filter(s => !text.includes(s));
   if (missingText.length) reasons.push(`missing text: ${missingText.map(s => JSON.stringify(s)).join(', ')}`);
   const prefix = route === '/' ? '#' : '/#';
