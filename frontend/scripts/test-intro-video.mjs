@@ -115,6 +115,51 @@ test("pressing play moves keyboard focus into the player", () => {
   assert.match(section, /playerRef\.current\?\.focus\(\)/, "focus moves to it once it mounts");
 });
 
+// No blank frame after play: our poster stays up until the player says the video is playing.
+test("the embed asks the player to report its state to this page", () => {
+  const url = new URL(m.introEmbedUrl("dQw4w9WgXcQ", "https://cyphward.com"));
+  assert.equal(url.searchParams.get("enablejsapi"), "1");
+  assert.equal(url.searchParams.get("origin"), "https://cyphward.com");
+  for (const bad of ["", "javascript:alert(1)", "https://cyphward.com/path", "cyphward.com", null, undefined]) {
+    const u = new URL(m.introEmbedUrl("dQw4w9WgXcQ", bad));
+    assert.equal(u.searchParams.get("origin"), null, `no origin param for ${String(bad)}`);
+  }
+});
+
+test("reads the player's own messages and nothing else", () => {
+  const P = "https://www.youtube-nocookie.com";
+  const msg = (event, info) => JSON.stringify({ event, info, id: "intro", channel: "widget" });
+  // the real player's messages (probed on the live player): ready, buffering, playing
+  assert.deepEqual(m.playerMessage(P, msg("onReady", null)), { ready: true });
+  assert.deepEqual(m.playerMessage(P, msg("initialDelivery", { playerState: 3, currentTime: 0 })), { ready: true, playerState: 3 });
+  assert.deepEqual(m.playerMessage(P, msg("infoDelivery", { playerState: 1, currentTime: 0.02 })), { playerState: 1 });
+  assert.deepEqual(m.playerMessage(P, msg("infoDelivery", { currentTime: 0.5 })), {});
+  // anything else is ignored
+  for (const [origin, data] of [
+    ["https://www.youtube.com", msg("infoDelivery", { playerState: 1 })],
+    ["https://evil.example", msg("infoDelivery", { playerState: 1 })],
+    [P, "not json"],
+    [P, { event: "infoDelivery", info: { playerState: 1 } }],
+    [P, JSON.stringify(null)],
+    [P, msg("infoDelivery", { playerState: "1" })],
+  ]) {
+    const r = m.playerMessage(origin, data);
+    assert.ok(r === null || r.playerState === undefined, `${origin} ${String(data)} -> ${JSON.stringify(r)}`);
+  }
+  assert.equal(m.playerMessage("https://evil.example", msg("onReady", null)), null);
+});
+
+test("keeps our picture up until the video plays, but never traps the visitor", () => {
+  const d = (s) => m.coverDecision({ ready: false, playerState: null, sinceReadyMs: 0, sinceClickMs: 0, ...s });
+  assert.equal(d({ sinceClickMs: 3000 }), "keep", "player still loading");
+  assert.equal(d({ playerState: 1, sinceClickMs: 400 }), "reveal", "playing");
+  assert.equal(d({ ready: true, playerState: 3, sinceReadyMs: 5000, sinceClickMs: 6000 }), "keep", "still buffering");
+  assert.equal(d({ ready: true, playerState: 5, sinceReadyMs: 1000, sinceClickMs: 4000 }), "keep", "just ready");
+  assert.equal(d({ ready: true, playerState: 5, sinceReadyMs: 2000, sinceClickMs: 5000 }), "reveal", "autoplay blocked: show YouTube's play button");
+  assert.equal(d({ ready: true, playerState: -1, sinceReadyMs: 2500, sinceClickMs: 5000 }), "reveal", "unstarted");
+  assert.equal(d({ sinceClickMs: 10000 }), "reveal", "the player never reported: give up waiting");
+});
+
 // The privacy promise, checked on what actually ships: the prerendered home page (CI runs this after the build).
 test("the built home page ships our poster and button, never the YouTube player", () => {
   const file = fileURLToPath(new URL("../dist/index.html", import.meta.url));

@@ -1123,9 +1123,16 @@ body.drawer-open {
 .intro-play svg{margin-left:4px}
 .intro-facade:hover .intro-play{transform:scale(1.06)}
 .intro-facade:focus-visible{outline:3px solid var(--accent); outline-offset:-6px}
+/* After play: our poster stays over the loading player (a loading player is blank) and fades once it plays */
+.intro-cover{position:absolute; inset:0; z-index:1; background:var(--inset); cursor:progress; transition:opacity .35s ease, visibility 0s linear .35s}
+.intro-cover img{width:100%; height:100%; object-fit:cover; display:block}
+.intro-cover.is-gone{opacity:0; visibility:hidden; pointer-events:none}
+.intro-wait{box-shadow:0 14px 40px rgba(198,58,20,.25)}
+.intro-spinner{width:30px; height:30px; border-radius:50%; border:3px solid rgba(255,255,255,.35); border-top-color:#fff; animation:intro-spin .8s linear infinite}
+@keyframes intro-spin{to{transform:rotate(360deg)}}
 .intro-len{position:absolute; right:14px; bottom:12px; padding:4px 8px; border-radius:4px; background:rgba(18,17,13,.72); color:#fff; font-size:11px; letter-spacing:.12em}
 @media (max-width:520px){ .intro-play{width:64px; height:64px; margin:-32px 0 0 -32px} }
-@media (prefers-reduced-motion:reduce){ .intro-facade img,.intro-play{transition:none} .intro-facade:hover img,.intro-facade:hover .intro-play{transform:none} }
+@media (prefers-reduced-motion:reduce){ .intro-facade img,.intro-play,.intro-cover{transition:none} .intro-facade:hover img,.intro-facade:hover .intro-play{transform:none} .intro-spinner{animation-duration:2.4s} }
 
 .stat-matrix{display:grid; grid-template-columns:repeat(2,1fr); gap:1px; background:var(--line); border:1px solid var(--line-strong); border-radius:4px; overflow:hidden; margin:48px 0}
 @media (min-width:960px){ .stat-matrix{grid-template-columns:repeat(4,1fr)} }
