@@ -66,6 +66,9 @@ jobs:
       - name: Overview model tests
         run: npm run test:overview-model
 
+      - name: Intro video link tests
+        run: npm run test:intro-video
+
   postgres-races:
     name: PostgreSQL admission and execution races
     runs-on: ubuntu-latest

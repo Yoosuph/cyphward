@@ -1110,6 +1110,21 @@ body.drawer-open {
 .preview-card{background:var(--raised); border:1px solid var(--line-strong); border-radius:6px; overflow:hidden; box-shadow:0 24px 70px rgba(0,0,0,.12); position:relative}
 .preview-head{display:flex; align-items:center; justify-content:space-between; padding:13px 20px; border-bottom:1px solid var(--line); background:var(--inset); font-family:var(--font-mono); font-size:10.5px; letter-spacing:.14em; color:var(--soft)}
 
+/* Landing intro video: our own poster until the visitor presses play, then the YouTube player. */
+.intro-frame{aspect-ratio:16/9; padding:0}
+.intro-facade,.intro-player{position:absolute; inset:0; width:100%; height:100%; border:0; display:block}
+.intro-facade{padding:0; background:var(--inset); cursor:pointer}
+.intro-facade img{width:100%; height:100%; object-fit:cover; display:block; transition:transform .5s ease}
+.intro-facade:hover img{transform:scale(1.015)}
+.intro-play{position:absolute; left:50%; top:50%; width:84px; height:84px; margin:-42px 0 0 -42px; border-radius:50%; display:grid; place-items:center;
+  background:var(--accent); color:#fff; box-shadow:0 14px 40px rgba(198,58,20,.35); transition:transform .2s ease}
+.intro-play svg{margin-left:4px}
+.intro-facade:hover .intro-play{transform:scale(1.06)}
+.intro-facade:focus-visible{outline:3px solid var(--accent); outline-offset:4px}
+.intro-len{position:absolute; right:14px; bottom:12px; padding:4px 8px; border-radius:4px; background:rgba(18,17,13,.72); color:#fff; font-size:11px; letter-spacing:.12em}
+@media (max-width:520px){ .intro-play{width:64px; height:64px; margin:-32px 0 0 -32px} }
+@media (prefers-reduced-motion:reduce){ .intro-facade img,.intro-play{transition:none} .intro-facade:hover img,.intro-facade:hover .intro-play{transform:none} }
+
 .stat-matrix{display:grid; grid-template-columns:repeat(2,1fr); gap:1px; background:var(--line); border:1px solid var(--line-strong); border-radius:4px; overflow:hidden; margin:48px 0}
 @media (min-width:960px){ .stat-matrix{grid-template-columns:repeat(4,1fr)} }
 @media (max-width:520px){

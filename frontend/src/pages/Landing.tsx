@@ -8,6 +8,7 @@ import { usePageMotion } from '../lib/usePageMotion';
 import StrataField from '../components/StrataField';
 import ScoreRing from '../components/ScoreRing';
 import Meter from '../components/Meter';
+import IntroVideo from '../components/IntroVideo';
 
 const INSTALL_NOTE = 'Your workspace gives you the full command with a one-time enrollment token.';
 
@@ -303,6 +304,9 @@ export default function Landing() {
             <div className="stat-matrix-lbl">SCORE WHEN COVERAGE SUPPORTS IT</div>
           </div>
         </section>
+
+        {/* The 50-second intro film; hidden until INTRO_VIDEO.url holds a YouTube link. */}
+        <IntroVideo />
 
         {/* The four areas, in the advert's order. */}
         <section id="areas" className="py-16" data-reveal>

@@ -62,6 +62,7 @@ const SOURCES = [
   'src/pages/About.tsx',
   'src/components/PublicFooter.tsx',
   'src/lib/publicPlans.ts',
+  'src/components/IntroVideo.tsx',
 ];
 
 const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
