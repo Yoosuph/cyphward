@@ -106,7 +106,7 @@ export default function Privacy() {
           <li><span className="text-ink">Amazon Web Services (AWS)</span> — hosts our servers, database and file storage in Cape Town, South Africa (your account, scan data and uploaded files)</li>
           <li><span className="text-ink">Supabase</span> — our previous host, in Ireland: keeps a locked copy of our previous database and uploaded files as a fallback until 18 December 2026, when it is deleted</li>
           <li><span className="text-ink">Brevo</span> — sends transactional email and the newsletter, and manages the newsletter list</li>
-          <li><span className="text-ink">Google</span> — optional sign-in only</li>
+          <li><span className="text-ink">Google</span> — optional sign-in only (the home-page video on YouTube is covered in section 10)</li>
           <li><span className="text-ink">Cloud AI providers</span> — when you ask CyphBot or an “explain finding” action to summarise a finding, the relevant finding text is processed to generate that answer</li>
           <li><span className="text-ink">Vercel</span> — serves the website and app pages, passes app requests on to our servers, and blocks abuse</li>
         </ul>
@@ -177,9 +177,10 @@ export default function Privacy() {
           Our home page has an optional introduction video hosted on YouTube. Until you
           press play it is only a picture served by us, and nothing loads from YouTube.
           When you press play, the video loads from YouTube's privacy-enhanced service
-          (youtube-nocookie.com). From then on YouTube (Google) receives your IP address
-          and may set its own cookies or local storage, under Google's privacy policy.
-          YouTube is not one of our processors, and we receive nothing back from it.
+          (youtube-nocookie.com). From then on YouTube (Google) receives your IP address,
+          browser details and the page you are on, and may set its own cookies or local
+          storage, under Google's privacy policy. YouTube is not one of our processors, and
+          we receive no personal data about you from it (only overall view counts).
         </p>
       </Section>
 

@@ -93,6 +93,10 @@ test("the privacy policy explains the YouTube embed, and the section links to it
   assert.ok(start > 0, "the policy has a cookies section");
   assert.match(cookies, /youtube-nocookie\.com/, "names the privacy-enhanced host");
   assert.match(cookies, /press play/i, "says nothing loads before play");
+  assert.match(cookies, /no personal data about you/i, "claims only what is true: the channel still sees view counts");
+  assert.ok(!/receive nothing back/i.test(cookies), "no claim that nothing at all comes back from YouTube");
+  const processors = privacy.slice(privacy.indexOf('heading="Who else touches your data"'));
+  assert.match(processors.slice(0, processors.indexOf("</Section>")), /Google<\/span>[^<]*home-page video/i, "the Google line points to the video");
   const section = readFileSync(fileURLToPath(new URL("../src/components/IntroVideo.tsx", import.meta.url)), "utf8");
   assert.match(section, /to="\/privacy"/, "the video note links to the privacy policy");
 });
