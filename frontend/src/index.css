@@ -1111,6 +1111,8 @@ body.drawer-open {
 .preview-head{display:flex; align-items:center; justify-content:space-between; padding:13px 20px; border-bottom:1px solid var(--line); background:var(--inset); font-family:var(--font-mono); font-size:10.5px; letter-spacing:.14em; color:var(--soft)}
 
 /* Landing intro video: our own poster until the visitor presses play, then the YouTube player. */
+.intro-grid{display:grid}
+@media (min-width:960px){ .intro-grid{grid-template-columns:minmax(0,5fr) minmax(0,7fr); gap:56px; align-items:center} .intro-grid .sec-head{margin-bottom:0} }
 .intro-frame{aspect-ratio:16/9; padding:0}
 .intro-facade,.intro-player{position:absolute; inset:0; width:100%; height:100%; border:0; display:block}
 .intro-facade{padding:0; background:var(--inset); cursor:pointer}
@@ -1120,7 +1122,7 @@ body.drawer-open {
   background:var(--accent); color:#fff; box-shadow:0 14px 40px rgba(198,58,20,.35); transition:transform .2s ease}
 .intro-play svg{margin-left:4px}
 .intro-facade:hover .intro-play{transform:scale(1.06)}
-.intro-facade:focus-visible{outline:3px solid var(--accent); outline-offset:4px}
+.intro-facade:focus-visible{outline:3px solid var(--accent); outline-offset:-6px}
 .intro-len{position:absolute; right:14px; bottom:12px; padding:4px 8px; border-radius:4px; background:rgba(18,17,13,.72); color:#fff; font-size:11px; letter-spacing:.12em}
 @media (max-width:520px){ .intro-play{width:64px; height:64px; margin:-32px 0 0 -32px} }
 @media (prefers-reduced-motion:reduce){ .intro-facade img,.intro-play{transition:none} .intro-facade:hover img,.intro-facade:hover .intro-play{transform:none} }

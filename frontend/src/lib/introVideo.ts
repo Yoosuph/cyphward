@@ -32,7 +32,7 @@ export function youtubeId(input: string | null | undefined): string | null {
 
 /** The player address, from YouTube's privacy-enhanced host; it is only requested after a click. */
 export function introEmbedUrl(id: string): string {
-  const params = new URLSearchParams({ autoplay: '1', rel: '0', playsinline: '1', modestbranding: '1' });
+  const params = new URLSearchParams({ autoplay: '1', rel: '0', playsinline: '1' });
   return `https://www.youtube-nocookie.com/embed/${id}?${params}`;
 }
 

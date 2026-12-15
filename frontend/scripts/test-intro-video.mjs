@@ -44,6 +44,12 @@ test("rejects anything that is not a YouTube video link", () => {
     "https://www.youtube.com/watch?v=short",
     "https://youtu.be/dQw4w9WgXcQ\"><script>",
     "javascript:alert(1)",
+    "http://youtu.be/dQw4w9WgXcQ",
+    "http://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    "https://notyoutube.com/watch?v=dQw4w9WgXcQ",
+    "https://youtube.com@evil.example/watch?v=dQw4w9WgXcQ",
+    "ab.cd/ef-gh",
+    "https://youtu.be/ab.cd/ef-gh",
     null,
     undefined,
   ]) {
@@ -51,7 +57,7 @@ test("rejects anything that is not a YouTube video link", () => {
   }
 });
 
-test("embeds from the privacy-enhanced host, and only once played", () => {
+test("builds the embed URL on the privacy-enhanced host", () => {
   const url = new URL(m.introEmbedUrl("dQw4w9WgXcQ"));
   assert.equal(url.origin, "https://www.youtube-nocookie.com");
   assert.equal(url.pathname, "/embed/dQw4w9WgXcQ");
@@ -89,6 +95,38 @@ test("the privacy policy explains the YouTube embed, and the section links to it
   assert.match(cookies, /press play/i, "says nothing loads before play");
   const section = readFileSync(fileURLToPath(new URL("../src/components/IntroVideo.tsx", import.meta.url)), "utf8");
   assert.match(section, /to="\/privacy"/, "the video note links to the privacy policy");
+});
+
+test("the play button's focus ring is drawn inside the clipped card", () => {
+  const css = readFileSync(fileURLToPath(new URL("../src/index.css", import.meta.url)), "utf8");
+  const rule = css.match(/\.intro-facade:focus-visible\s*\{([^}]*)\}/);
+  assert.ok(rule, "an .intro-facade:focus-visible rule exists");
+  const offset = rule[1].match(/outline-offset\s*:\s*(-?[\d.]+)px/);
+  assert.ok(offset && Number(offset[1]) < 0, `outline-offset must be negative (the card has overflow:hidden): ${rule[1]}`);
+});
+
+test("pressing play moves keyboard focus into the player", () => {
+  const section = readFileSync(fileURLToPath(new URL("../src/components/IntroVideo.tsx", import.meta.url)), "utf8");
+  assert.match(section, /<iframe[\s\S]*?ref=\{playerRef\}/, "the iframe carries a ref");
+  assert.match(section, /playerRef\.current\?\.focus\(\)/, "focus moves to it once it mounts");
+});
+
+// The privacy promise, checked on what actually ships: the prerendered home page (CI runs this after the build).
+test("the built home page ships our poster and button, never the YouTube player", () => {
+  const file = fileURLToPath(new URL("../dist/index.html", import.meta.url));
+  let html;
+  try { html = readFileSync(file, "utf8"); } catch {
+    if (process.env.CI) throw new Error("dist/index.html missing: run npm run build before this test");
+    console.log("  --  (skipped locally: no dist/; run npm run build)");
+    return;
+  }
+  const intro = html.slice(html.indexOf('id="intro"'));
+  assert.ok(html.includes('id="intro"'), "the intro section is prerendered");
+  assert.match(intro, /class="intro-facade"/, "the poster button is in the page");
+  assert.match(intro, /src="\/intro\/poster\.jpg"/, "the poster is our own file");
+  assert.ok(!/<iframe/i.test(html), "no iframe before play");
+  assert.ok(!/youtube-nocookie\.com|ytimg\.com|googlevideo\.com/i.test(html), "no player, thumbnail or video host in the page");
+  assert.ok(!/<link[^>]+(preconnect|dns-prefetch|prefetch|preload)[^>]+youtu/i.test(html), "no early connection to YouTube");
 });
 
 console.log(`\n${passed} passed`);
