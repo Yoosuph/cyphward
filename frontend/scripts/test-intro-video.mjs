@@ -74,7 +74,7 @@ test("the section stays hidden until a valid link is set", () => {
 });
 
 test("the published intro film is the one the landing page shows", () => {
-  assert.equal(m.introVideoId(), "G_V6bS7M0Cs");
+  assert.equal(m.introVideoId(), "ZAIV0UOrlDI");
   assert.equal(m.INTRO_VIDEO.length, "0:50");
 });
 

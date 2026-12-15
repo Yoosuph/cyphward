@@ -1,7 +1,7 @@
 // The landing page's intro video. Paste the YouTube link into INTRO_VIDEO.url to show the section;
 // while it is null (or not a YouTube video link) the section is not rendered at all.
 export const INTRO_VIDEO: { url: string | null; poster: string; title: string; length: string } = {
-  url: 'https://youtu.be/G_V6bS7M0Cs',
+  url: 'https://youtu.be/ZAIV0UOrlDI',
   poster: '/intro/poster.jpg',
   title: 'Cyphward in 50 seconds',
   length: '0:50',
