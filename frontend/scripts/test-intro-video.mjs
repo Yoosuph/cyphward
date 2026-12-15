@@ -80,4 +80,15 @@ test("the site's content security policy lets the privacy-enhanced player load",
   assert.ok(!frameSrc.includes("https://www.youtube.com"), "only the privacy-enhanced host");
 });
 
+test("the privacy policy explains the YouTube embed, and the section links to it", () => {
+  const privacy = readFileSync(fileURLToPath(new URL("../src/pages/Privacy.tsx", import.meta.url)), "utf8");
+  const start = privacy.indexOf('heading="Cookies and local storage"');
+  const cookies = privacy.slice(start, privacy.indexOf("</Section>", start));
+  assert.ok(start > 0, "the policy has a cookies section");
+  assert.match(cookies, /youtube-nocookie\.com/, "names the privacy-enhanced host");
+  assert.match(cookies, /press play/i, "says nothing loads before play");
+  const section = readFileSync(fileURLToPath(new URL("../src/components/IntroVideo.tsx", import.meta.url)), "utf8");
+  assert.match(section, /to="\/privacy"/, "the video note links to the privacy policy");
+});
+
 console.log(`\n${passed} passed`);

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Play } from 'lucide-react';
 import { INTRO_VIDEO, introEmbedUrl, introVideoId } from '../lib/introVideo';
 
@@ -42,7 +43,10 @@ export default function IntroVideo() {
           </button>
         )}
       </div>
-      <p className="text-[11px] mono text-soft mt-3">Plays from YouTube in privacy-enhanced mode. Nothing loads from YouTube until you press play.</p>
+      <p className="text-[11px] mono text-soft mt-3">
+        Plays from YouTube in privacy-enhanced mode. Nothing loads from YouTube until you press play.{' '}
+        <Link to="/privacy" className="text-accent underline">Privacy policy</Link>
+      </p>
     </section>
   );
 }

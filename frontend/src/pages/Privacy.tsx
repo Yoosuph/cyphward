@@ -23,7 +23,7 @@ export default function Privacy() {
           How we handle <em>your data.</em>
         </>
       }
-      effective="11 December 2026"
+      effective="15 December 2026"
     >
       <Section n="01" heading="Who we are">
         <p>
@@ -172,6 +172,14 @@ export default function Privacy() {
           We don't run advertising trackers. We use essential browser storage only:
           to stay signed in, remember your theme (light/dark), and keep your
           workspace preferences on your device.
+        </p>
+        <p>
+          Our home page has an optional introduction video hosted on YouTube. Until you
+          press play it is only a picture served by us, and nothing loads from YouTube.
+          When you press play, the video loads from YouTube's privacy-enhanced service
+          (youtube-nocookie.com). From then on YouTube (Google) receives your IP address
+          and may set its own cookies or local storage, under Google's privacy policy.
+          YouTube is not one of our processors, and we receive nothing back from it.
         </p>
       </Section>
 
