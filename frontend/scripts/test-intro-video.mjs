@@ -67,6 +67,11 @@ test("the section stays hidden until a valid link is set", () => {
   assert.ok(m.INTRO_VIDEO && "url" in m.INTRO_VIDEO, "INTRO_VIDEO config is exported");
 });
 
+test("the published intro film is the one the landing page shows", () => {
+  assert.equal(m.introVideoId(), "G_V6bS7M0Cs");
+  assert.equal(m.INTRO_VIDEO.length, "0:50");
+});
+
 test("the site's content security policy lets the privacy-enhanced player load", () => {
   const vercel = JSON.parse(readFileSync(fileURLToPath(new URL("../../vercel.json", import.meta.url)), "utf8"));
   const csp = vercel.headers.flatMap((h) => h.headers).find((x) => x.key === "Content-Security-Policy").value;
